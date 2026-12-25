@@ -297,31 +297,15 @@ impl OxiApp {
     /// Moves chat `si`'s unsent text and attachments to the stash, so closing loses nothing
     /// typed. An empty composer is discarded.
     fn stash_chat_composer(&mut self, wi: usize, si: usize) {
-        let draft = if self.active_session_key() == self.session_key(wi, si) {
-            self.take_composer_payload()
-        } else {
-            let session = &mut self.conv.workspaces[wi].sessions[si];
-            super::compaction::QueuedSend {
-                text: std::mem::take(&mut session.input_text).trim().to_string(),
-                images: std::mem::take(&mut session.pending_images),
-                texts: std::mem::take(&mut session.pending_texts),
-            }
-        };
-        if !draft.text.is_empty() || !draft.images.is_empty() || !draft.texts.is_empty() {
+        let draft = self.composer_mut(self.session_key(wi, si)).take_message();
+        if !draft.is_empty() {
             self.stash_draft(draft);
         }
     }
 
     /// Drops deleted chat `si`'s unsent text and attachments.
     fn drop_chat_draft(&mut self, wi: usize, si: usize) {
-        if self.active_session_key() == self.session_key(wi, si) {
-            self.take_composer_payload();
-        } else {
-            let session = &mut self.conv.workspaces[wi].sessions[si];
-            session.input_text.clear();
-            session.pending_images.clear();
-            session.pending_texts.clear();
-        }
+        self.composer_mut(self.session_key(wi, si)).take_draft();
     }
 
     /// Forgets closed chat `si`, which was never sent: it has no file to archive. The row cache
@@ -340,7 +324,7 @@ impl OxiApp {
                 }
                 // No chat in front: point the cache at another row without opening it.
                 _ => {
-                    self.swap_session_input(wi, other);
+                    self.cancel_dictation();
                     self.conv.workspaces[wi].active = other;
                 }
             }

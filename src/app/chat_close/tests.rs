@@ -57,7 +57,7 @@ fn app() -> OxiApp {
     app.conv.settings.last_active_session_file = None;
     app.conv.settings.pinned_projects.clear();
     app.conv.sidebar.notice = None;
-    app.conv.composer.input.clear();
+    app.current_composer_mut().input.clear();
     app.flow.sessions.clear();
     app.restore_layouts();
     app
@@ -158,7 +158,7 @@ fn closing_a_never_sent_chat_stashes_its_text_and_leaves_nothing_to_reopen() {
     app.select_workspace(1);
     app.follow_layout();
     app.new_chat();
-    app.conv.composer.input = "half a thought".into();
+    app.current_composer_mut().input = "half a thought".into();
     assert_eq!(tab_titles(&app, 1), ["B1", "New chat"]);
 
     close(&mut app, 1, "New chat");
@@ -173,13 +173,16 @@ fn closing_a_never_sent_chat_stashes_its_text_and_leaves_nothing_to_reopen() {
     );
     let stashed: Vec<&str> = app
         .conv
-        .composer
+        .composers
         .stash
         .iter()
         .map(|d| d.text.as_str())
         .collect();
     assert!(stashed.contains(&"half a thought"));
-    assert!(app.conv.composer.input.is_empty(), "B1's own draft shows");
+    assert!(
+        app.current_composer().input.is_empty(),
+        "B1's own draft shows"
+    );
 
     // Its last tab closed, an empty never-sent chat goes without a trace.
     close(&mut app, 1, "B1");
@@ -390,16 +393,16 @@ fn closing_a_lead_stops_its_running_tasks_and_closes_their_views() {
 fn a_closed_chat_keeps_its_draft_and_reopens_where_it_was() {
     let mut app = app();
     assert_eq!(current_title(&app).as_deref(), Some("A1"));
-    app.conv.composer.input = "unsent words".into();
+    app.current_composer_mut().input = "unsent words".into();
 
     close(&mut app, 0, "A1");
     assert_eq!(current_title(&app).as_deref(), Some("A2"));
-    assert!(app.conv.composer.input.is_empty(), "A2's own draft");
+    assert!(app.current_composer().input.is_empty(), "A2's own draft");
 
     app.reopen_closed_tab();
     assert_eq!(tab_titles(&app, 0), ["A1", "A2"], "back in its place");
     assert_eq!(current_title(&app).as_deref(), Some("A1"));
-    assert_eq!(app.conv.composer.input, "unsent words");
+    assert_eq!(app.current_composer().input, "unsent words");
     assert!(!archived(&app, 0, "/chats/a1.jsonl"));
     assert_eq!(archived_at(&app, "/chats/a1.jsonl"), None);
 
@@ -416,9 +419,9 @@ fn deleting_a_chat_stops_it_closes_its_tab_and_drops_its_draft() {
     let mut app = app();
     let a1 = key(&app, 0, "A1");
     start_turn(&mut app, a1);
-    app.conv.composer.input = "for A1".into();
-    let a2 = row(&app, 0, "A2");
-    app.conv.workspaces[0].sessions[a2].input_text = "for A2".into();
+    app.current_composer_mut().input = "for A1".into();
+    let a2 = key(&app, 0, "A2");
+    app.composer_mut(a2).input = "for A2".into();
 
     assert!(
         app.delete_session(a1.session_idx),
@@ -428,7 +431,8 @@ fn deleting_a_chat_stops_it_closes_its_tab_and_drops_its_draft() {
     assert_eq!(tab_titles(&app, 0), ["A2"]);
     assert_eq!(current_title(&app).as_deref(), Some("A2"));
     assert_eq!(
-        app.conv.composer.input, "for A2",
+        app.current_composer().input,
+        "for A2",
         "A2's own draft, not A1's"
     );
     assert!(
@@ -453,7 +457,7 @@ fn sending_to_an_archived_chat_brings_it_back_as_a_tab() {
 
     // Any send path: here a bare `/plan`, which reaches no agent.
     let a1 = key(&app, 0, "A1");
-    app.conv.composer.input = "/plan".into();
+    app.composer_mut(a1).input = "/plan".into();
     app.send_message_for(a1, false);
     app.follow_layout();
 
@@ -648,9 +652,9 @@ fn cmd_w_on_a_web_page_closes_it_and_not_the_chat_behind_it() {
 fn closing_the_current_chat_behind_a_terminal_leaves_the_terminal_in_front() {
     let mut app = app();
     app.select_session_in_workspace(0, row(&app, 0, "A2"));
-    app.conv.composer.input = "for A2".into();
+    app.current_composer_mut().input = "for A2".into();
     app.select_session_in_workspace(0, row(&app, 0, "A1"));
-    app.conv.composer.input = "for A1".into();
+    app.current_composer_mut().input = "for A1".into();
     app.open_terminal_tab();
     let terminal = app.terminal_tab_in_front();
     assert!(terminal.is_some());
@@ -661,7 +665,7 @@ fn closing_the_current_chat_behind_a_terminal_leaves_the_terminal_in_front() {
     assert_eq!(app.terminal_tab_in_front(), terminal);
     assert_eq!(current_title(&app).as_deref(), Some("A2"));
     assert_eq!(app.active_session_key(), key(&app, 0, "A2"));
-    assert_eq!(app.conv.composer.input, "for A2");
-    let a1 = &app.conv.workspaces[0].sessions[row(&app, 0, "A1")];
-    assert_eq!(a1.input_text, "for A1", "kept for when it reopens");
+    assert_eq!(app.current_composer().input, "for A2");
+    let a1 = app.composer(key(&app, 0, "A1"));
+    assert_eq!(a1.input, "for A1", "kept for when it reopens");
 }

@@ -282,7 +282,7 @@ fn slash_browser_opens_the_address_beside_the_chat_while_split() {
     let (mut app, _fake) = app();
     let two = app.session_key(0, 1);
     app.open_chat_beside(two);
-    app.conv.composer.input = format!("/browser {PAGE}");
+    app.current_composer_mut().input = format!("/browser {PAGE}");
     app.send_message();
     let tab = app.browser_tab_in_front().expect("focused");
     wait(&mut app, "the page", |app| page_of(app, tab).is_some());
@@ -307,7 +307,7 @@ fn an_unsplit_link_opens_in_the_active_group_and_a_bare_command_an_empty_tab() {
     let (mut app, _fake) = app();
     open(&mut app, PAGE);
     assert_eq!(groups(&app, 0).len(), 1);
-    app.conv.composer.input = "/browser".into();
+    app.current_composer_mut().input = "/browser".into();
     app.send_message();
     assert_eq!(groups(&app, 0)[0].last().unwrap(), "New Tab");
 }

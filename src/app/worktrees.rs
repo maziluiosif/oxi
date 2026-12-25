@@ -243,7 +243,7 @@ impl OxiApp {
             worktree,
         });
         let wi = self.conv.workspaces.len() - 1;
-        self.conv.composer.notice = None;
+        self.current_composer_mut().notice = None;
         self.new_worktree_layout(wi);
         self.select_workspace(wi);
         self.sync_workspaces_to_settings();
@@ -251,7 +251,7 @@ impl OxiApp {
         self.start_worktree_setup(&root);
         if self.conv.active_workspace == wi {
             self.reveal_chat_view();
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
         }
     }
 }
@@ -327,18 +327,12 @@ impl OxiApp {
     /// Whether dropping workspace `wi` would lose something the user wrote or runs: a file with
     /// unsaved changes, an unsent message, or a program in a terminal tab.
     pub(super) fn has_unsaved_work(&self, wi: usize) -> bool {
-        let composer = &self.conv.composer;
         !self.unsaved_files_in_workspace(wi).is_empty()
             || self.removal_stops(wi, None).terminals > 0
-            || self.conv.workspaces[wi].sessions.iter().any(|s| {
-                !s.input_text.trim().is_empty()
-                    || !s.pending_images.is_empty()
-                    || !s.pending_texts.is_empty()
-            })
-            || (wi == self.conv.active_workspace
-                && (!composer.input.trim().is_empty()
-                    || !composer.pending_images.is_empty()
-                    || !composer.pending_texts.is_empty()))
+            || self.conv.workspaces[wi]
+                .sessions
+                .iter()
+                .any(|session| self.composer_of(session).has_draft())
     }
 }
 
@@ -520,7 +514,7 @@ mod vanished_tests {
         let dirs = Dirs::new("vanished-worktree-draft");
         let mut app = app(&dirs);
         let gone = dirs.path("worktrees/gone");
-        app.conv.workspaces[2].sessions[0].input_text = "not sent yet".into();
+        app.composer_mut(app.session_key(2, 0)).input = "not sent yet".into();
 
         app.drop_vanished_worktrees(&dirs.worktrees());
         assert_eq!(app.conv.workspaces[2].root_path, gone);
@@ -529,7 +523,7 @@ mod vanished_tests {
             "listed, so the user can get at the draft"
         );
 
-        app.conv.workspaces[2].sessions[0].input_text.clear();
+        app.composer_mut(app.session_key(2, 0)).input.clear();
         app.drop_vanished_worktrees(&dirs.worktrees());
         assert!(app.conv.workspaces.iter().all(|w| w.root_path != gone));
     }

@@ -350,20 +350,12 @@ impl OxiApp {
                 continue;
             }
             any = true;
-            let composer = &self.conv.composer;
-            let (text, images, texts) = if key == self.active_session_key() {
-                (
-                    &composer.input,
-                    composer.pending_images.len(),
-                    composer.pending_texts.len(),
-                )
-            } else {
-                (
-                    &session.input_text,
-                    session.pending_images.len(),
-                    session.pending_texts.len(),
-                )
-            };
+            let composer = self.composer(key);
+            let (text, images, texts) = (
+                &composer.input,
+                composer.pending_images.len(),
+                composer.pending_texts.len(),
+            );
             (&session.session_file, text, images, texts).hash(&mut hasher);
         }
         if any { hasher.finish().max(1) } else { 0 }
@@ -462,10 +454,10 @@ mod tests {
     #[test]
     fn a_removal_elsewhere_keeps_a_project_with_an_unsent_message() {
         let (mut app, root) = app_with("app-rm-draft");
-        app.conv.composer.input = "not sent yet".into();
+        app.current_composer_mut().input = "not sent yet".into();
         app.on_workspace_removed(&root, true);
         assert!(app.conv.workspaces.iter().any(|w| w.root_path == root));
-        assert_eq!(app.conv.composer.input, "not sent yet");
+        assert_eq!(app.current_composer().input, "not sent yet");
         assert!(app.conv.sidebar.notice.is_some());
     }
 
@@ -497,10 +489,10 @@ mod tests {
     #[test]
     fn a_message_typed_while_the_chats_stop_keeps_the_project() {
         let (mut app, root) = app_with("app-rm-typed");
-        app.conv.composer.input = "the dialog said this goes".into();
+        app.current_composer_mut().input = "the dialog said this goes".into();
         let agreed = app.unsaved_state(0);
         assert!(!app.has_new_unsaved_work(0, agreed));
-        app.conv.composer.input = "typed since".into();
+        app.current_composer_mut().input = "typed since".into();
         // Allowed as an unversioned folder: only the new message keeps it from the Trash.
         app.conv.trash_when_stopped.push(TrashWhenStopped {
             root: root.clone(),
@@ -511,7 +503,7 @@ mod tests {
         app.poll_trash_when_stopped(&eframe::egui::Context::default());
         assert!(Path::new(&root).is_dir());
         assert!(app.conv.workspaces.iter().any(|w| w.root_path == root));
-        assert_eq!(app.conv.composer.input, "typed since");
+        assert_eq!(app.current_composer().input, "typed since");
         let notice = app.conv.sidebar.notice.clone().unwrap_or_default();
         assert!(notice.contains("new unsaved work"), "{notice}");
     }

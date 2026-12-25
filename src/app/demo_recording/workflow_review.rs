@@ -27,14 +27,14 @@ pub(super) fn run(rec: &mut Recorder<'_>) {
 fn stash_search_archive(rec: &mut Recorder<'_>) {
     rec.app().select_workspace(0);
     rec.app().new_chat();
-    rec.app().conv.composer.stash.push(QueuedSend {
+    rec.app().conv.composers.stash.push(QueuedSend {
         text: "Try the streaming CSV writer instead".into(),
         images: Vec::new(),
         texts: Vec::new(),
     });
     rec.harness.run_steps(4);
     rec.still("stash");
-    rec.app().conv.composer.stash.clear();
+    rec.app().conv.composers.stash.clear();
     // Archive the oldest saved chat of the workspace and open the Archived group.
     let file = rec.app().conv.workspaces[0]
         .sessions
@@ -331,11 +331,11 @@ fn steering(rec: &mut Recorder<'_>) {
     ));
     rec.harness.run_steps(4);
     rec.still("steer-queue");
-    rec.app().conv.composer.input = "Include a short usage example".into();
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().current_composer_mut().input = "Include a short usage example".into();
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(4);
     rec.still("steer-draft");
-    rec.app().conv.composer.input.clear();
+    rec.app().current_composer_mut().input.clear();
     rec.app().steer_into_turn(key, 0);
     rec.harness.run_steps(3);
     assert_eq!(rec.app().run_state(key).unwrap().steer_pending.len(), 1);
@@ -391,7 +391,7 @@ fn worktree_setup(rec: &mut Recorder<'_>) {
     wait_until(rec, |app| {
         app.conv.workspaces.len() > before && !app.conv.worktree_setups.is_empty()
     });
-    rec.app().conv.composer.input = "Add a --json flag to the report command".into();
+    rec.app().current_composer_mut().input = "Add a --json flag to the report command".into();
     rec.app().send_message();
     rec.app().conv.worktree_setups[0].show_output = true;
     rec.harness.run_steps(4);
@@ -501,7 +501,7 @@ fn diff_comments(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(4);
     rec.still("diff-comments-composer");
     rec.app().attach_review_comments();
-    let texts = &rec.app().conv.composer.pending_texts;
+    let texts = &rec.app().current_composer().pending_texts;
     assert!(
         matches!(texts.last(), Some(crate::model::UserAttachment::Text { name, text })
         if name == "Review comments (2)" && text.contains("Use a module docstring"))

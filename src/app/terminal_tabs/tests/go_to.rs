@@ -221,7 +221,7 @@ fn the_keys_open_one_terminal_once_the_tabs_have_loaded() {
             press(&mut window, key);
             let notice = "This project's tabs are still loading";
             assert!(window.query_by_label_contains(notice).is_some());
-            window.state_mut().conv.composer.notice = None;
+            window.state_mut().current_composer_mut().notice = None;
         }
         window.state_mut().restore_layouts();
         window.run_steps(4);

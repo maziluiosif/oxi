@@ -176,7 +176,11 @@ fn before_a_remotes_tabs_load_opening_is_refused_and_works_once_they_load() {
     let file = Path::new(&app.conv.workspaces[0].root_path).join("a.rs");
 
     assert_eq!(ways_that_open(&mut app, &file), [""; 0], "while connecting");
-    let notice = app.conv.composer.notice.take().map(|(text, _)| text);
+    let notice = app
+        .current_composer_mut()
+        .notice
+        .take()
+        .map(|(text, _)| text);
     assert_eq!(notice.as_deref(), Some("Connecting to server…"));
 
     app.layout_chats_changed(0);
@@ -184,7 +188,7 @@ fn before_a_remotes_tabs_load_opening_is_refused_and_works_once_they_load() {
     app.new_untitled_file();
     frame(&mut app);
     assert_eq!(shown(&app), "Untitled-1");
-    assert!(app.conv.composer.notice.is_none());
+    assert!(app.current_composer().notice.is_none());
 }
 
 #[test]
@@ -197,7 +201,7 @@ fn a_local_worktree_added_while_running_never_waits_for_a_server() {
     frame(&mut app);
 
     assert_eq!(strip(&app), ["Chat 1", "a.rs"]);
-    assert!(app.conv.composer.notice.is_none());
+    assert!(app.current_composer().notice.is_none());
 }
 
 #[test]
@@ -229,8 +233,11 @@ fn with_no_project_a_dropped_file_is_refused_not_attached_out_of_sight() {
     };
     let _ = ctx.run_ui(input, |ui| app.consume_dropped_files(ui.ctx()));
 
-    assert!(app.conv.composer.input.is_empty());
-    assert!(app.conv.composer.pending_texts.is_empty());
-    let notice = app.conv.composer.notice.map(|(text, _)| text);
-    assert_eq!(notice.as_deref(), Some("Open a folder to attach files."));
+    assert!(app.current_composer().input.is_empty());
+    assert!(app.current_composer().pending_texts.is_empty());
+    let notice = app.current_composer().notice.as_ref();
+    assert_eq!(
+        notice.map(|(text, _)| text.as_str()),
+        Some("Open a folder to attach files.")
+    );
 }

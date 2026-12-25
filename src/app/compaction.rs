@@ -415,9 +415,7 @@ impl OxiApp {
             && !self.composer_has_message()
             && !self.sending_to_all()
         {
-            self.conv.composer.input = queued.text;
-            self.conv.composer.pending_images = queued.images;
-            self.conv.composer.pending_texts = queued.texts;
+            self.composer_mut(key).put_draft(queued);
         } else {
             self.run_state_mut(key).queued.push_front(queued);
             self.persist_queue(key);
@@ -626,7 +624,7 @@ mod tests {
         let folder = Folder::new();
         let (mut app, key, summarizer) = deferring(&folder);
         fail(&mut app, &summarizer);
-        assert_eq!(app.conv.composer.input, "fix the build");
+        assert_eq!(app.current_composer().input, "fix the build");
         assert!(queued(&app, key).is_empty());
     }
 
@@ -634,9 +632,9 @@ mod tests {
     fn a_deferred_message_leaves_a_newer_draft_alone_and_waits_in_the_queue() {
         let folder = Folder::new();
         let (mut app, key, summarizer) = deferring(&folder);
-        app.conv.composer.input = "then commit".into();
+        app.current_composer_mut().input = "then commit".into();
         fail(&mut app, &summarizer);
-        assert_eq!(app.conv.composer.input, "then commit");
+        assert_eq!(app.current_composer().input, "then commit");
         assert_eq!(queued(&app, key), ["fix the build"]);
     }
 
@@ -644,13 +642,13 @@ mod tests {
     fn a_deferred_message_of_a_chat_that_is_gone_is_stashed() {
         let folder = Folder::new();
         let (mut app, key, summarizer) = deferring(&folder);
-        app.conv.composer.stash.clear();
+        app.conv.composers.stash.clear();
         app.session_mut_by_key(key).session_file = Some("another.jsonl".into());
-        app.conv.composer.input = "then commit".into();
+        app.current_composer_mut().input = "then commit".into();
         fail(&mut app, &summarizer);
-        assert_eq!(app.conv.composer.input, "then commit");
-        let [stashed] = &app.conv.composer.stash[..] else {
-            panic!("{} stashed", app.conv.composer.stash.len());
+        assert_eq!(app.current_composer().input, "then commit");
+        let [stashed] = &app.conv.composers.stash[..] else {
+            panic!("{} stashed", app.conv.composers.stash.len());
         };
         assert_eq!(stashed.text, "fix the build");
     }

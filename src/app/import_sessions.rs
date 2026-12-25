@@ -183,7 +183,7 @@ impl OxiApp {
             session_id,
         );
         self.transcript_mut(key).scroll_to_bottom_once = true;
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
     }
 
     pub(crate) fn render_session_import(&mut self, ctx: &egui::Context) {

@@ -684,7 +684,7 @@ fn after_a_close_the_keys_go_to_what_the_group_shows_then() {
             button(&mut window, "Don't save");
         }
         type_text(&mut window, "hello");
-        assert_eq!(window.state().conv.composer.input, "hello");
+        assert_eq!(window.state().current_composer().input, "hello");
         assert_eq!(text_of(&window, "b.rs"), B);
     }
 }
@@ -712,7 +712,7 @@ fn the_menu_of_a_side_acts_on_that_side() {
     window.get_by_label_contains("Add to Chat").click();
     window.run_steps(4);
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
 }
 
 /// `lines` numbered lines.

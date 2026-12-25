@@ -2741,9 +2741,9 @@ mod tests {
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = "ssh://example/repo".into();
         app.active_session_mut().session_file = Some("ssh://example/chat".into());
-        app.conv.composer.input = "keep this draft".into();
+        app.current_composer_mut().input = "keep this draft".into();
         app.send_message();
-        assert_eq!(app.conv.composer.input, "keep this draft");
+        assert_eq!(app.current_composer().input, "keep this draft");
         let key = app.active_session_key();
         app.run_state_mut(key).begin_waiting_response();
         app.send_abort();
@@ -2810,16 +2810,15 @@ mod tests {
         let key = app.current_chat_key().expect("a chat is in front");
         assert_eq!(key, app.active_session_key());
         let session = app.session_by_key(key);
-        assert_eq!(session.input_text, "", "it is in the composer");
         let attached = crate::app::add_to_chat::tests::attached(app);
-        (&session.title, &app.conv.composer.input, attached)
+        (&session.title, &app.current_composer().input, attached)
     }
 
     #[test]
     fn a_draft_from_before_the_chat_list_stays_with_its_own_chat() {
         let mut app = app_with_unlisted_worktree();
         app.select_workspace(2);
-        app.conv.composer.input = "Why?".into();
+        app.current_composer_mut().input = "Why?".into();
         add_to_chat(&mut app, |app| {
             let choices = app.chat_choices("");
             assert_eq!(choices[0].title, "New chat", "the current one");
@@ -2844,7 +2843,7 @@ mod tests {
     fn a_new_chat_made_before_the_chat_list_keeps_what_was_added() {
         let mut app = app_with_unlisted_worktree();
         app.select_workspace(2);
-        app.conv.composer.input = "for the first".into();
+        app.current_composer_mut().input = "for the first".into();
         add_to_chat(&mut app, |_| ChatTarget::New);
         app.active_session_mut().title = "Second".into();
         chats_are_listed(&mut app);
@@ -2860,13 +2859,13 @@ mod tests {
     fn a_draft_waits_in_a_worktree_that_is_not_in_front() {
         let mut app = app_with_unlisted_worktree();
         app.select_workspace(2);
-        app.conv.composer.input = "Why?".into();
+        app.current_composer_mut().input = "Why?".into();
         app.select_workspace(0);
-        app.conv.composer.input = "elsewhere".into();
+        app.current_composer_mut().input = "elsewhere".into();
         chats_are_listed(&mut app);
 
         assert_eq!(app.conv.active_workspace, 0);
-        assert_eq!(app.conv.composer.input, "elsewhere");
+        assert_eq!(app.current_composer().input, "elsewhere");
         app.select_workspace(2);
         app.follow_layout();
         assert_eq!(in_front(&app), ("New chat", "Why?", vec![]));
@@ -2876,7 +2875,7 @@ mod tests {
     fn a_draft_stays_in_view_when_the_server_has_no_chats() {
         let mut app = app_with_unlisted_worktree();
         app.select_workspace(2);
-        app.conv.composer.input = "Why?".into();
+        app.current_composer_mut().input = "Why?".into();
         app.apply_remote_list(PROJECT, &json!([]));
         app.follow_layout();
 

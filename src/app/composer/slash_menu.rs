@@ -129,9 +129,9 @@ impl OxiApp {
 
     /// Matches for the command name being typed, or `None` when the menu should be hidden.
     fn slash_menu_items(&self, ctx: &egui::Context) -> Option<Vec<AcpSlashCommand>> {
-        let query = self.conv.composer.input.strip_prefix('/')?;
+        let query = self.current_composer().input.strip_prefix('/')?;
         if query.contains(char::is_whitespace)
-            || load_state(ctx).dismissed.as_deref() == Some(self.conv.composer.input.as_str())
+            || load_state(ctx).dismissed.as_deref() == Some(self.current_composer().input.as_str())
         {
             return None;
         }
@@ -150,8 +150,8 @@ impl OxiApp {
             return false;
         };
         let mut state = load_state(ui.ctx());
-        if state.input != self.conv.composer.input {
-            state.input = self.conv.composer.input.clone();
+        if state.input != self.current_composer().input {
+            state.input = self.current_composer().input.clone();
             state.selected = 0;
         }
         state.selected = state.selected.min(items.len() - 1);
@@ -175,7 +175,7 @@ impl OxiApp {
             state.scroll = true;
         }
         if escape {
-            state.dismissed = Some(self.conv.composer.input.clone());
+            state.dismissed = Some(self.current_composer().input.clone());
         }
         let selected = items[state.selected].clone();
         store_state(ui.ctx(), state);
@@ -193,12 +193,12 @@ impl OxiApp {
         command: &AcpSlashCommand,
         run: bool,
     ) {
-        self.conv.composer.input = format!("/{} ", command.name);
+        self.current_composer_mut().input = format!("/{} ", command.name);
         if run && command.hint.is_none() {
             self.send_message();
             return;
         }
-        let end = CCursor::new(self.conv.composer.input.chars().count());
+        let end = CCursor::new(self.current_composer().input.chars().count());
         let mut te_state = TextEdit::load_state(ctx, input_id).unwrap_or_default();
         te_state.cursor.set_char_range(Some(CCursorRange::one(end)));
         te_state.store(ctx, input_id);
@@ -220,7 +220,7 @@ impl OxiApp {
             return;
         };
         let mut state = load_state(ui.ctx());
-        let mut selected = if state.input == self.conv.composer.input {
+        let mut selected = if state.input == self.current_composer().input {
             state.selected.min(items.len() - 1)
         } else {
             0
@@ -268,7 +268,7 @@ impl OxiApp {
                     });
             });
         if state.selected != selected || state.scroll {
-            state.input = self.conv.composer.input.clone();
+            state.input = self.current_composer().input.clone();
             state.selected = selected;
             state.scroll = false;
             store_state(ui.ctx(), state);

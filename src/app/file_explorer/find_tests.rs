@@ -835,11 +835,11 @@ fn escape_in_the_composer_leaves_the_bar_of_the_file_beside_it_and_the_keys_wher
     assert_eq!(bars(&window), (vec!["needle".to_owned()], None));
     assert!(composer_focused(&window));
     type_text(&mut window, "hi");
-    assert_eq!(window.state().conv.composer.input, "hi");
+    assert_eq!(window.state().current_composer().input, "hi");
     assert_eq!(text(&window), needles());
 
     // Nor does the bar keep it from the chat's own approval.
-    window.state_mut().conv.composer.input.clear();
+    window.state_mut().current_composer_mut().input.clear();
     let answers = ask_approval(window.state_mut(), 0);
     window.run_steps(4);
     press(&mut window, NONE, Key::Escape);

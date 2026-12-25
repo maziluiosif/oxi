@@ -107,7 +107,7 @@ fn use_agent(rec: &mut Recorder<'_>, kind: LlmProviderKind) {
 
 fn switch_clip(rec: &mut Recorder<'_>) {
     use_agent(rec, LlmProviderKind::ClaudeCodeAcp);
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(6);
 
     // 1. Claude Code fixes the failing test.
@@ -160,7 +160,7 @@ fn switch_clip(rec: &mut Recorder<'_>) {
     }
     egui::Popup::close_all(&rec.harness.ctx);
     use_agent(rec, LlmProviderKind::CodexAcp);
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.hold(0.6);
     rec.pointer(None);
     rec.hold(0.4);

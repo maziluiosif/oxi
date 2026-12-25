@@ -210,7 +210,7 @@ fn the_palettes_command_adds_the_selection_the_editor_had() {
         confirm_chat(&mut window);
 
         assert_eq!(attached(window.state()), ["a.rs:1-2"], "{by:?}");
-        assert_eq!(window.state().conv.composer.input, "", "{by:?}");
+        assert_eq!(window.state().current_composer().input, "", "{by:?}");
     }
 }
 
@@ -243,7 +243,7 @@ fn assert_notice(window: &Harness<'_, OxiApp>, why: &str) {
     assert!(window.query_by_label_contains(why).is_some(), "{why}");
     assert!(picker_rows(window).is_empty());
     assert!(attached(window.state()).is_empty());
-    assert_eq!(window.state().conv.composer.input, "");
+    assert_eq!(window.state().current_composer().input, "");
 }
 
 /// Puts the tab in front into a group of its own on the right, and chat One in front.
@@ -281,15 +281,15 @@ fn beside_a_chat_that_has_the_keys_the_other_group_is_added() {
 
     press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
 
     // Both groups show in a small window too.
-    window.state_mut().conv.composer.input.clear();
+    window.state_mut().current_composer_mut().input.clear();
     window.set_size(egui::vec2(500.0, 700.0));
     window.run_steps(4);
     press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
 }
 
 #[cfg(unix)]
@@ -319,7 +319,10 @@ fn beside_a_chat_the_group_focused_last_is_added_and_groups_with_chats_are_passe
         assert!(composer_focused(&window));
         press_shortcut(&mut window, CTRL_ALT);
         confirm_chat(&mut window);
-        (texts(&window), window.state().conv.composer.input.clone())
+        (
+            texts(&window),
+            window.state().current_composer().input.clone(),
+        )
     };
 
     let from_terminal = vec![output("from the tab")];
@@ -350,7 +353,7 @@ fn with_no_surface_focused_the_front_tab_of_the_focused_group_comes_first() {
     confirm_chat(&mut window);
 
     assert_eq!(texts(&window), [output("from the tab")]);
-    assert_eq!(window.state().conv.composer.input, "");
+    assert_eq!(window.state().current_composer().input, "");
 }
 
 #[cfg(unix)]
@@ -434,7 +437,7 @@ fn the_menu_and_the_key_at_once_add_once() {
 
     let app = window.state();
     assert_eq!(app.chat_tabs(0).unwrap().len(), 1, "one new chat");
-    assert_eq!(app.conv.composer.input, "@a.rs ");
+    assert_eq!(app.current_composer().input, "@a.rs ");
     assert!(composer_focused(&window));
     assert!(window.query_by_label_contains(NOTHING_HERE).is_none());
 }
@@ -453,5 +456,5 @@ fn an_image_in_front_is_added_too() {
     press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
 
-    assert_eq!(window.state().conv.composer.pending_images.len(), 1);
+    assert_eq!(window.state().current_composer().pending_images.len(), 1);
 }

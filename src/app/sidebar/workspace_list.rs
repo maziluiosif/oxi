@@ -965,9 +965,7 @@ impl OxiApp {
         let session = &self.conv.workspaces[wi].sessions[si];
         let untouched = session.session_file.is_none()
             && session.messages.is_empty()
-            && session.input_text.trim().is_empty()
-            && session.pending_images.is_empty()
-            && session.pending_texts.is_empty();
+            && !self.composer_of(session).has_draft();
         if !untouched {
             return false;
         }

@@ -102,7 +102,7 @@ impl OxiApp {
         if !self.sending_to_all() {
             return None;
         }
-        let composer = &self.conv.composer;
+        let composer = self.current_composer();
         let text = composer.input.trim();
         // Slash commands act on one chat (and `/new` adds one).
         if text.starts_with('/') {

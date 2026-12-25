@@ -254,7 +254,7 @@ impl OxiApp {
         }
         // A subagent's transcript would cover the composer.
         self.close_subagent(ctx, self.active_session_key());
-        self.conv.composer.notice = None;
+        self.current_composer_mut().notice = None;
         if let Outcome::Refused(why) = self.attach_content(content) {
             self.notify_composer(why);
         }

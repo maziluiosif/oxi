@@ -748,7 +748,7 @@ impl OxiApp {
         };
         self.select_session_in_workspace(wi, si);
         self.reveal_chat_view();
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         // It runs on after an update until its chats are done; an older one answers this chat
         // like any other.
         if self.local_daemon_connected()
@@ -2007,7 +2007,7 @@ mod tests {
         let mut third_session = OxiApp::blank_session("Assistant · 2026-12-22");
         third_session.session_file = Some("/c/third-chapter.jsonl".into());
         app.insert_session_row(1, third_session);
-        app.conv.composer.input = "Work in progress".into();
+        app.current_composer_mut().input = "Work in progress".into();
         app.on_assistant_notification(
             LOCAL_MACHINE,
             "assistant_context",

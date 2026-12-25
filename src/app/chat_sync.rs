@@ -303,8 +303,7 @@ impl OxiApp {
                 .messages
                 .last()
                 .is_some_and(|m| m.streaming)
-            || (key == self.active_session_key()
-                && self.conv.composer.editing_last_prompt.is_some())
+            || self.composer(key).editing_last_prompt.is_some()
     }
 
     /// Read `key`'s chat again when its file changed since this app last read or wrote it.
@@ -442,7 +441,7 @@ impl OxiApp {
         for transcript in self.conv.transcripts.iter_mut() {
             transcript.heights.retain(|&(w, _, _), _| w != wi);
         }
-        self.forget_gone_chat_transcripts();
+        self.forget_gone_chats();
         self.conv.history.search_cache.retain(|&(w, _), _| w != wi);
     }
 }

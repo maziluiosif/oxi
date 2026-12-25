@@ -198,13 +198,13 @@ fn the_other_group_key_and_tabs_move_the_keys_between_pages_and_oxi() {
     pages.harness.state_mut().show_tab(chat);
     pages.harness.run_steps(3);
     pages.type_letter(Key::C);
-    assert_eq!(pages.harness.state().conv.composer.input, "c");
+    assert_eq!(pages.harness.state().current_composer().input, "c");
     let left = pages.left;
     pages.harness.state_mut().show_tab(left);
     pages.harness.run_steps(3);
     pages.type_letter(Key::M);
     pages.given(OTHER, "the letter", |input| input["text"] == "m");
-    assert_eq!(pages.harness.state().conv.composer.input, "c");
+    assert_eq!(pages.harness.state().current_composer().input, "c");
     assert_eq!(
         (pages.typed(PAGE), pages.typed(OTHER)),
         ("r".into(), "lm".into())
@@ -232,7 +232,7 @@ fn the_next_group_key_goes_through_three_groups_and_back_to_the_page() {
     pages.type_letter(Key::C);
     let app = pages.harness.state();
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
-    assert_eq!(app.conv.composer.input, "c");
+    assert_eq!(app.current_composer().input, "c");
 
     pages.press(CMD, Key::Backslash);
     assert_eq!(pages.front(), Some(pages.left));

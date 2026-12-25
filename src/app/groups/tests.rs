@@ -413,9 +413,9 @@ fn send_to_both_is_offered_only_while_both_groups_show_chats_you_can_send_to() {
     frame(&mut app);
     assert!(app.send_to_all_offered().is_some());
     app.toggle_send_to_all();
-    app.conv.composer.input = "both of you".into();
+    app.current_composer_mut().input = "both of you".into();
     assert!(app.mirror_payload().is_some());
-    app.conv.composer.input = "/compact".into();
+    app.current_composer_mut().input = "/compact".into();
     assert!(
         app.mirror_payload().is_none(),
         "slash commands act on one chat"

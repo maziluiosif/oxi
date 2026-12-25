@@ -18,17 +18,6 @@ impl super::state::SessionRunState {
 }
 
 impl OxiApp {
-    /// Move the composer's text and attachments out, leaving it empty.
-    pub(crate) fn take_composer_payload(&mut self) -> QueuedSend {
-        QueuedSend {
-            text: std::mem::take(&mut self.conv.composer.input)
-                .trim()
-                .to_string(),
-            images: std::mem::take(&mut self.conv.composer.pending_images),
-            texts: std::mem::take(&mut self.conv.composer.pending_texts),
-        }
-    }
-
     /// Send a deferred message into `key`'s chat without disturbing the active composer draft.
     /// Whatever could not be sent (e.g. the chat is mid-compaction) goes back to the queue front.
     pub(crate) fn send_queued(
@@ -72,7 +61,7 @@ impl OxiApp {
         }
     }
 
-    /// Send `message` into `key`'s chat through the composer, then put the draft back. Returns
+    /// Send `message` into `key`'s chat through its composer, then put the draft back. Returns
     /// what could not be sent.
     fn send_keeping_draft(
         &mut self,
@@ -80,25 +69,15 @@ impl OxiApp {
         message: QueuedSend,
         skip_autocompact: bool,
     ) -> Option<QueuedSend> {
-        let draft = self.take_composer_payload_raw();
-        self.conv.composer.input = message.text;
-        self.conv.composer.pending_images = message.images;
-        self.conv.composer.pending_texts = message.texts;
+        // By chat: a `/new` in the message moves the rows.
+        let chat = self.session_by_key(key).chat_id;
+        let draft = self.conv.composers.chat_mut(chat).take_draft();
+        self.conv.composers.chat_mut(chat).put_draft(message);
         self.send_message_for(key, skip_autocompact);
-        let leftover = self.take_composer_payload();
-        self.conv.composer.input = draft.text;
-        self.conv.composer.pending_images = draft.images;
-        self.conv.composer.pending_texts = draft.texts;
+        let composer = self.conv.composers.chat_mut(chat);
+        let leftover = composer.take_message();
+        composer.put_draft(draft);
         Some(leftover).filter(|leftover| !leftover.is_empty())
-    }
-
-    /// Like [`Self::take_composer_payload`] but keeps the draft text byte-for-byte.
-    fn take_composer_payload_raw(&mut self) -> QueuedSend {
-        QueuedSend {
-            text: std::mem::take(&mut self.conv.composer.input),
-            images: std::mem::take(&mut self.conv.composer.pending_images),
-            texts: std::mem::take(&mut self.conv.composer.pending_texts),
-        }
     }
 
     /// After a response completes, send the next queued message for that chat.
@@ -256,15 +235,15 @@ impl OxiApp {
     /// Move queued message `index` back into the composer, ahead of the current draft.
     fn edit_queued(&mut self, key: SessionKey, index: usize) {
         if let Some(item) = self.run_state_mut(key).queued.remove(index) {
-            let draft = std::mem::take(&mut self.conv.composer.input);
-            self.conv.composer.input = if draft.trim().is_empty() {
+            let draft = std::mem::take(&mut self.composer_mut(key).input);
+            self.composer_mut(key).input = if draft.trim().is_empty() {
                 item.text
             } else {
                 format!("{}\n\n{}", item.text, draft.trim())
             };
-            self.conv.composer.pending_images.extend(item.images);
-            self.conv.composer.pending_texts.extend(item.texts);
-            self.conv.composer.focus_next_frame = true;
+            self.composer_mut(key).pending_images.extend(item.images);
+            self.composer_mut(key).pending_texts.extend(item.texts);
+            self.conv.composers.focus_next_frame = true;
         }
     }
 
@@ -535,12 +514,12 @@ impl OxiApp {
             Some(true) => {
                 self.run_state_mut(key).interrupted = None;
                 let draft = std::mem::replace(
-                    &mut self.conv.composer.input,
+                    &mut self.composer_mut(key).input,
                     crate::session_store::run_journal::continue_prompt(&interrupted),
                 );
                 self.send_message_for(key, false);
-                if self.conv.composer.input.is_empty() {
-                    self.conv.composer.input = draft;
+                if self.composer(key).input.is_empty() {
+                    self.composer_mut(key).input = draft;
                 }
             }
             Some(false) => self.run_state_mut(key).interrupted = None,

@@ -40,7 +40,7 @@ and ``` a fence
 ````";
     let name = "selection: localhost:3000".to_owned();
     assert_eq!(texts(&window), [(name, text.to_owned())]);
-    assert!(window.state().conv.composer.pending_images.is_empty());
+    assert!(window.state().current_composer().pending_images.is_empty());
     assert_eq!(fake.screenshots_asked(), 0);
     assert!(composer_focused(&window));
 
@@ -55,7 +55,7 @@ fn adds_a_screenshot(window: &mut Harness<'_, OxiApp>, fake: &FakeChromium) {
     step_until(window, "the picker", picker_open);
     confirm_chat(window);
     let picture = ("image/png".to_owned(), fake.screenshot.to_vec());
-    assert_eq!(window.state().conv.composer.pending_images, [picture]);
+    assert_eq!(window.state().current_composer().pending_images, [picture]);
     let about = "```\nTitle: Title of http://localhost:3000/\nURL: http://localhost:3000/\n```";
     let name = "screenshot: localhost:3000".to_owned();
     assert_eq!(texts(window), [(name, about.to_owned())]);

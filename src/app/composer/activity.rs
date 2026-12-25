@@ -429,7 +429,7 @@ mod tests {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.conv.no_workspace = false;
-        app.conv.composer = Default::default();
+        app.conv.composers = Default::default();
         app.flow.sessions.clear();
         let workspace = app.active_workspace_mut();
         workspace.root_path = ".".into();
@@ -444,7 +444,7 @@ mod tests {
         let key = app.active_session_key();
         assert_eq!(app.composer_activity(), Activity::Idle);
         app.run_state_mut(key).begin_waiting_response();
-        app.conv.composer.input = "Include tests".into();
+        app.current_composer_mut().input = "Include tests".into();
         assert!(!app.composer_send_control().stop);
         assert_eq!(app.composer_activity(), Activity::Working);
         let mut reply = ChatMessage::streaming_assistant(None);
@@ -602,7 +602,7 @@ mod tests {
                             .with_clip_rect(screen)
                             .rect_filled(screen, 0, c_bg_main());
                         let area = screen.shrink(24.0);
-                        let composer_h = app.conv.composer.measured_full_h.max(80.0);
+                        let composer_h = app.current_composer().measured_full_h.max(80.0);
                         let composer_rect = Rect::from_min_max(
                             egui::pos2(area.left(), area.bottom() - composer_h),
                             area.right_bottom(),

@@ -27,6 +27,7 @@ mod commands;
 mod compaction;
 pub(crate) mod composer;
 mod composer_helpers;
+mod composers;
 mod confirm;
 mod connection;
 mod conversation;
@@ -179,7 +180,7 @@ impl OxiApp {
     /// document tab is active, the chat composer otherwise. Use this instead of setting
     /// `focus_chat_input_next_frame` directly so focus never lands on a hidden widget.
     pub(crate) fn focus_active_view_next_frame(&mut self) {
-        self.conv.composer.focus_next_frame = false;
+        self.conv.composers.focus_next_frame = false;
         self.conv.editor.focus_editor_next_frame = false;
         self.conv.editor.followed.find.focus_editor_pending = false;
         // The focused group's view: a file beside a focused chat leaves the keys to the chat.
@@ -187,7 +188,7 @@ impl OxiApp {
             self.conv.editor.focus_editor_next_frame = true;
         } else if !self.focus_terminal_tab_in_front() && !self.focus_browser_tab_in_front() {
             // A terminal or browser tab in front takes focus instead of the composer.
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
         }
     }
 
@@ -307,11 +308,7 @@ impl OxiApp {
                 active_workspace,
                 no_workspace,
                 project_config: None,
-                composer: state::ComposerState {
-                    focus_next_frame: true,
-                    stash: stash::load(),
-                    ..Default::default()
-                },
+                composers: Default::default(),
                 sidebar: state::SidebarState {
                     open: true,
                     width: settings.sidebar_width,
@@ -423,6 +420,8 @@ impl OxiApp {
         if !app.uses_local_daemon() {
             app.restore_worker_records();
         }
+        app.conv.composers.focus_next_frame = true;
+        app.conv.composers.stash = stash::load();
         app.restore_drafts();
         if !cfg!(test) {
             app.restore_layouts();
@@ -628,40 +627,14 @@ impl OxiApp {
         &self.conv.workspaces[key.workspace_idx].sessions[key.session_idx]
     }
 
-    /// Save the current composer input/images to the active session, load from the target.
-    fn swap_session_input(&mut self, new_workspace: usize, new_session: usize) {
-        self.cancel_dictation();
-        // Edit & retry is intentionally scoped to the active transcript. Leaving it is equivalent
-        // to Cancel, so the original per-session draft is not accidentally replaced.
-        self.cancel_edit_last_prompt();
-        let old_wi = self.conv.active_workspace;
-        let old_si = self.conv.workspaces[old_wi].active;
-        self.conv.workspaces[old_wi].sessions[old_si].input_text =
-            std::mem::take(&mut self.conv.composer.input);
-        self.conv.workspaces[old_wi].sessions[old_si].pending_images =
-            std::mem::take(&mut self.conv.composer.pending_images);
-        self.conv.workspaces[old_wi].sessions[old_si].pending_texts =
-            std::mem::take(&mut self.conv.composer.pending_texts);
-        self.conv.composer.pending_texts = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].pending_texts,
-        );
-        self.conv.composer.input = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].input_text,
-        );
-        self.conv.composer.pending_images = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].pending_images,
-        );
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
-    }
-
-    /// Makes chat `session_idx` of workspace `workspace_idx` the current one: the composer and the
-    /// provider settings become its own, and the chat before it keeps what they were. Which tab is
-    /// in front, and what has the focus, is up to the caller.
+    /// Makes chat `session_idx` of workspace `workspace_idx` the current one: the provider
+    /// settings become its own, and the chat before it keeps what they were. Drafts stay in their
+    /// own chats' composers; dictation stops, keeping the text so far. Which tab is in front, and
+    /// what has the focus, is up to the caller.
     fn make_chat_current(&mut self, workspace_idx: usize, session_idx: usize) {
         self.capture_active_session_config();
         self.keep_project_config(workspace_idx);
-        self.swap_session_input(workspace_idx, session_idx);
+        self.cancel_dictation();
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
         self.ensure_active_session_loaded();
@@ -871,9 +844,6 @@ impl OxiApp {
             config: None,
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             modified: std::time::SystemTime::now(),
             chars_per_token: None,
             agent_context: None,
@@ -1151,17 +1121,7 @@ impl OxiApp {
     }
 
     pub(crate) fn push_input_history(&mut self, text: &str) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.conv.composer.history.first().map(|s| s.as_str()) == Some(trimmed) {
-            return;
-        }
-        self.conv.composer.history.insert(0, trimmed.to_string());
-        if self.conv.composer.history.len() > 100 {
-            self.conv.composer.history.pop();
-        }
+        self.conv.composers.remember_prompt(text);
     }
 }
 

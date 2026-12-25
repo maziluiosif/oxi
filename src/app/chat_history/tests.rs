@@ -56,7 +56,7 @@ fn app() -> OxiApp {
     app.conv.settings.last_active_session_file = None;
     app.conv.settings.pinned_projects.clear();
     app.conv.sidebar.notice = None;
-    app.conv.composer.input.clear();
+    app.current_composer_mut().input.clear();
     app.conv.history = HistoryState {
         project: HistoryProject::All,
         ..Default::default()

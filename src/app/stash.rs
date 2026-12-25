@@ -33,7 +33,7 @@ impl OxiApp {
     fn save_stash(&self) {
         let texts: Vec<&str> = self
             .conv
-            .composer
+            .composers
             .stash
             .iter()
             .map(|d| d.text.as_str())
@@ -59,16 +59,13 @@ impl OxiApp {
         if !pressed {
             return;
         }
-        let composer = &self.conv.composer;
-        let empty = composer.input.trim().is_empty()
-            && composer.pending_images.is_empty()
-            && composer.pending_texts.is_empty();
+        let empty = !self.current_composer().has_draft();
         if empty {
-            let last = self.conv.composer.stash.len().saturating_sub(1);
+            let last = self.conv.composers.stash.len().saturating_sub(1);
             self.restore_stashed(last);
         } else {
-            let draft = self.take_composer_payload();
-            self.conv.composer.stash.push(draft);
+            let draft = self.current_composer_mut().take_message();
+            self.conv.composers.stash.push(draft);
             self.save_stash();
             let key = super::commands::shortcut_label(
                 egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
@@ -82,17 +79,18 @@ impl OxiApp {
 
     /// Puts `draft` with the stashed drafts: the unsent text of a closed chat is kept, not lost.
     pub(super) fn stash_draft(&mut self, draft: QueuedSend) {
-        self.conv.composer.stash.push(draft);
+        self.conv.composers.stash.push(draft);
         self.save_stash();
     }
 
     /// Put stashed draft `index` back into the composer, ahead of what is written.
     fn restore_stashed(&mut self, index: usize) {
-        if index >= self.conv.composer.stash.len() {
+        if index >= self.conv.composers.stash.len() {
             return;
         }
-        let draft = self.conv.composer.stash.remove(index);
-        let composer = &mut self.conv.composer;
+        let draft = self.conv.composers.stash.remove(index);
+        self.conv.composers.focus_next_frame = true;
+        let composer = self.current_composer_mut();
         composer.input = if composer.input.trim().is_empty() {
             draft.text
         } else {
@@ -100,18 +98,17 @@ impl OxiApp {
         };
         composer.pending_images.extend(draft.images);
         composer.pending_texts.extend(draft.texts);
-        composer.focus_next_frame = true;
         self.save_stash();
     }
 
     /// Stashed drafts, one row each, with Restore and remove.
     pub(super) fn render_stash(&mut self, ui: &mut Ui) {
-        if self.conv.composer.stash.is_empty() {
+        if self.conv.composers.stash.is_empty() {
             return;
         }
         let rows: Vec<String> = self
             .conv
-            .composer
+            .composers
             .stash
             .iter()
             .map(|d| d.preview())
@@ -159,7 +156,7 @@ impl OxiApp {
         if let Some(i) = restore {
             self.restore_stashed(i);
         } else if let Some(i) = remove {
-            self.conv.composer.stash.remove(i);
+            self.conv.composers.stash.remove(i);
             self.save_stash();
         }
     }

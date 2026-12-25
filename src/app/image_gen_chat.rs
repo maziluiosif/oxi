@@ -148,9 +148,9 @@ impl OxiApp {
         };
         let clear_input = |app: &mut OxiApp| {
             app.push_input_history(text);
-            app.conv.composer.history_index = None;
-            app.conv.composer.history_draft.clear();
-            app.conv.composer.input.clear();
+            app.current_composer_mut().history_index = None;
+            app.current_composer_mut().history_draft.clear();
+            app.current_composer_mut().input.clear();
         };
         if !self.conv.settings.image_gen.enabled {
             clear_input(self);
@@ -163,7 +163,7 @@ impl OxiApp {
         }
         let Some(arg) = arg else {
             self.notify_composer(USAGE);
-            self.conv.composer.input = "/image ".to_string();
+            self.current_composer_mut().input = "/image ".to_string();
             return;
         };
         let args = parse_image_args(&arg);

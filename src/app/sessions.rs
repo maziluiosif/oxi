@@ -85,22 +85,8 @@ impl OxiApp {
         let title = "New chat".to_string();
 
         self.cancel_dictation();
-        // The composer is app-level UI state while drafts belong to sessions. Stash the
-        // current draft before changing the active index; otherwise the new blank chat shows
-        // the previous chat's text/images until the user switches away and back.
-        self.cancel_edit_last_prompt();
         self.capture_active_session_config();
         let active_workspace = self.conv.active_workspace;
-        let old_session = self.active_workspace().active;
-        self.conv.workspaces[active_workspace].sessions[old_session].input_text =
-            std::mem::take(&mut self.conv.composer.input);
-        self.conv.workspaces[active_workspace].sessions[old_session].pending_images =
-            std::mem::take(&mut self.conv.composer.pending_images);
-        self.conv.workspaces[active_workspace].sessions[old_session].pending_texts =
-            std::mem::take(&mut self.conv.composer.pending_texts);
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
-        self.conv.composer.notice = None;
 
         let old_states = std::mem::take(&mut self.flow.sessions);
         let mut session = Self::blank_session(title);
@@ -140,7 +126,7 @@ impl OxiApp {
         // the transcript is in front.
         self.reveal_chat_view();
 
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         self.persist_active_session_selection();
         if let Some(state) = self.flow.sessions.get_mut(&self.active_session_key()) {
             state.stream_error = None;
@@ -241,7 +227,7 @@ impl OxiApp {
         if session.messages.is_empty() && session.session_file.is_none() {
             // Reuse the blank chat the workspace opened with.
             self.reveal_chat_view();
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
         } else {
             self.new_chat();
         }
@@ -302,7 +288,7 @@ impl OxiApp {
         if self.no_project_open() {
             return false; // No composer to attach it to.
         }
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
+        if self.current_composer().pending_images.len() >= MAX_PENDING_IMAGES {
             self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
             return true;
         }
@@ -315,17 +301,16 @@ impl OxiApp {
                 return true;
             }
         };
-        self.conv
-            .composer
+        self.current_composer_mut()
             .pending_images
             .push(("image/png".to_string(), bytes));
-        self.conv.composer.notice = None;
+        self.current_composer_mut().notice = None;
         true
     }
 
     pub(crate) fn remove_pending_image_at(&mut self, index: usize) {
-        if index < self.conv.composer.pending_images.len() {
-            self.conv.composer.pending_images.remove(index);
+        if index < self.current_composer().pending_images.len() {
+            self.current_composer_mut().pending_images.remove(index);
         }
     }
 
@@ -467,7 +452,7 @@ impl OxiApp {
         }
         if delete_key == active_key {
             self.cancel_dictation();
-            // The composer moves to the chat in front (or a neighbour), with that chat's draft.
+            // The chat in front (or a neighbour) becomes the current one.
             if !deleting_last_session {
                 let n = self.active_workspace().sessions.len();
                 let target = self
@@ -475,7 +460,6 @@ impl OxiApp {
                     .map(|key| key.session_idx)
                     .filter(|&si| si != idx)
                     .unwrap_or(if idx + 1 < n { idx + 1 } else { idx - 1 });
-                self.swap_session_input(workspace_idx, target);
                 self.active_workspace_mut().active = target;
             }
         }
@@ -533,11 +517,6 @@ impl OxiApp {
             {
                 self.conv.compaction = None;
             }
-            self.conv.composer.input.clear();
-            self.conv.composer.pending_images.clear();
-            self.conv.composer.pending_texts.clear();
-            self.conv.composer.history_index = None;
-            self.conv.composer.history_draft.clear();
         } else {
             if idx < self.active_workspace().active {
                 self.active_workspace_mut().active -= 1;
@@ -574,7 +553,7 @@ impl OxiApp {
                 self.active_workspace_mut().active = new_active;
             }
         }
-        self.forget_gone_chat_transcripts();
+        self.forget_gone_chats();
         if deleting_lead && !self.is_daemon_key(delete_key) {
             self.cleanup_deleted_lead(&acp_key);
         }
@@ -714,15 +693,6 @@ impl OxiApp {
             self.keep_project_config_from(from_assistant, self.conv.active_workspace);
             self.flow.pending_session_idx = None;
             self.flow.pending_load_session_idx = None;
-            let new_si = self.active_workspace().active;
-            self.conv.composer.input =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].input_text);
-            self.conv.composer.pending_images =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_images);
-            self.conv.composer.pending_texts =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_texts);
-            self.conv.composer.history_index = None;
-            self.conv.composer.history_draft.clear();
             let new_root = self.active_workspace().root_path.clone();
             self.conv.editor.leave_removed_worktree(&new_root);
             self.ensure_active_session_loaded();
@@ -731,7 +701,7 @@ impl OxiApp {
         }
         // History's per-row cache is keyed by workspace index, which shifted.
         self.conv.history.search_cache.clear();
-        self.forget_gone_chat_transcripts();
+        self.forget_gone_chats();
         self.forget_removed_layouts();
         self.forget_workspace_state(&removed);
 

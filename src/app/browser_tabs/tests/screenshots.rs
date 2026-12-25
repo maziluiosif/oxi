@@ -39,7 +39,7 @@ fn the_camera_adds_the_page_to_the_chosen_chat_and_saves_it() {
 
     let app = harness.state();
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
-    let composer = &app.conv.composer;
+    let composer = app.current_composer();
     let picture = ("image/png".to_owned(), fake.screenshot.to_vec());
     assert_eq!(composer.pending_images, [picture]);
     assert_eq!(attached(app), ["screenshot: localhost:3000"]);
@@ -75,7 +75,7 @@ fn a_right_click_on_the_camera_offers_to_save_only() {
 
     assert!(shown(&harness), "the menu has closed");
     assert!(!picker_open(harness.state()));
-    let composer = &harness.state().conv.composer;
+    let composer = harness.state().current_composer();
     assert!(composer.pending_images.is_empty() && composer.pending_texts.is_empty());
 }
 
@@ -130,10 +130,8 @@ fn capture_ends(harness: &mut Harness<'_, OxiApp>, fake: &FakeChromium) {
 
 #[track_caller]
 fn nothing_attached(app: &OxiApp) {
-    let composer = &app.conv.composer;
-    assert!(composer.pending_images.is_empty() && composer.pending_texts.is_empty());
     for session in app.conv.workspaces.iter().flat_map(|ws| &ws.sessions) {
-        assert!(session.pending_images.is_empty() && session.pending_texts.is_empty());
+        assert!(!app.composer_of(session).has_attachments());
     }
 }
 
@@ -149,7 +147,7 @@ fn a_screenshot_says_what_the_page_was_at_the_click() {
     step_until(&mut harness, "the picker", picker_open);
     confirm_chat(&mut harness);
 
-    let texts = &harness.state().conv.composer.pending_texts;
+    let texts = &harness.state().current_composer().pending_texts;
     let UserAttachment::Text { text, .. } = &texts[0] else {
         unreachable!("images are kept apart");
     };
@@ -172,7 +170,7 @@ fn a_second_click_during_a_capture_changes_nothing() {
 
     assert_eq!(fake.screenshots_asked(), 1);
     assert!(!picker_open(harness.state()));
-    assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
+    assert_eq!(harness.state().current_composer().pending_images.len(), 1);
 }
 
 #[test]
@@ -196,7 +194,7 @@ fn the_newest_page_is_added_and_the_user_told_that_the_one_before_is_not() {
     capture_ends(&mut harness, &fake);
 
     assert!(!picker_open(harness.state()));
-    assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
+    assert_eq!(harness.state().current_composer().pending_images.len(), 1);
     let texts = texts(&harness);
     let [(_, about)] = &texts[..] else {
         panic!("one page was added: {texts:?}");
@@ -301,7 +299,7 @@ fn a_capture_waits_for_the_dialog_or_picker_that_opened_meanwhile() {
         close(harness.state_mut());
         step_until(&mut harness, what, choosing_a_chat);
         confirm_chat(&mut harness);
-        let images = &harness.state().conv.composer.pending_images;
+        let images = &harness.state().current_composer().pending_images;
         assert_eq!(images.len(), 1, "{what}");
     }
 }
@@ -353,13 +351,13 @@ fn a_capture_waits_for_the_chat_of_another_add_to_chat() {
     harness.run_steps(2);
     capture_ends(&mut harness, &fake);
     choose_chat(&mut harness, "Two");
-    assert_eq!(harness.state().conv.composer.input, "@notes.md ");
-    assert!(harness.state().conv.composer.pending_images.is_empty());
+    assert_eq!(harness.state().current_composer().input, "@notes.md ");
+    assert!(harness.state().current_composer().pending_images.is_empty());
 
     step_until(&mut harness, "the picker", choosing_a_chat);
     confirm_chat(&mut harness);
-    assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
-    assert_eq!(harness.state().conv.composer.input, "@notes.md ");
+    assert_eq!(harness.state().current_composer().pending_images.len(), 1);
+    assert_eq!(harness.state().current_composer().input, "@notes.md ");
 }
 
 #[test]
@@ -400,7 +398,8 @@ fn a_failed_capture_says_so_on_the_tab_and_can_be_tried_again() {
 fn a_chat_with_no_room_for_the_screenshot_says_so() {
     let (mut harness, fake, _) = page_in_front();
     let picture = ("image/png".to_owned(), fake.screenshot.to_vec());
-    harness.state_mut().conv.workspaces[0].sessions[1].pending_images = vec![picture; 8];
+    let app = harness.state_mut();
+    app.composer_mut(app.session_key(0, 1)).pending_images = vec![picture; 8];
     harness.get_by_label(ADD).click();
     step_until(&mut harness, "the picker", picker_open);
     choose_chat(&mut harness, "Two");
@@ -408,7 +407,7 @@ fn a_chat_with_no_room_for_the_screenshot_says_so() {
     harness.get_by_label("At most 8 images per message.");
     let app = harness.state();
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
-    assert_eq!(app.conv.composer.pending_images.len(), 8);
+    assert_eq!(app.current_composer().pending_images.len(), 8);
     assert!(attached(app).is_empty());
 }
 
@@ -440,7 +439,7 @@ fn a_page_that_did_not_load_goes_without_a_title() {
     step_until(&mut harness, "the picker", picker_open);
     confirm_chat(&mut harness);
 
-    let texts = &harness.state().conv.composer.pending_texts;
+    let texts = &harness.state().current_composer().pending_texts;
     let UserAttachment::Text { text, .. } = &texts[0] else {
         unreachable!("images are kept apart");
     };

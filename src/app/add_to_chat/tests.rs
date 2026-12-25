@@ -69,7 +69,7 @@ pub(crate) fn app(folder: &Folder) -> OxiApp {
     app.conv.settings.last_active_session_file = None;
     app.conv.sidebar.open = false;
     app.conv.right_sidebar.open = false;
-    app.conv.composer.input.clear();
+    app.current_composer_mut().input.clear();
     app.flow.sessions.clear();
     app.layout_chats_changed(0);
     app.select_session_in_workspace(0, 0);
@@ -149,7 +149,7 @@ pub(crate) fn press_shortcut(harness: &mut Harness<'_, OxiApp>, modifiers: egui:
 
 /// The front chat's text attachments, each its name and its text.
 pub(crate) fn texts(harness: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
-    let pending = harness.state().conv.composer.pending_texts.iter();
+    let pending = harness.state().current_composer().pending_texts.iter();
     pending
         .map(|attachment| match attachment {
             UserAttachment::Text { name, text } => (name.clone(), text.clone()),
@@ -160,8 +160,7 @@ pub(crate) fn texts(harness: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
 
 /// The names of the text attachments in the front chat's composer.
 pub(crate) fn attached(app: &OxiApp) -> Vec<&str> {
-    app.conv
-        .composer
+    app.current_composer()
         .pending_texts
         .iter()
         .map(|attachment| match attachment {
@@ -289,8 +288,8 @@ fn own(app: &mut OxiApp, si: usize) {
 fn a_click_adds_to_that_chat_and_leaves_the_others_alone() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    app.conv.composer.input = "for One".to_owned();
-    app.conv.workspaces[0].sessions[1].input_text = "for Two".to_owned();
+    app.current_composer_mut().input = "for One".to_owned();
+    app.composer_mut(app.session_key(0, 1)).input = "for Two".to_owned();
     let mut window = window(app);
     add(&mut window, build_output());
 
@@ -298,11 +297,11 @@ fn a_click_adds_to_that_chat_and_leaves_the_others_alone() {
 
     let app = window.state();
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
-    assert_eq!(app.conv.composer.input, "for Two");
+    assert_eq!(app.current_composer().input, "for Two");
     assert_eq!(attached(app), ["terminal: build"]);
     assert!(composer_focused(&window));
-    let one = app.session_by_key(app.session_key(0, 0));
-    assert_eq!(one.input_text, "for One");
+    let one = app.composer(app.session_key(0, 0));
+    assert_eq!(one.input, "for One");
     assert!(one.pending_texts.is_empty());
 }
 
@@ -455,11 +454,13 @@ fn with_no_chat_open_an_editor_selection_goes_to_a_new_chat_in_front() {
 fn the_current_chat_comes_forward_with_its_draft_and_the_content_after_it() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    app.conv.composer.input = "Look at this".to_owned();
-    app.conv.composer.pending_texts.push(UserAttachment::Text {
-        name: "notes".to_owned(),
-        text: "earlier".to_owned(),
-    });
+    app.current_composer_mut().input = "Look at this".to_owned();
+    app.current_composer_mut()
+        .pending_texts
+        .push(UserAttachment::Text {
+            name: "notes".to_owned(),
+            text: "earlier".to_owned(),
+        });
     let mut window = window(app);
 
     add_editor_selection(&mut window, &folder);
@@ -468,7 +469,7 @@ fn the_current_chat_comes_forward_with_its_draft_and_the_content_after_it() {
     let app = window.state();
     assert!(!app.editor_in_front());
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 0)));
-    assert_eq!(app.conv.composer.input, "Look at this");
+    assert_eq!(app.current_composer().input, "Look at this");
     assert_eq!(attached(app), ["notes", "a.rs:1-2"]);
     assert!(composer_focused(&window));
 }
@@ -514,7 +515,7 @@ fn with_nothing_to_add_a_notice_shows_and_no_chat_changes() {
             .is_some()
     );
     assert_eq!(window.state().current_chat_key(), None);
-    assert!(window.state().conv.composer.pending_texts.is_empty());
+    assert!(window.state().current_composer().pending_texts.is_empty());
 }
 
 #[test]
@@ -530,7 +531,7 @@ fn with_no_project_open_nothing_is_attached_out_of_sight() {
             .query_by_label_contains("Open a folder to chat about this.")
             .is_some()
     );
-    assert!(window.state().conv.composer.pending_texts.is_empty());
+    assert!(window.state().current_composer().pending_texts.is_empty());
 }
 
 #[test]
@@ -546,9 +547,9 @@ fn with_send_to_both_on_only_one_chat_gets_the_content() {
     assert!(app.sending_to_all());
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 0)));
     assert_eq!(attached(app), ["terminal: build"]);
-    let other = app.session_by_key(app.session_key(0, 1));
+    let other = app.composer(app.session_key(0, 1));
     assert!(other.pending_texts.is_empty());
-    assert!(other.input_text.is_empty());
+    assert!(other.input.is_empty());
 }
 
 /// A screenshot of `side` × `side` pixels with the text that says what it shows.
@@ -592,7 +593,7 @@ fn an_image_goes_with_the_text_that_describes_it() {
     let folder = Folder::new();
     let window = added(app(&folder), screenshot(4));
 
-    let composer = &window.state().conv.composer;
+    let composer = window.state().current_composer();
     assert_eq!(composer.pending_images.len(), 1);
     assert_eq!(composer.pending_images[0].0, "image/png");
     assert_eq!(attached(window.state()), ["Example page"]);
@@ -606,10 +607,10 @@ fn a_refused_image_leaves_nothing_behind_and_the_chat_says_why() {
     let ChatContent::Image { bytes, .. } = screenshot(4) else {
         unreachable!("a screenshot is an image");
     };
-    full.conv.composer.pending_images = vec![("image/png".to_owned(), bytes); 8];
+    full.current_composer_mut().pending_images = vec![("image/png".to_owned(), bytes); 8];
     let mut window = added(full, screenshot(4));
 
-    assert_eq!(window.state().conv.composer.pending_images.len(), 8);
+    assert_eq!(window.state().current_composer().pending_images.len(), 8);
     assert!(attached(window.state()).is_empty());
     window.get_by_label("At most 8 images per message.");
     assert!(composer_focused(&window));
@@ -630,7 +631,7 @@ fn a_refused_image_leaves_nothing_behind_and_the_chat_says_why() {
     }
     let window = added(app(&folder), large);
 
-    assert!(window.state().conv.composer.pending_images.is_empty());
+    assert!(window.state().current_composer().pending_images.is_empty());
     assert!(attached(window.state()).is_empty());
     window.get_by_label("The screenshot is too large (images up to 6 MB).");
 }
@@ -639,14 +640,14 @@ fn a_refused_image_leaves_nothing_behind_and_the_chat_says_why() {
 fn a_file_or_folder_is_mentioned_once_after_the_draft() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    app.conv.composer.input = "Look at".to_owned();
+    app.current_composer_mut().input = "Look at".to_owned();
 
     let mut window = added(app, ChatContent::Path("src/app".to_owned()));
-    assert_eq!(window.state().conv.composer.input, "Look at @src/app ");
+    assert_eq!(window.state().current_composer().input, "Look at @src/app ");
 
     add(&mut window, ChatContent::Path("src/app".to_owned()));
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "Look at @src/app ");
+    assert_eq!(window.state().current_composer().input, "Look at @src/app ");
     assert!(composer_focused(&window));
 }
 
@@ -707,7 +708,7 @@ fn the_content_is_what_it_was_when_the_action_was_triggered() {
     window.run_steps(2);
     confirm_chat(&mut window);
 
-    let added = &window.state().conv.composer.pending_texts;
+    let added = &window.state().current_composer().pending_texts;
     let [UserAttachment::Text { name, text }] = &added[..] else {
         panic!("one text was added");
     };
@@ -742,7 +743,11 @@ fn a_chat_that_goes_away_gets_nothing_and_neither_does_another() {
     assert!(attached(app).is_empty());
     let sessions = &app.conv.workspaces[0].sessions;
     assert_eq!(sessions.len(), 2);
-    assert!(sessions.iter().all(|chat| chat.pending_texts.is_empty()));
+    assert!(
+        sessions
+            .iter()
+            .all(|chat| !app.composer_of(chat).has_draft())
+    );
 }
 
 #[test]
@@ -827,7 +832,7 @@ fn an_add_to_chat_takes_the_place_of_an_open_picker() {
     add(&mut window, build_output());
     confirm_chat(&mut window);
     assert_eq!(attached(window.state()), ["terminal: build"]);
-    assert!(window.state().conv.composer.pending_images.is_empty());
+    assert!(window.state().current_composer().pending_images.is_empty());
 }
 
 #[test]
@@ -869,7 +874,7 @@ fn cancel(harness: &mut Harness<'_, OxiApp>, outside: Option<egui::Pos2>, focus:
     assert!(picker_rows(harness).is_empty(), "the picker is closed");
     assert!(app.adding_to_chat.is_none(), "the content is dropped");
     assert_eq!(app.key_focus(&harness.ctx), focus, "{outside:?}");
-    assert!(app.conv.composer.pending_texts.is_empty());
+    assert!(app.current_composer().pending_texts.is_empty());
     assert_eq!(app.chat_tabs(0).unwrap().len(), 2);
 }
 

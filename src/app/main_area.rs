@@ -152,10 +152,10 @@ impl OxiApp {
         let column_center_w = crate::theme::chat_column_center_width(ui.available_width(), &style);
 
         const COMPOSER_GAP: f32 = 16.0;
-        let composer_overlay_h = (self.conv.composer.measured_full_h + COMPOSER_GAP).max(88.0);
+        let composer_overlay_h = (self.current_composer().measured_full_h + COMPOSER_GAP).max(88.0);
         let conversation_h = ui.available_height().max(48.0);
         let chat_rect = ui.max_rect();
-        let composer_h = self.conv.composer.measured_full_h.max(80.0);
+        let composer_h = self.current_composer().measured_full_h.max(80.0);
         let composer_top = chat_rect.bottom() - composer_h;
         let composer_rect = egui::Rect::from_min_size(
             egui::pos2(chat_rect.left(), composer_top),

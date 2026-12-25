@@ -37,7 +37,7 @@ fn config(app: &OxiApp, provider: LlmProviderKind, model: &str) -> SessionConfig
 pub(super) fn app() -> (OxiApp, SessionKey, SessionKey) {
     let (mut app, left, right) = one_group();
     app.open_chat_beside(right);
-    app.conv.composer.input = "left draft".into();
+    app.current_composer_mut().input = "left draft".into();
     (app, left, right)
 }
 
@@ -200,11 +200,11 @@ fn forking_from_the_other_panes_message_menu_forks_that_chat_and_leaves_the_focu
     );
     assert_eq!(app.conv.settings.active_config().model_id, "gpt-right");
     assert_eq!(
-        session(app, "Left").input_text,
+        app.composer_of(session(app, "Left")).input,
         "left draft",
         "Left keeps its draft"
     );
-    assert_eq!(session(app, "Right").input_text, "");
+    assert_eq!(app.composer_of(session(app, "Right")).input, "");
 }
 
 #[test]

@@ -188,13 +188,13 @@ impl OxiApp {
 
     /// Put `text` in the composer (ahead of a draft) and focus it.
     fn compose(&mut self, text: String) {
-        let draft = self.conv.composer.input.trim().to_owned();
-        self.conv.composer.input = if draft.is_empty() {
+        let draft = self.current_composer().input.trim().to_owned();
+        self.current_composer_mut().input = if draft.is_empty() {
             text
         } else {
             format!("{text}\n\n{draft}")
         };
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
     }
 
     /// The status bar's pull request pill, when the branch has one.

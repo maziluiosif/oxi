@@ -558,11 +558,6 @@ pub struct Session {
     pub session_file: Option<String>,
     /// `true` once this tab's transcript was loaded from disk or created locally in-memory.
     pub messages_loaded: bool,
-    /// Per-session composer text (swapped in/out when switching tabs).
-    pub input_text: String,
-    /// Per-session staged image attachments.
-    pub pending_images: Vec<(String, Vec<u8>)>,
-    pub pending_texts: Vec<UserAttachment>,
     /// Last activity: file mtime at load time, bumped to `now` on every save.
     /// Drives the relative "6h" age label on sidebar rows.
     pub modified: std::time::SystemTime,

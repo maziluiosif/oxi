@@ -689,19 +689,16 @@ pub struct TranscriptUnitHeight {
     pub height: f32,
 }
 
-/// Chat composer: the draft, its attachments, prompt history and layout measurements.
+/// One chat's composer: the draft, its attachments, the place in the prompt history and layout
+/// measurements. Kept per chat, with what all chats share, in `ChatComposers`.
 #[derive(Default)]
 pub struct ComposerState {
     pub input: String,
-    /// Drafts put aside with Cmd/Ctrl+Shift+S (see `app::stash`), oldest first.
-    pub stash: Vec<super::compaction::QueuedSend>,
-    /// The next send was made with Cmd/Ctrl+Enter: while the chat answers, it does the opposite
-    /// of the "Send follow-ups into the running response" setting.
-    pub alternate_send: bool,
     pub pending_images: Vec<(String, Vec<u8>)>,
     pub pending_texts: Vec<crate::model::UserAttachment>,
-    pub history: Vec<String>,
+    /// The prompt of `ChatComposers::history` this composer shows while ↑ and ↓ go through it.
     pub history_index: Option<usize>,
+    /// What was written before that.
     pub history_draft: String,
     /// Short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …) with the moment it was raised; expires after a few seconds.
@@ -711,8 +708,6 @@ pub struct ComposerState {
     pub key_warned: Option<u64>,
     /// Present while the composer is replacing the last user prompt and its assistant response.
     pub editing_last_prompt: Option<PromptEditState>,
-    /// Set when navigation should hand keyboard focus back to the chat composer.
-    pub focus_next_frame: bool,
     /// Measured height of the composer TextEdit from the previous frame.
     pub measured_text_h: f32,
     /// Full height of the composer row (from the previous frame) for splitting transcript vs input.
@@ -1078,7 +1073,7 @@ pub struct ConversationState {
     pub no_workspace: bool,
     /// What new project chats use, kept while the assistant's chat is open.
     pub project_config: Option<crate::model::SessionConfig>,
-    pub composer: ComposerState,
+    pub composers: super::composers::ChatComposers,
     pub sidebar: SidebarState,
     pub explorer: ExplorerState,
     /// The right sidebar's History: its search and filters.

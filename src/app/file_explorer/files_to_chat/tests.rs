@@ -62,13 +62,13 @@ fn explorers_files_and_folders_are_mentioned_once() {
     for _ in 0..2 {
         pick_from_menu(&mut window, file, "Add to Chat");
         confirm_chat(&mut window);
-        assert_eq!(window.state().conv.composer.input, "@a.rs ");
+        assert_eq!(window.state().current_composer().input, "@a.rs ");
     }
     assert!(composer_focused(&window));
     pick_from_menu(&mut window, directory, "Add to Chat");
     confirm_chat(&mut window);
 
-    assert_eq!(window.state().conv.composer.input, "@a.rs @src ");
+    assert_eq!(window.state().current_composer().input, "@a.rs @src ");
     assert!(attached(window.state()).is_empty());
 }
 
@@ -80,7 +80,7 @@ fn a_file_tab_is_mentioned_and_added_as_text_while_unsaved() {
     let mut window = window(app);
     add_from_menu(&mut window, "a.rs");
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
     assert!(attached(window.state()).is_empty());
 
     let app = window.state_mut();
@@ -93,7 +93,7 @@ fn a_file_tab_is_mentioned_and_added_as_text_while_unsaved() {
 
     let edited = ("a.rs".to_owned(), "```rs\nfn edited() {}\n```".to_owned());
     assert_eq!(texts(&window), [edited]);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn explorer_adds_a_file_with_unsaved_changes_as_text() {
 
     let edited = ("a.rs".to_owned(), "```rs\nfn edited() {}\n```".to_owned());
     assert_eq!(texts(&window), [edited]);
-    assert_eq!(window.state().conv.composer.input, "");
+    assert_eq!(window.state().current_composer().input, "");
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn a_file_a_mention_cannot_give_follows_the_rules_for_dropped_files() {
     confirm_chat(&mut window);
     let text = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     assert_eq!(texts(&window), [text("my notes.md", "```md\n# Plan\n```")]);
-    assert_eq!(window.state().conv.composer.input, "");
+    assert_eq!(window.state().current_composer().input, "");
 
     let mut window = add_file(&folder, "report.rtf", br"{\rtf1\ansi Quarterly numbers}");
     confirm_chat(&mut window);
@@ -195,7 +195,7 @@ fn a_file_a_mention_cannot_give_follows_the_rules_for_dropped_files() {
     image.write_to(&mut png, image::ImageFormat::Png).unwrap();
     let mut window = add_file(&folder, "shot.png", png.get_ref());
     confirm_chat(&mut window);
-    let composer = &window.state().conv.composer;
+    let composer = window.state().current_composer();
     let image = ("image/png".to_owned(), png.into_inner());
     assert_eq!(composer.pending_images, [image]);
     assert_eq!(composer.input, "");
@@ -241,7 +241,7 @@ fn a_file_outside_the_worktree_is_added_as_text() {
 
     let outside = "```rs\nfn a() {}\nfn b() {}\n```";
     assert_eq!(texts(&window), [("a.rs".to_owned(), outside.to_owned())]);
-    assert_eq!(window.state().conv.composer.input, "");
+    assert_eq!(window.state().current_composer().input, "");
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn the_editor_adds_its_file_when_nothing_is_selected() {
     window.get_by_label_contains("Add to Chat").click();
     window.run_steps(4);
     confirm_chat(&mut window);
-    assert_eq!(window.state().conv.composer.input, "@a.rs ");
+    assert_eq!(window.state().current_composer().input, "@a.rs ");
     assert!(attached(window.state()).is_empty());
 
     window.state_mut().new_untitled_file();
@@ -354,7 +354,7 @@ fn a_selection_made_in_another_document_is_not_added() {
     press_shortcut(&mut window, CMD_ALT);
     confirm_chat(&mut window);
 
-    assert_eq!(window.state().conv.composer.input, "@notes.md ");
+    assert_eq!(window.state().current_composer().input, "@notes.md ");
     assert!(attached(window.state()).is_empty());
 }
 

@@ -522,7 +522,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
 
     // 2. Ask for a fix.
@@ -788,9 +788,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.profile_composer_typing("composer typing");
         println!(
             "PROFILE composer received {} chars",
-            rec.app().conv.composer.input.len()
+            rec.app().current_composer().input.len()
         );
-        rec.app().conv.composer.input.clear();
+        rec.app().current_composer_mut().input.clear();
         for streaming in [false, true] {
             let selected = rec.drag_select_label("That is the whole story for turn", streaming);
             println!(
@@ -1350,12 +1350,13 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.framed_still("plan");
         assert!(rec.harness.query_by_label("Implement plan").is_some());
         let message_count = rec.app().active_session().messages.len();
-        rec.app().conv.composer.editing_last_prompt = Some(super::state::PromptEditState {
-            previous_input: String::new(),
-            previous_images: Vec::new(),
-            previous_texts: Vec::new(),
-        });
-        rec.app().conv.composer.input = "Revise the CSV plan".into();
+        rec.app().current_composer_mut().editing_last_prompt =
+            Some(super::state::PromptEditState {
+                previous_input: String::new(),
+                previous_images: Vec::new(),
+                previous_texts: Vec::new(),
+            });
+        rec.app().current_composer_mut().input = "Revise the CSV plan".into();
         rec.harness.run_steps(3);
         assert!(rec.harness.query_by_label("Implement plan").is_none());
         rec.still("plan-editing");
@@ -1393,7 +1394,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
             {
                 let app = rec.app();
                 app.conv.settings.dictation.enabled = true;
-                app.conv.composer.input =
+                app.current_composer_mut().input =
                     "A draft that wraps as the window gets narrower. ".repeat(3);
                 app.active_session_mut().messages = heavy_transcript(100);
                 let mut answer = message(MsgRole::Assistant, "", vec![AssistantBlock::Answer(
@@ -1532,7 +1533,7 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         ] {
             rec.app()
                 .conv
-                .composer
+                .composers
                 .stash
                 .push(super::compaction::QueuedSend {
                     text: text.into(),
@@ -1542,7 +1543,7 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(4);
         rec.still(&format!("inline-stash-{theme}"));
-        rec.app().conv.composer.stash.clear();
+        rec.app().conv.composers.stash.clear();
         rec.harness.run_steps(2);
     }
 }
@@ -1558,11 +1559,11 @@ fn review_ui_polish(rec: &mut Recorder<'_>) {
         crate::theme::apply_theme(&rec.harness.ctx, theme);
         for width in [1240.0, 760.0, 520.0] {
             rec.harness.set_size(egui::vec2(width, 680.0));
-            rec.app().conv.composer.input.clear();
+            rec.app().current_composer_mut().input.clear();
             rec.harness.ctx.memory_mut(|m| m.request_focus(input_id));
             rec.harness.run_steps(5);
             rec.still(&format!("polish-{theme}-{width}-empty"));
-            rec.app().conv.composer.input = "Review the changes and explain the tradeoffs.\nKeep the interface responsive on smaller windows.".into();
+            rec.app().current_composer_mut().input = "Review the changes and explain the tradeoffs.\nKeep the interface responsive on smaller windows.".into();
             rec.harness.run_steps(5);
             rec.still(&format!("polish-{theme}-{width}-draft"));
             assert!(rec.harness.query_by_label("Send message").is_some());
@@ -1752,7 +1753,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
     rec.chapter(
         2,
@@ -1861,7 +1862,7 @@ fn tour(rec: &mut Recorder<'_>) {
         app.new_chat();
         let key = app.active_session_key();
         app.run_state_mut(key).plan_mode = true;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
     rec.chapter(
         5,
@@ -3071,7 +3072,7 @@ impl Recorder<'_> {
         if app.active_session().messages.is_empty() {
             app.active_session_mut().title = crate::model::make_session_title(text);
         }
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
         shown_transcript(app).scroll_to_bottom_once = true;
         {
             let run = app.run_state_mut(key);
@@ -3324,7 +3325,7 @@ fn review_evidence_ui(rec: &mut Recorder<'_>) {
         "the in-flight response must see the composer toggle immediately"
     );
     rec.still("evidence-enabled-during-response");
-    rec.app().conv.composer.input = "/evidence".into();
+    rec.app().current_composer_mut().input = "/evidence".into();
     rec.app().send_message();
     assert!(
         !running_mode.enabled(),
@@ -4089,7 +4090,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
     };
     let active = rec.app().active_session_key();
     let before = (count(rec, active), count(rec, partner));
-    rec.app().conv.composer.input = "Summarize the README".into();
+    rec.app().current_composer_mut().input = "Summarize the README".into();
     rec.app().send_message();
     rec.harness.run_steps(4);
     let after = (count(rec, active), count(rec, partner));
@@ -4100,7 +4101,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         "the prompt went to both chats"
     );
     assert_eq!(rec.app().active_session_key(), active);
-    assert!(rec.app().conv.composer.input.is_empty());
+    assert!(rec.app().current_composer().input.is_empty());
     rec.still("split-mirror-sent");
     for key in [active, partner] {
         if let Some(run) = rec.app().flow.sessions.get_mut(&key) {
@@ -4486,7 +4487,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         "one fresh chat per worktree"
     );
     assert_eq!(rec.app().active_session().title, "New chat");
-    assert!(rec.app().conv.composer.notice.is_none());
+    assert!(rec.app().current_composer().notice.is_none());
     rec.still("worktree-created");
 
     // Right-click targets the checkout under the pointer, even with another one active.
@@ -4635,7 +4636,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
             app.conv.workspaces[app.conv.active_workspace].active,
         )
     };
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(3);
     let start = active(rec);
     let titles: Vec<String> = rec.app().conv.workspaces[start.0]
@@ -4663,9 +4664,9 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
         "Enter on an empty query goes to the previous chat"
     );
 
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(2);
-    let draft_before = rec.app().conv.composer.input.clone();
+    let draft_before = rec.app().current_composer().input.clone();
     rec.harness.key_press_modifiers(Modifiers::CTRL, Key::Tab);
     rec.harness.run_steps(3);
     let next = active(rec);
@@ -4675,7 +4676,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(3);
     assert_eq!(active(rec), switched, "Ctrl+Shift+Tab comes back");
     assert_eq!(
-        rec.app().conv.composer.input,
+        rec.app().current_composer().input,
         draft_before,
         "the composer never receives the Tab"
     );
@@ -4698,7 +4699,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     assert_eq!(rec.app().conv.workspaces[wi].sessions[si].title, wanted);
 
     // Hot exit: an unsent draft reaches disk once typing pauses.
-    rec.app().conv.composer.input = "An unsent idea about the CSV export".into();
+    rec.app().current_composer_mut().input = "An unsent idea about the CSV export".into();
     rec.harness.run_steps(2);
     let drafts = crate::app_dirs::data_dir().join("drafts.json");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -4715,7 +4716,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     // Cmd+F: type, step through matches with Enter, close with Escape.
     {
         let app = rec.app();
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
         app.active_session_mut().messages = heavy_transcript(60);
         shown_transcript(app).scroll_to_bottom_once = true;
     }
@@ -5013,7 +5014,7 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
             changes: None,
             evidence: None,
         });
-        app.conv.composer.pending_images = (0..12)
+        app.current_composer_mut().pending_images = (0..12)
             .map(|i| ("image/png".to_string(), png(800, 600, (i * 20) as u8)))
             .collect();
     }
@@ -5033,7 +5034,7 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
             .ctx
             .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            rec.app().conv.composer.input.clear();
+            rec.app().current_composer_mut().input.clear();
             rec.harness.set_pixels_per_point(scale);
             rec.harness.ctx.memory_mut(|m| m.request_focus(input_id));
             rec.harness.run_steps(4);
@@ -5052,7 +5053,7 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
                 }
                 rec.harness.step();
                 rec.harness.input_mut().modifiers = egui::Modifiers::NONE;
-                let input = &rec.harness.state().conv.composer.input;
+                let input = &rec.harness.state().current_composer().input;
                 let text = rec
                     .harness
                     .output()
@@ -5092,10 +5093,10 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
             }
             // Deleting the final character must preserve the single-line field's anchor
             // on the input frame itself, not only after an extra idle frame.
-            rec.app().conv.composer.input = "x".into();
+            rec.app().current_composer_mut().input = "x".into();
             rec.harness.run_steps(4);
             let before = rec.harness.ctx.read_response(input_id).unwrap().rect;
-            let height = rec.app().conv.composer.measured_full_h;
+            let height = rec.app().current_composer().measured_full_h;
             rec.harness.event(Event::Key {
                 key: egui::Key::Backspace,
                 physical_key: None,
@@ -5104,13 +5105,13 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
                 modifiers: egui::Modifiers::NONE,
             });
             rec.harness.step();
-            assert!(rec.app().conv.composer.input.is_empty());
+            assert!(rec.app().current_composer().input.is_empty());
             let deleted = rec.harness.ctx.read_response(input_id).unwrap().rect;
             assert_eq!(
                 deleted, before,
                 "{theme} {scale}: final deletion moves the composer"
             );
-            assert_eq!(rec.app().conv.composer.measured_full_h, height);
+            assert_eq!(rec.app().current_composer().measured_full_h, height);
             let placeholder = rec
                 .harness
                 .output()
@@ -5206,7 +5207,8 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
         .unwrap_or(LlmProviderKind::ClaudeCodeAcp);
     rec.app().new_chat();
     rec.app().set_active_session_provider(provider);
-    rec.app().conv.composer.input = "Reply with exactly the word pong and nothing else.".into();
+    rec.app().current_composer_mut().input =
+        "Reply with exactly the word pong and nothing else.".into();
     rec.app().send_message();
     rec.harness.run_steps(2);
     rec.still("remote-turn-running");
@@ -5235,7 +5237,7 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
     assert!(answer.to_lowercase().contains("pong"), "answer: {answer}");
 
     // A follow-up uses the same chat: the transcripts agree, so no history goes along.
-    rec.app().conv.composer.input = "And now reply with exactly: ping".into();
+    rec.app().current_composer_mut().input = "And now reply with exactly: ping".into();
     rec.app().send_message();
     wait_for(rec, "second turn", 180, &|app| {
         !app.run_state(key).is_some_and(|r| r.waiting_response)

@@ -182,7 +182,7 @@ fn two_of_each_kind_are_drawn_and_take_the_keys_at_once() {
     }
     for (chat, draft) in chats.iter().zip(["c", "d"]) {
         focus(&mut window, *chat);
-        assert_eq!(window.state().conv.composer.input, draft);
+        assert_eq!(window.state().current_composer().input, draft);
     }
     let app = window.state();
     let root = app.layout_root(0);
@@ -347,7 +347,7 @@ fn a_tab_of_any_kind_dropped_on_an_edge_is_in_front_and_takes_the_keys() {
         window.key_up(key);
         window.run_steps(3);
         if tab == chats[1] {
-            assert_eq!(window.state().conv.composer.input, "c");
+            assert_eq!(window.state().current_composer().input, "c");
         }
         window.state_mut().merge_groups();
         window.state_mut().show_tab(chats[0]);
@@ -554,7 +554,7 @@ fn previews_images_patches_and_open_bars_stay_in_their_group_at_any_size() {
             assert_eq!(window.state().shown_groups().len(), 4);
             // An image waits in the composer, once a chat has it.
             let png = std::fs::read(folder.0.join("pic.png")).unwrap();
-            let composer = &mut window.state_mut().conv.composer;
+            let composer = window.state_mut().current_composer_mut();
             composer.pending_images.push(("image/png".into(), png));
             for size in [
                 (1100.0, 700.0),

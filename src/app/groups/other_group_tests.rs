@@ -174,7 +174,7 @@ fn what_a_chat_points_at_opens_in_the_other_group_or_with_one_group_in_that() {
     check(
         "/browser",
         &|app, _| {
-            app.conv.composer.input = "/browser localhost:3000".into();
+            app.current_composer_mut().input = "/browser localhost:3000".into();
             app.send_message();
         },
         "page",

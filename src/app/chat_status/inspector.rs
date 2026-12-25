@@ -117,8 +117,8 @@ impl OxiApp {
             });
         });
         if let Some(attachment) = attach {
-            self.conv.composer.pending_texts.push(attachment);
-            self.conv.composer.focus_next_frame = true;
+            self.current_composer_mut().pending_texts.push(attachment);
+            self.conv.composers.focus_next_frame = true;
             crate::ui::chrome::show_toast(ctx, "Attached to next prompt");
         } else if !done && !modal.should_close() {
             self.run_state_mut(key).handoff_inspector = Some(state);

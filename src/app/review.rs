@@ -137,13 +137,16 @@ impl OxiApp {
     ) {
         self.set_active_session_provider(kind);
         self.save_settings_quietly();
-        let draft_input = std::mem::replace(&mut self.conv.composer.input, text);
-        let draft_texts = std::mem::replace(&mut self.conv.composer.pending_texts, attachments);
-        let draft_images = std::mem::take(&mut self.conv.composer.pending_images);
+        let key = self.active_session_key();
+        let draft = self.composer_mut(key).take_draft();
+        self.composer_mut(key)
+            .put_draft(super::compaction::QueuedSend {
+                text,
+                images: Vec::new(),
+                texts: attachments,
+            });
         self.send_message_opts(false);
-        self.conv.composer.input = draft_input;
-        self.conv.composer.pending_texts = draft_texts;
-        self.conv.composer.pending_images = draft_images;
+        self.composer_mut(key).put_draft(draft);
     }
 
     /// "Apply fixes with X" under a finished review at the end of the chat at `key`.

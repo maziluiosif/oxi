@@ -54,11 +54,6 @@ impl Facts for AppFacts<'_> {
             ChatStatus::Monitoring => Some(Busy::Monitoring),
             ChatStatus::Failed | ChatStatus::Stopped | ChatStatus::Done | ChatStatus::Idle => None,
         };
-        let composer = if key == app.active_session_key() {
-            &app.conv.composer.input
-        } else {
-            &session.input_text
-        };
         ChatFacts {
             busy,
             archived: session
@@ -72,7 +67,7 @@ impl Facts for AppFacts<'_> {
                 .into_iter()
                 .map(|file| ChatRef::SessionFile(PathBuf::from(file)))
                 .collect(),
-            composer_text: !composer.trim().is_empty(),
+            composer_text: !app.composer(key).input.trim().is_empty(),
         }
     }
 

@@ -313,14 +313,14 @@ impl OxiApp {
     }
 
     fn render_text_attachments(&mut self, ui: &mut Ui) {
-        if self.conv.composer.pending_texts.is_empty() {
+        if self.current_composer().pending_texts.is_empty() {
             return;
         }
         let scope = self.text_attachment_scope();
         let mut remove = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-            for (index, attachment) in self.conv.composer.pending_texts.iter().enumerate() {
+            for (index, attachment) in self.current_composer().pending_texts.iter().enumerate() {
                 if let crate::model::UserAttachment::Text { name, text } = attachment {
                     let lines = text.lines().count();
                     Frame::new()
@@ -372,19 +372,19 @@ impl OxiApp {
         });
         ui.add_space(COMPOSER_GAP);
         if let Some(index) = remove {
-            self.conv.composer.pending_texts.remove(index);
+            self.current_composer_mut().pending_texts.remove(index);
         }
     }
 
     /// Raise a short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …). Replaces any previous notice.
     pub(crate) fn notify_composer(&mut self, msg: impl Into<String>) {
-        self.conv.composer.notice = Some((msg.into(), std::time::Instant::now()));
+        self.current_composer_mut().notice = Some((msg.into(), std::time::Instant::now()));
     }
 
     /// The notice to show, dropped once it has been up long enough.
     pub(super) fn current_composer_notice(&mut self) -> Option<String> {
-        let notice = &mut self.conv.composer.notice;
+        let notice = &mut self.current_composer_mut().notice;
         notice.take_if(|(_, raised_at)| raised_at.elapsed().as_secs_f32() > COMPOSER_NOTICE_SECS);
         notice.as_ref().map(|(msg, _)| msg.clone())
     }
@@ -601,8 +601,11 @@ impl OxiApp {
         let pad = ((column_center_w - chat_column_max.min(column_center_w)) * 0.5).max(0.0);
         let input_id = Id::new("composer_input");
         self.intercept_large_pastes(ui, input_id);
-        let mut draft_laid_out = !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty();
+        // What is drawn below is this chat's, also when a send in it (`/new`, or sending and
+        // starting another chat) makes another chat current on the way.
+        let chat = self.active_session().chat_id;
+        let mut draft_laid_out = !self.current_composer().pending_images.is_empty()
+            || !self.current_composer().pending_texts.is_empty();
 
         // Focus state persists in egui memory across frames, so reading it here (before
         // the TextEdit runs) is exact, not one frame late.
@@ -660,7 +663,7 @@ impl OxiApp {
                         // === Transient notice (blocked send, rejected attachment, …) ===
                         self.render_composer_notice(ui);
                         self.render_next_agent_hint(ui);
-                        if self.conv.composer.editing_last_prompt.is_some() {
+                        if self.current_composer().editing_last_prompt.is_some() {
                             let undo_note = self
                                 .run_state(self.active_session_key())
                                 .and_then(|run| run.undo_journal.as_ref())
@@ -693,7 +696,7 @@ impl OxiApp {
                         }
 
                         // === Attachment thumbnails (above the text, like Cursor) ===
-                        if !self.conv.composer.pending_images.is_empty() {
+                        if !self.current_composer().pending_images.is_empty() {
                             self.render_attachment_thumbnails(ui);
                             ui.add_space(COMPOSER_GAP);
                         }
@@ -713,7 +716,7 @@ impl OxiApp {
                         // as the user types (both newlines and soft-wrap).
                         let mut te_output = composer_text_edit(
                             ui,
-                            &mut self.conv.composer.input,
+                            &mut self.current_composer_mut().input,
                             input_id,
                             slash_menu_open || mention_menu_open,
                             plan_mode,
@@ -740,21 +743,21 @@ impl OxiApp {
                                 te_output.response.has_focus(),
                             );
                         }
-                        if self.conv.composer.focus_next_frame {
+                        if self.conv.composers.focus_next_frame {
                             // Navigation should put the caret at the end of any existing draft,
                             // not at egui's default/start position.
-                            let end = CCursor::new(self.conv.composer.input.chars().count());
+                            let end = CCursor::new(self.current_composer().input.chars().count());
                             te_output
                                 .state
                                 .cursor
                                 .set_char_range(Some(CCursorRange::one(end)));
                             te_output.state.store(ui.ctx(), input_id);
                             te_output.response.request_focus();
-                            self.conv.composer.focus_next_frame = false;
+                            self.conv.composers.focus_next_frame = false;
                         }
 
                         let galley_h = te_output.galley.rect.height().min(160.0);
-                        self.conv.composer.measured_text_h = galley_h;
+                        self.current_composer_mut().measured_text_h = galley_h;
 
                         // Enter → send, Shift+Enter → newline; ↑/↓ → input history.
                         // Suppressed while the confirm modal is up: Enter there means
@@ -770,9 +773,9 @@ impl OxiApp {
                             let (command, alt) =
                                 ui.input(|i| (i.modifiers.command, i.modifiers.alt));
                             // Cmd/Ctrl+Alt+Enter: send, then start another chat right away.
-                            self.conv.composer.alternate_send = command && !alt;
+                            self.conv.composers.alternate_send = command && !alt;
                             self.send_message();
-                            if command && alt && self.conv.composer.input.is_empty() {
+                            if command && alt && self.current_composer().input.is_empty() {
                                 self.new_chat();
                                 self.notify_composer(
                                     "Sent. The previous chat keeps working in the sidebar.",
@@ -796,7 +799,8 @@ impl OxiApp {
                         controls_rect = controls.response.rect;
                         controls.inner
                     });
-                self.conv.composer.last_card_rect = Some(composer_card.response.rect);
+                self.conv.composers.chat_mut(chat).last_card_rect =
+                    Some(composer_card.response.rect);
                 self.paint_composer_activity(ui, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
@@ -817,18 +821,17 @@ impl OxiApp {
             }
         });
         let measured_h = row.response.rect.height();
-        let draft_cleared = draft_laid_out
-            && self.conv.composer.input.is_empty()
-            && self.conv.composer.pending_images.is_empty()
-            && self.conv.composer.pending_texts.is_empty();
+        let composer = self.conv.composers.chat_mut(chat);
+        let draft_cleared =
+            draft_laid_out && composer.input.is_empty() && !composer.has_attachments();
         if draft_cleared {
             // Sending clears content that was already laid out. Deleting the final character
             // does not: TextEdit has already measured the empty field in this pass, so keep
             // its valid height rather than resetting the floating composer's anchor to zero.
-            self.conv.composer.measured_full_h = 0.0;
+            composer.measured_full_h = 0.0;
             ui.ctx().request_discard("composer draft cleared");
-        } else if (measured_h - self.conv.composer.measured_full_h).abs() > 0.5 {
-            self.conv.composer.measured_full_h = measured_h;
+        } else if (measured_h - composer.measured_full_h).abs() > 0.5 {
+            composer.measured_full_h = measured_h;
             // The floating rect was positioned earlier in this pass using the old height.
             // Re-run layout before painting instead of exposing one incorrectly anchored frame.
             ui.ctx().request_discard("composer height changed");
@@ -898,19 +901,17 @@ impl OxiApp {
         if button.clicked() {
             let run = self.run_state_mut(key);
             run.evidence_mode.toggle();
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
         }
     }
 
     pub(super) fn composer_has_attachments(&self) -> bool {
-        !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty()
-            // send_message turns these into a text attachment just before sending.
-            || self.has_review_comments()
+        // send_message turns review comments into a text attachment just before sending.
+        self.current_composer().has_attachments() || self.has_review_comments()
     }
 
     pub(super) fn composer_has_message(&self) -> bool {
-        !self.conv.composer.input.trim().is_empty() || self.composer_has_attachments()
+        !self.current_composer().input.trim().is_empty() || self.composer_has_attachments()
     }
 
     fn composer_send_control(&self) -> SendControl {
@@ -953,10 +954,10 @@ impl OxiApp {
                 },
             )
         } else if can_send
-            && self.conv.composer.editing_last_prompt.is_none()
+            && self.current_composer().editing_last_prompt.is_none()
             && matches!(
                 composer_browser_command(
-                    &self.conv.composer.input,
+                    &self.current_composer().input,
                     self.composer_has_attachments()
                 ),
                 Some(SlashCommand::Browser(_))
@@ -968,7 +969,7 @@ impl OxiApp {
             let steerable = self
                 .active_run_state()
                 .is_some_and(|run| run.accepts_follow_up(attached));
-            match super::compaction::parse_slash_command(&self.conv.composer.input) {
+            match super::compaction::parse_slash_command(&self.current_composer().input) {
                 Some(SlashCommand::Evidence(None)) if !attached => {
                     ("Toggle evidence mode", "Toggle evidence mode (Enter)")
                 }
@@ -1021,7 +1022,7 @@ impl OxiApp {
                     )
                 }
             }
-        } else if self.conv.composer.editing_last_prompt.is_some() {
+        } else if self.current_composer().editing_last_prompt.is_some() {
             ("Restore changes and send", "Restore changes and send")
         } else {
             if self.active_session().messages.is_empty() {
@@ -1188,7 +1189,7 @@ impl OxiApp {
         let mut remove_idx: Option<usize> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for (i, (mime, data)) in self.conv.composer.pending_images.iter().enumerate() {
+            for (i, (mime, data)) in self.current_composer().pending_images.iter().enumerate() {
                 let tex = composer_thumb_texture(ui, data);
                 let size = match &tex {
                     Some(tex) => {
@@ -1338,14 +1339,14 @@ mod layout_tests {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = "project".into();
-        app.conv.composer = Default::default();
+        app.conv.composers = Default::default();
         app.conv.review_comments.clear();
         let key = app.active_session_key();
         app.run_state_mut(key).begin_waiting_response();
         assert!(app.composer_send_control().stop);
 
         app.conv.settings.steer_follow_ups = true;
-        app.conv.composer.input = "Include tests".into();
+        app.current_composer_mut().input = "Include tests".into();
         let queue_only = |app: &OxiApp| {
             let control = app.composer_send_control();
             assert!(control.enabled && !control.stop);
@@ -1377,22 +1378,20 @@ mod layout_tests {
         );
 
         app.conv.settings.steer_follow_ups = true;
-        app.conv
-            .composer
+        app.current_composer_mut()
             .pending_images
             .push(("image/png".into(), vec![1]));
         queue_only(&app);
-        app.conv.composer.pending_images.clear();
-        app.conv
-            .composer
+        app.current_composer_mut().pending_images.clear();
+        app.current_composer_mut()
             .pending_texts
             .push(crate::model::UserAttachment::Text {
                 name: "test.rs".into(),
                 text: "fn test() {}".into(),
             });
         queue_only(&app);
-        app.conv.composer.pending_texts.clear();
-        app.conv.composer.input.clear();
+        app.current_composer_mut().pending_texts.clear();
+        app.current_composer_mut().input.clear();
         app.conv
             .review_comments
             .push(crate::app::review_comments::lines_target(
@@ -1406,11 +1405,11 @@ mod layout_tests {
         queue_only(&app);
 
         app.conv.review_comments.clear();
-        app.conv.composer.input = "/evidence".into();
+        app.current_composer_mut().input = "/evidence".into();
         assert_eq!(app.composer_send_control().label, "Toggle evidence mode");
-        app.conv.composer.input = "/img a duck".into();
+        app.current_composer_mut().input = "/img a duck".into();
         assert_eq!(app.composer_send_control().label, "Generate image");
-        app.conv.composer.input = "Add tests".into();
+        app.current_composer_mut().input = "Add tests".into();
         app.active_workspace_mut().root_path = "ssh://example/repo".into();
         let offline = app.composer_send_control();
         assert!(!offline.enabled && offline.hints.is_empty());

@@ -215,11 +215,12 @@ impl OxiApp {
         if !focused || self.confirm_prompt_open() {
             return false;
         }
-        if load_state(ui.ctx()).dismissed.as_deref() == Some(self.conv.composer.input.as_str()) {
+        if load_state(ui.ctx()).dismissed.as_deref() == Some(self.current_composer().input.as_str())
+        {
             return false;
         }
         let Some((start, end, query)) =
-            active_mention_span(ui.ctx(), input_id, &self.conv.composer.input)
+            active_mention_span(ui.ctx(), input_id, &self.current_composer().input)
         else {
             return false;
         };
@@ -253,7 +254,7 @@ impl OxiApp {
             state.scroll = true;
         }
         if escape {
-            state.dismissed = Some(self.conv.composer.input.clone());
+            state.dismissed = Some(self.current_composer().input.clone());
         }
         let chosen = items[state.selected].clone();
         store_state(ui.ctx(), state);
@@ -272,16 +273,17 @@ impl OxiApp {
         candidate: &MentionCandidate,
     ) {
         let replacement = format!("@{} ", candidate.path.trim_end_matches('/'));
-        let mut next = String::with_capacity(self.conv.composer.input.len() + replacement.len());
-        next.push_str(&self.conv.composer.input[..start]);
+        let mut next =
+            String::with_capacity(self.current_composer().input.len() + replacement.len());
+        next.push_str(&self.current_composer().input[..start]);
         next.push_str(&replacement);
         let caret_bytes = next.len();
-        let tail = &self.conv.composer.input[end..];
+        let tail = &self.current_composer().input[end..];
         // Avoid doubling an existing trailing space right after the replaced span.
         next.push_str(tail.strip_prefix(' ').unwrap_or(tail));
-        self.conv.composer.input = next;
+        self.current_composer_mut().input = next;
 
-        let caret_chars = self.conv.composer.input[..caret_bytes].chars().count();
+        let caret_chars = self.current_composer().input[..caret_bytes].chars().count();
         let mut te_state = TextEdit::load_state(ctx, input_id).unwrap_or_default();
         te_state
             .cursor
@@ -302,11 +304,11 @@ impl OxiApp {
             return;
         }
         let mut state = load_state(ui.ctx());
-        if state.dismissed.as_deref() == Some(self.conv.composer.input.as_str()) {
+        if state.dismissed.as_deref() == Some(self.current_composer().input.as_str()) {
             return;
         }
         let Some((start, end, query)) =
-            active_mention_span(ui.ctx(), input_id, &self.conv.composer.input)
+            active_mention_span(ui.ctx(), input_id, &self.current_composer().input)
         else {
             return;
         };
@@ -385,11 +387,11 @@ impl OxiApp {
     /// Subtle removable chips showing resolved `@path` mentions currently in the draft, with a
     /// warning badge if a file exceeds the 32 KiB inline-context cap.
     pub(super) fn render_mention_chips(&mut self, ui: &mut Ui) {
-        if !self.conv.composer.input.contains('@') {
+        if !self.current_composer().input.contains('@') {
             return;
         }
         let root = self.active_workspace().root_path.clone();
-        let chips = cached_mention_chips(ui.ctx(), &root, &self.conv.composer.input);
+        let chips = cached_mention_chips(ui.ctx(), &root, &self.current_composer().input);
         if chips.is_empty() {
             return;
         }
@@ -455,15 +457,13 @@ impl OxiApp {
         });
         ui.add_space(COMPOSER_GAP);
         if let Some((start, end)) = remove_span
-            && end <= self.conv.composer.input.len()
-            && self.conv.composer.input.is_char_boundary(start)
-            && self.conv.composer.input.is_char_boundary(end)
+            && let input = &mut self.current_composer_mut().input
+            && end <= input.len()
+            && input.is_char_boundary(start)
+            && input.is_char_boundary(end)
         {
-            let tail_trim = usize::from(self.conv.composer.input[end..].starts_with(' '));
-            self.conv
-                .composer
-                .input
-                .replace_range(start..end + tail_trim, "");
+            let tail_trim = usize::from(input[end..].starts_with(' '));
+            input.replace_range(start..end + tail_trim, "");
         }
     }
 }

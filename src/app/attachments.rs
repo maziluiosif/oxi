@@ -122,9 +122,9 @@ impl OxiApp {
                         }
                     }
                     if raw_attached {
-                        self.conv.composer.focus_next_frame = true;
+                        self.conv.composers.focus_next_frame = true;
                         if refused.is_empty() {
-                            self.conv.composer.notice = None;
+                            self.current_composer_mut().notice = None;
                         }
                     }
                     if !refused.is_empty() {
@@ -159,8 +159,8 @@ impl OxiApp {
             }
         }
         if raw_attached {
-            self.conv.composer.focus_next_frame = true;
-            self.conv.composer.notice = None;
+            self.conv.composers.focus_next_frame = true;
+            self.current_composer_mut().notice = None;
         }
         if !paths.is_empty() {
             let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
@@ -192,7 +192,7 @@ impl OxiApp {
         let target_rect = if into_editor {
             self.editor_at(ctx, pos).map(|(_, rect)| rect)
         } else {
-            self.conv.composer.last_card_rect
+            self.current_composer().last_card_rect
         };
         let Some(rect) = target_rect else {
             return;
@@ -281,7 +281,7 @@ impl OxiApp {
 
     /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
     fn drop_targets_editor(&self, ctx: &egui::Context, drop_pos: Option<egui::Pos2>) -> bool {
-        let composer_rect = self.conv.composer.last_card_rect;
+        let composer_rect = self.current_composer().last_card_rect;
         match drop_pos {
             Some(pos) => {
                 // Dropping over the composer ALWAYS attaches to the prompt, even in split view.
@@ -307,9 +307,9 @@ impl OxiApp {
             }
         }
         if any_attached {
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
             if refused.is_empty() {
-                self.conv.composer.notice = None;
+                self.current_composer_mut().notice = None;
             }
         }
         if !refused.is_empty() {
@@ -365,8 +365,7 @@ impl OxiApp {
     }
 
     fn attach_text(&mut self, ChatText { name, text }: ChatText) {
-        self.conv
-            .composer
+        self.current_composer_mut()
             .pending_texts
             .push(UserAttachment::Text { name, text });
     }
@@ -483,7 +482,7 @@ impl OxiApp {
         if self.no_project_open() {
             return Outcome::Refused("Open a folder to attach files.".into());
         }
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
+        if self.current_composer().pending_images.len() >= MAX_PENDING_IMAGES {
             return Outcome::Refused(format!("At most {MAX_PENDING_IMAGES} images per message."));
         }
         if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
@@ -533,8 +532,7 @@ impl OxiApp {
                 ("image/png", png)
             }
         };
-        self.conv
-            .composer
+        self.current_composer_mut()
             .pending_images
             .push((mime.to_string(), final_bytes));
         Outcome::Attached
@@ -543,7 +541,7 @@ impl OxiApp {
     /// Put `@rel ` into the draft (with a space before it when needed).
     pub(super) fn insert_mention(&mut self, rel: &str) {
         let mention = format!("@{rel}");
-        let input = &mut self.conv.composer.input;
+        let input = &mut self.current_composer_mut().input;
         if input.split_whitespace().any(|w| w == mention) {
             return;
         }
@@ -637,7 +635,7 @@ mod tests {
             egui::Rect::from_min_max(egui::pos2(20.0, 400.0), egui::pos2(420.0, 520.0));
         let editor_rect =
             egui::Rect::from_min_max(egui::pos2(440.0, 0.0), egui::pos2(900.0, 600.0));
-        app.conv.composer.last_card_rect = Some(composer_rect);
+        app.current_composer_mut().last_card_rect = Some(composer_rect);
         app.conv.editor.followed.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
 
         // Dropping onto the Composer attaches rather than opening in the editor.
@@ -647,7 +645,7 @@ mod tests {
         // Without coordinates, when the composer is visible (split view), default to attaching.
         assert!(!app.drop_targets_editor(&ctx, None));
         // When the composer is hidden (fullscreen editor), default to opening in the editor.
-        app.conv.composer.last_card_rect = None;
+        app.current_composer_mut().last_card_rect = None;
         assert!(app.drop_targets_editor(&ctx, None));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -674,14 +672,14 @@ mod tests {
         ];
         app.attach_paths(files, false);
 
-        assert_eq!(app.conv.composer.input, "@a.rs ");
+        assert_eq!(app.current_composer().input, "@a.rs ");
         assert_eq!(attached(&app), ["README.md"]);
-        let UserAttachment::Text { text, .. } = &app.conv.composer.pending_texts[0] else {
+        let UserAttachment::Text { text, .. } = &app.current_composer().pending_texts[0] else {
             unreachable!("attached() checks this");
         };
         // The code block inside doesn't end the fence.
         assert_eq!(text, "````md\nRun it:\n```sh\nmake\n```\n````");
-        let (notice, _) = app.conv.composer.notice.as_ref().unwrap();
+        let (notice, _) = app.current_composer().notice.as_ref().unwrap();
         let outside = file_name(&elsewhere.0);
         assert_eq!(
             *notice,

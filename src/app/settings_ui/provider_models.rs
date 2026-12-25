@@ -164,7 +164,7 @@ impl OxiApp {
     pub(crate) fn prewarm_typed_acp_chat(&mut self, ctx: &egui::Context) {
         /// A launch that failed (or is slow) is not tried again sooner than this.
         const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
-        if self.conv.composer.input.trim().is_empty() {
+        if self.current_composer().input.trim().is_empty() {
             return;
         }
         let key = self.active_session_key();

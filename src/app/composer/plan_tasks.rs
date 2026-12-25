@@ -206,7 +206,7 @@ impl OxiApp {
         run.plan_mode = !run.plan_mode;
         let on = run.plan_mode;
         self.save_settings_quietly();
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         crate::ui::chrome::show_toast(
             &self.conv.git_ctx,
             if on {
@@ -236,7 +236,7 @@ impl OxiApp {
             return;
         }
         let (implement, dismiss) =
-            render_plan_ready_actions(ui, self.conv.composer.editing_last_prompt.is_some());
+            render_plan_ready_actions(ui, self.current_composer().editing_last_prompt.is_some());
         if dismiss {
             self.run_state_mut(key).last_turn_planned = false;
         }
@@ -245,8 +245,8 @@ impl OxiApp {
             run.plan_mode = false;
             run.last_turn_planned = false;
             self.save_settings_quietly();
-            let draft = std::mem::take(&mut self.conv.composer.input);
-            self.conv.composer.input = if draft.trim().is_empty() {
+            let draft = std::mem::take(&mut self.current_composer_mut().input);
+            self.current_composer_mut().input = if draft.trim().is_empty() {
                 "Implement the plan above.".to_string()
             } else {
                 format!("Implement the plan above. {}", draft.trim())

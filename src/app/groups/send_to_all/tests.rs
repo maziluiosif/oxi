@@ -110,7 +110,7 @@ fn a_view_only_chat_is_left_out() {
 
 /// Puts a prompt with an image and a text attachment in the composer.
 fn write_prompt(app: &mut OxiApp) {
-    let composer = &mut app.conv.composer;
+    let composer = app.current_composer_mut();
     composer.input = "compare the parsers".to_owned();
     composer.pending_images = vec![("image/png".to_owned(), vec![1, 2, 3])];
     composer.pending_texts = vec![UserAttachment::Text {
@@ -120,10 +120,8 @@ fn write_prompt(app: &mut OxiApp) {
 }
 
 fn nothing_in_the_composer(app: &OxiApp) -> bool {
-    let composer = &app.conv.composer;
-    composer.input.is_empty()
-        && composer.pending_images.is_empty()
-        && composer.pending_texts.is_empty()
+    let composer = app.current_composer();
+    composer.input.is_empty() && !composer.has_attachments()
 }
 
 /// Whether `text` with `attachments` is what [`write_prompt`] wrote.
@@ -221,7 +219,7 @@ fn a_prompt_waits_in_the_queue_of_each_chat_that_is_answering() {
     assert!(nothing_in_the_composer(&app));
 
     // A slash command is for the current chat.
-    app.conv.composer.input = "/plan the parsers".to_owned();
+    app.current_composer_mut().input = "/plan the parsers".to_owned();
     app.send_message();
     assert_eq!(chats.map(|key| queued(&app, key).len()), [2, 1, 1, 1]);
 }
@@ -252,9 +250,9 @@ fn a_prompt_the_current_chat_cannot_take_stays_a_draft_and_reaches_no_other_chat
 
     app.send_message();
 
-    assert_eq!(app.conv.composer.input, "compare the parsers");
-    assert_eq!(app.conv.composer.pending_images.len(), 1);
-    assert_eq!(app.conv.composer.pending_texts.len(), 1);
+    assert_eq!(app.current_composer().input, "compare the parsers");
+    assert_eq!(app.current_composer().pending_images.len(), 1);
+    assert_eq!(app.current_composer().pending_texts.len(), 1);
     // They would get it twice when it is sent again.
     assert_eq!(chats.map(|key| queued(&app, key).len()), [0; 4]);
 
@@ -304,7 +302,7 @@ fn prompts_wait_for_a_compacting_chat_in_the_order_they_were_sent_and_survive_a_
     app.toggle_send_to_all();
 
     for prompt in ["first", "second"] {
-        app.conv.composer.input = prompt.to_owned();
+        app.current_composer_mut().input = prompt.to_owned();
         app.send_message();
     }
 
@@ -348,17 +346,17 @@ fn a_prompt_waits_in_the_queue_of_another_chat_whose_compaction_failed_not_in_th
     }
     fill_context(&mut app, chats[2]);
     app.toggle_send_to_all();
-    app.conv.composer.input = "first".to_owned();
+    app.current_composer_mut().input = "first".to_owned();
     app.send_message();
     assert!(app.compaction_active_for(chats[2]));
-    app.conv.composer.input = "second".to_owned();
+    app.current_composer_mut().input = "second".to_owned();
     app.send_message();
     // The user writes on while it compacts.
-    app.conv.composer.input = "a new idea".to_owned();
+    app.current_composer_mut().input = "a new idea".to_owned();
 
     fail_compaction(&mut app);
 
-    assert_eq!(app.conv.composer.input, "a new idea");
+    assert_eq!(app.current_composer().input, "a new idea");
     let in_order = ["first", "second"].map(str::to_owned).to_vec();
     assert_eq!(waiting(&app, chats[2]), [in_order.clone(), in_order]);
 }
@@ -372,7 +370,7 @@ fn the_others_do_not_get_a_prompt_again_when_the_current_chats_compaction_failed
     }
     fill_context(&mut app, chats[0]);
     app.toggle_send_to_all();
-    app.conv.composer.input = "first".to_owned();
+    app.current_composer_mut().input = "first".to_owned();
     app.send_message();
     assert!(app.compaction_active_for(chats[0]));
 
@@ -483,7 +481,7 @@ fn while_on_it_shows_at_any_width_or_a_prompt_goes_to_the_current_chat_only() {
         let shown = painted_toggle(&window);
 
         let app = window.state_mut();
-        app.conv.composer.input = "compare".to_owned();
+        app.current_composer_mut().input = "compare".to_owned();
         app.send_message();
         let got = chats.map(|key| {
             let queue = &mut app.run_state_mut(key).queued;

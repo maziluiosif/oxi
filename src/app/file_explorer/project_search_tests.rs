@@ -547,5 +547,5 @@ fn search_is_still_the_tab_after_a_restart_and_leaves_the_keys_where_they_are() 
     assert_eq!(shown_tab(&window), Some("Search"));
     type_text(&mut window, "hello");
     assert_eq!(texts(&window), ["", "", ""]);
-    assert_eq!(window.state().conv.composer.input, "hello");
+    assert_eq!(window.state().current_composer().input, "hello");
 }

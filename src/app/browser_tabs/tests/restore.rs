@@ -394,7 +394,7 @@ fn a_tab_keeps_the_keyboard_while_its_page_opens_and_after_the_engine_stops() {
     assert!(typing_in_page(&harness, tab));
     harness.event(egui::Event::Text("lost".into()));
     harness.run_steps(1);
-    assert_eq!(harness.state().conv.composer.input, "");
+    assert_eq!(harness.state().current_composer().input, "");
 
     // As when an agent switches to it. (A click on Reload takes the keyboard, on any page.)
     let root = harness.state().layout_root(0);

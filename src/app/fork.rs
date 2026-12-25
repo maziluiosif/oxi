@@ -309,21 +309,23 @@ impl OxiApp {
             self.persist_active_session_selection();
         }
         if let Some(user) = prefill {
-            self.conv.composer.input =
+            self.current_composer_mut().input =
                 crate::app::mentions::strip_mention_context(&user.text).to_string();
             for attachment in user.attachments {
                 match attachment {
                     UserAttachment::Image { mime, data } => {
-                        self.conv.composer.pending_images.push((mime, data));
+                        self.current_composer_mut()
+                            .pending_images
+                            .push((mime, data));
                     }
                     text @ UserAttachment::Text { .. } => {
-                        self.conv.composer.pending_texts.push(text)
+                        self.current_composer_mut().pending_texts.push(text)
                     }
                 }
             }
         }
         self.transcript_mut(fork).scroll_to_bottom_once = true;
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
     }
 }
 

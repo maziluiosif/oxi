@@ -42,13 +42,11 @@ impl OxiApp {
         );
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
-        let draft = std::mem::replace(&mut self.conv.composer.input, prompt.to_owned());
-        let images = std::mem::take(&mut self.conv.composer.pending_images);
-        let texts = std::mem::take(&mut self.conv.composer.pending_texts);
+        let key = self.active_session_key();
+        let draft = self.composer_mut(key).take_draft();
+        self.composer_mut(key).input = prompt.to_owned();
         self.send_message_opts(false);
-        self.conv.composer.input = draft;
-        self.conv.composer.pending_images = images;
-        self.conv.composer.pending_texts = texts;
+        self.composer_mut(key).put_draft(draft);
         ctx.request_repaint();
     }
 

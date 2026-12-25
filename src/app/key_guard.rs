@@ -97,13 +97,13 @@ impl OxiApp {
     /// Run before a send. Returns true when the send should stop here: a bare provider key
     /// was saved to its provider, or the message holds a key and this is the first try.
     pub(crate) fn guard_keys_in_composer(&mut self) -> bool {
-        let input = self.conv.composer.input.clone();
+        let input = self.current_composer().input.clone();
         let Some((hit, whole)) = find_key(&input) else {
-            self.conv.composer.key_warned = None;
+            self.current_composer_mut().key_warned = None;
             return false;
         };
-        let attachments = !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty();
+        let attachments = !self.current_composer().pending_images.is_empty()
+            || !self.current_composer().pending_texts.is_empty();
         if let (true, false, Some(kind)) = (whole, attachments, hit.provider)
             && self.key_fits_provider(kind)
         {
@@ -111,11 +111,11 @@ impl OxiApp {
             return true;
         }
         let fingerprint = text_fingerprint(&input);
-        if self.conv.composer.key_warned == Some(fingerprint) {
-            self.conv.composer.key_warned = None;
+        if self.current_composer().key_warned == Some(fingerprint) {
+            self.current_composer_mut().key_warned = None;
             return false;
         }
-        self.conv.composer.key_warned = Some(fingerprint);
+        self.current_composer_mut().key_warned = Some(fingerprint);
         self.notify_composer(format!(
             "This message has what looks like {}. The model would see it. Remove it, or send \
              again to send it anyway.",
@@ -158,8 +158,8 @@ impl OxiApp {
         {
             self.conv.fetched_models.remove(&kind);
         }
-        self.conv.composer.input.clear();
-        self.conv.composer.key_warned = None;
+        self.current_composer_mut().input.clear();
+        self.current_composer_mut().key_warned = None;
         let label = kind.label();
         self.notify_composer(if switched {
             format!("Saved your {label} key and switched to {label}. It was not sent to the chat.")
@@ -235,7 +235,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        app.conv.composer.input = format!("  {key}\n");
+        app.current_composer_mut().input = format!("  {key}\n");
         assert!(app.guard_keys_in_composer());
         // ...and is loaded again with the new key.
         assert!(
@@ -250,8 +250,8 @@ mod tests {
                 .api_key,
             key
         );
-        assert!(app.conv.composer.input.is_empty());
-        assert!(app.conv.composer.notice.is_some());
+        assert!(app.current_composer().input.is_empty());
+        assert!(app.current_composer().notice.is_some());
         // Tests share one settings dir: don't leave a key behind for the others.
         app.conv
             .settings
@@ -270,9 +270,10 @@ mod tests {
             .provider_mut(LlmProviderKind::OpenRouter)
             .api_key
             .clear();
-        app.conv.composer.input = format!("my key is {}, why does it fail?", fake_key("sk-or-v1-"));
+        app.current_composer_mut().input =
+            format!("my key is {}, why does it fail?", fake_key("sk-or-v1-"));
         assert!(app.guard_keys_in_composer(), "first send is held");
-        assert!(app.conv.composer.notice.is_some());
+        assert!(app.current_composer().notice.is_some());
         assert!(
             app.conv
                 .settings
@@ -282,7 +283,7 @@ mod tests {
             "nothing saved from a sentence"
         );
         assert!(!app.guard_keys_in_composer(), "sending again goes ahead");
-        app.conv.composer.input.push('!');
+        app.current_composer_mut().input.push('!');
         assert!(app.guard_keys_in_composer(), "edited text warns again");
     }
 
@@ -294,7 +295,7 @@ mod tests {
             .provider_mut(LlmProviderKind::OpenAi)
             .base_url = "http://localhost:8080/v1".into();
         let key = fake_key("sk-proj-");
-        app.conv.composer.input = key.clone();
+        app.current_composer_mut().input = key.clone();
         assert!(app.guard_keys_in_composer(), "held with a warning instead");
         assert!(
             app.conv
@@ -303,13 +304,13 @@ mod tests {
                 .api_key
                 .is_empty()
         );
-        assert_eq!(app.conv.composer.input, key);
+        assert_eq!(app.current_composer().input, key);
     }
 
     #[test]
     fn plain_messages_send() {
         let mut app = app();
-        app.conv.composer.input = "explain the reporting module".into();
+        app.current_composer_mut().input = "explain the reporting module".into();
         assert!(!app.guard_keys_in_composer());
     }
 }

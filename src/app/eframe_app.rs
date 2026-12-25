@@ -179,7 +179,9 @@ impl eframe::App for OxiApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.browser_tabs.begin_frame();
-        self.conv.composer.last_card_rect = None;
+        for composer in self.conv.composers.iter_mut() {
+            composer.last_card_rect = None;
+        }
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.
         let viewport_size = ui.ctx().content_rect().size();
@@ -251,7 +253,7 @@ impl eframe::App for OxiApp {
         crate::ui::text_attachment::show(
             ui.ctx(),
             self.text_attachment_scope(),
-            &mut self.conv.composer.pending_texts,
+            &mut self.current_composer_mut().pending_texts,
         );
         self.render_activity_window(ui.ctx());
         self.render_session_import(ui.ctx());
@@ -312,7 +314,7 @@ impl OxiApp {
 
         if pressed && self.conv.voice_ui.hold_space_pressed_at.is_none() {
             self.conv.voice_ui.hold_space_pressed_at = Some(std::time::Instant::now());
-            self.conv.voice_ui.hold_space_draft = Some(self.conv.composer.input.clone());
+            self.conv.voice_ui.hold_space_draft = Some(self.current_composer().input.clone());
         }
         if down
             && !self.conv.voice_ui.hold_space_active
@@ -324,8 +326,8 @@ impl OxiApp {
         {
             // Remove the initial/key-repeat spaces inserted by TextEdit during the threshold
             // frames, preserving whatever draft existed before Space was pressed.
-            if let Some(draft) = self.conv.voice_ui.hold_space_draft.as_ref() {
-                self.conv.composer.input.clone_from(draft);
+            if let Some(draft) = self.conv.voice_ui.hold_space_draft.clone() {
+                self.current_composer_mut().input = draft;
             }
             self.toggle_dictation();
             self.conv.voice_ui.hold_space_active = self.conv.voice_ui.recording;
@@ -992,9 +994,9 @@ mod tests {
         let mut app = app(&folder);
         let ctx = egui::Context::default();
 
-        app.conv.composer.focus_next_frame = false;
+        app.conv.composers.focus_next_frame = false;
         press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
-        assert!(app.conv.composer.focus_next_frame);
+        assert!(app.conv.composers.focus_next_frame);
 
         app.open_editor_file(folder.0.join("a.rs"));
         app.conv.editor.focus_editor_next_frame = false;

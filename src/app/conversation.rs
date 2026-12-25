@@ -832,7 +832,7 @@ impl OxiApp {
                             // The prompt goes into the composer, the active chat's.
                             && self.focus_chat(key)
                         {
-                            let draft = &mut self.conv.composer.input;
+                            let draft = &mut self.current_composer_mut().input;
                             if draft.trim().is_empty() {
                                 draft.clear();
                             } else if !draft.ends_with('\n') {
@@ -841,7 +841,7 @@ impl OxiApp {
                             draft.push_str(prompt);
                             // A suggestion is a starting point, not a terminal action: put
                             // the caret in the composer so the user can tailor it.
-                            self.conv.composer.focus_next_frame = true;
+                            self.conv.composers.focus_next_frame = true;
                         }
                     }
                 });
@@ -1675,7 +1675,7 @@ impl OxiApp {
         let room = scroll_output.inner_rect.intersect(ui.clip_rect());
         // Mirrors the real composer height (see `render_composer`), also in a group
         // without it: a click there brings the composer, which must not move what was clicked.
-        let composer_h = self.conv.composer.measured_full_h.max(80.0);
+        let composer_h = self.current_composer().measured_full_h.max(80.0);
         let above_composer = scroll_output.inner_rect.bottom() - composer_h - 6.0;
         // Above the button to scroll to the bottom too.
         let above = room.with_max_y(above_composer - FLOATING_BTN);

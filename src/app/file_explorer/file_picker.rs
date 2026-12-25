@@ -872,7 +872,7 @@ impl OxiApp {
                     modified: session.modified,
                     active: (wi, si) == active,
                     hidden: self.hidden_worker_chat(session.session_file.as_deref()),
-                    empty: is_unused_new_chat(session),
+                    empty: is_unused_new_chat(session) && !self.composer_of(session).has_draft(),
                 });
             }
         }
@@ -1842,16 +1842,13 @@ struct RankedChat {
     title_matched: bool,
 }
 
-/// A chat that was never named or written in, and holds no draft: listing it only offers an
+/// A chat that was never named or sent to: unless it holds a draft, listing it only offers an
 /// empty chat. A saved chat whose transcript is not loaded yet is kept, since its messages are
 /// unknown.
 fn is_unused_new_chat(session: &crate::model::Session) -> bool {
     session.title == NEW_CHAT_TITLE
         && session.messages.is_empty()
         && (session.session_file.is_none() || session.messages_loaded)
-        && session.input_text.trim().is_empty()
-        && session.pending_images.is_empty()
-        && session.pending_texts.is_empty()
 }
 
 /// Filter and order `# chat` candidates for `query`: hidden worker chats and unused "New
@@ -2019,9 +2016,6 @@ mod tests {
     fn unused_new_chat_detection() {
         let mut session = OxiApp::blank_session(NEW_CHAT_TITLE);
         assert!(is_unused_new_chat(&session));
-        session.input_text = "draft".into();
-        assert!(!is_unused_new_chat(&session), "a draft keeps it");
-        session.input_text.clear();
         session.title = "Named".into();
         assert!(!is_unused_new_chat(&session), "a title keeps it");
         session.title = NEW_CHAT_TITLE.into();

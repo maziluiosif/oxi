@@ -63,9 +63,9 @@ impl OxiApp {
         self.conv.transcripts.get(self.session_by_key(key).chat_id)
     }
 
-    /// Drop the transcript state of chats that are no longer listed (deleted, or their project
-    /// removed). Call after removing rows.
-    pub(crate) fn forget_gone_chat_transcripts(&mut self) {
+    /// Drop the transcript and composer state of chats that are no longer listed (deleted, or
+    /// their project removed). Call after removing rows.
+    pub(crate) fn forget_gone_chats(&mut self) {
         let listed: HashSet<ChatId> = self
             .conv
             .workspaces
@@ -76,6 +76,7 @@ impl OxiApp {
         self.conv
             .transcripts
             .retain(|chat, state| listed.contains(&chat) || state.turn_changes.is_busy());
+        self.conv.composers.retain(|chat| listed.contains(&chat));
     }
 }
 
