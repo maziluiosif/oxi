@@ -9,7 +9,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use crate::app::add_to_chat::tests::{Folder, app, click_at, pick_from_menu, window};
 use crate::app::commands::Panel;
-use crate::app::conversation::find_tests::{CMD, CMD_SHIFT, Window, press, type_text};
+use crate::app::conversation::find_tests::{
+    CMD, CMD_SHIFT, Window, click_button, press, type_text,
+};
 use crate::settings::RightSidebarTab;
 use crate::theme::{ICON_REPLACE_ALL, c_error_stroke};
 
@@ -87,13 +89,6 @@ fn fields(window: &Window) -> Vec<Node<'_>> {
 
 fn click(window: &mut Window, label: &str) {
     window.get_by_label(label).click();
-    window.run_steps(3);
-}
-
-/// A click on a tab of the right sidebar, whose title can read the same.
-fn click_tab(window: &mut Window, tab: &str) {
-    let button = egui::accesskit::Role::Button;
-    window.get_by_role_and_label(button, tab).click();
     window.run_steps(3);
 }
 
@@ -281,6 +276,18 @@ fn caret_to_a(window: &mut Window) {
     }
 }
 
+/// The window with the references to `a` of the open `a.rs` listed.
+fn references(folder: &Folder) -> Window {
+    let mut window = closed(folder);
+    window.state_mut().open_editor_file(folder.0.join("a.rs"));
+    window.run_steps(4);
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::F12);
+    assert!(shows(&window, "References to"));
+    wait_for(&mut window, "1 result in 1 file");
+    window
+}
+
 #[test]
 fn the_keys_and_menus_of_explorer_and_search_show_their_tab() {
     let folder = Folder::new();
@@ -337,12 +344,12 @@ fn a_click_on_the_search_tab_focuses_the_query_and_keeps_the_search() {
 
     caret_to_a(&mut window);
     press(&mut window, Modifiers::SHIFT, Key::ArrowRight);
-    click_tab(&mut window, "Search");
+    click_button(&mut window, "Search");
     assert_eq!(texts(&window), kept, "not the editor's selection");
     assert!(fields(&window)[0].is_focused(), "while Search shows");
 
-    click_tab(&mut window, "History");
-    click_tab(&mut window, "Search");
+    click_button(&mut window, "History");
+    click_button(&mut window, "Search");
     assert_eq!(texts(&window), kept);
     let case_sensitive = window.get_by_label("Case sensitive").accesskit_node();
     let on = Some(egui::accesskit::Toggled::True);
@@ -356,23 +363,83 @@ fn a_click_on_the_search_tab_focuses_the_query_and_keeps_the_search() {
 #[test]
 fn a_click_on_the_search_tab_goes_to_the_listed_references() {
     let folder = Folder::new();
-    let mut window = closed(&folder);
-    window.state_mut().open_editor_file(folder.0.join("a.rs"));
-    window.run_steps(4);
-    caret_to_a(&mut window);
-    press(&mut window, Modifiers::SHIFT, Key::F12);
-    wait_for(&mut window, "1 result in 1 file");
+    let mut window = references(&folder);
     let reference = "fn a() {}";
     assert!(has_row(&window, reference));
 
-    click_tab(&mut window, "History");
-    click_tab(&mut window, "Search");
+    click_button(&mut window, "History");
+    click_button(&mut window, "Search");
     assert!(shows(&window, "References to"), "they are kept");
     press(&mut window, NONE, Key::ArrowDown);
     press(&mut window, NONE, Key::Enter);
     assert!(!has_row(&window, reference), "Enter folds the first file");
     // Nothing would show it until a query field takes the keys from what has them by then.
     assert!(!window.state().conv.project_search.focus_query);
+}
+
+#[test]
+fn cmd_shift_f_goes_back_from_references_to_the_last_text_search() {
+    let folder = Folder::new();
+    let mut window = references(&folder);
+    click(&mut window, "Text search");
+    type_text(&mut window, "fn b");
+    wait_for(&mut window, "1 result in 1 file");
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::F12);
+    wait_for(&mut window, "1 result in 1 file");
+    assert!(has_row(&window, "fn a() {}"));
+
+    press(&mut window, CMD_SHIFT, Key::F);
+    assert!(!shows(&window, "References to"));
+    assert_eq!(texts(&window), ["fn b", "", ""]);
+    assert!(fields(&window)[0].is_focused());
+    wait_for(&mut window, "1 result in 1 file");
+    assert!(has_row(&window, "fn b() {}"));
+    assert!(!has_row(&window, "fn a() {}"));
+}
+
+#[test]
+fn cmd_shift_f_searches_the_selection_also_from_references() {
+    let folder = Folder::new();
+    let mut window = references(&folder);
+    for time in ["from references", "from the same search"] {
+        // The editor forgets its selection when the keys leave it.
+        caret_to_a(&mut window);
+        press(&mut window, Modifiers::SHIFT, Key::ArrowRight);
+        press(&mut window, CMD_SHIFT, Key::F);
+        assert!(!shows(&window, "References to"));
+        assert_eq!(texts(&window), ["a", "", ""], "{time}");
+        assert!(fields(&window)[0].is_focused(), "{time}");
+        wait_for(&mut window, "1 result in 1 file");
+        assert!(has_row(&window, "fn a() {}"));
+
+        press(&mut window, NONE, Key::ArrowDown);
+        press(&mut window, NONE, Key::Enter);
+        assert!(
+            !has_row(&window, "fn a() {}"),
+            "{time}: Enter folds the file"
+        );
+        press(&mut window, NONE, Key::Enter);
+    }
+}
+
+#[test]
+fn enter_on_the_search_tab_only_gives_the_keys_to_the_references() {
+    let folder = Folder::new();
+    let mut window = references(&folder);
+    press(&mut window, NONE, Key::ArrowDown);
+    let button = egui::accesskit::Role::Button;
+    window.get_by_role_and_label(button, "Search").focus();
+    window.run_steps(2);
+    let tab = window.get_by_role_and_label(button, "Search");
+    assert!(tab.is_focused());
+    press(&mut window, NONE, Key::Enter);
+    assert!(
+        has_row(&window, "fn a() {}"),
+        "the selected file is not folded"
+    );
+    press(&mut window, NONE, Key::Enter);
+    assert!(!has_row(&window, "fn a() {}"), "the results have the keys");
 }
 
 /// Checks that the buttons are at the right end of the line that reads `count`, clear of it.
@@ -448,12 +515,7 @@ fn a_long_count_wraps_beside_the_buttons_of_a_narrow_sidebar() {
 #[test]
 fn references_are_folded_and_cleared_like_search_results() {
     let folder = Folder::new();
-    let mut window = closed(&folder);
-    window.state_mut().open_editor_file(folder.0.join("a.rs"));
-    window.run_steps(4);
-    caret_to_a(&mut window);
-    press(&mut window, Modifiers::SHIFT, Key::F12);
-    wait_for(&mut window, "1 result in 1 file");
+    let mut window = references(&folder);
     assert_buttons_beside(&window, "1 result in 1 file");
     click(&mut window, "Collapse all");
     assert!(!has_row(&window, "fn a() {}"));
@@ -478,4 +540,5 @@ fn search_is_still_the_tab_after_a_restart_and_leaves_the_keys_where_they_are() 
     assert_eq!(shown_tab(&window), Some("Search"));
     type_text(&mut window, "hello");
     assert_eq!(texts(&window), ["", "", ""]);
+    assert_eq!(window.state().conv.composer.input, "hello");
 }

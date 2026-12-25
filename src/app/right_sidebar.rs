@@ -72,16 +72,20 @@ fn tab_shortcut(tab: RightSidebarTab) -> String {
 }
 
 impl OxiApp {
+    /// Whether `tab` is on screen.
+    pub(crate) fn right_sidebar_shows(&self, tab: RightSidebarTab) -> bool {
+        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == tab
+    }
+
     /// Whether Source Control is on screen: the git refresh cadence and the editor's Compare
     /// gutter follow it.
     pub(crate) fn source_control_shown(&self) -> bool {
-        self.conv.right_sidebar.open
-            && self.conv.right_sidebar.tab == RightSidebarTab::SourceControl
+        self.right_sidebar_shows(RightSidebarTab::SourceControl)
     }
 
     /// Whether the file tree is on screen.
     pub(crate) fn explorer_shown(&self) -> bool {
-        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::Explorer
+        self.right_sidebar_shows(RightSidebarTab::Explorer)
     }
 
     /// Open the right sidebar on the file tree (⌘E); already showing, it stays.
@@ -289,12 +293,14 @@ fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) 
 mod tests {
     use super::*;
     use crate::app::add_to_chat::{self, tests::Folder};
-    use crate::app::conversation::find_tests::Window;
+    use crate::app::conversation::find_tests::{Window, click_button};
     use crate::app::git_panel::GitTab;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
 
+    /// With settings of its own, which hold the sidebar's state.
     fn app() -> OxiApp {
+        crate::app_dirs::isolate_config_dir("right-sidebar");
         crate::secrets::use_mock_store();
         OxiApp::new()
     }
@@ -376,11 +382,6 @@ mod tests {
             .collect()
     }
 
-    fn click(window: &mut Window, label: &str) {
-        window.get_by_role_and_label(Role::Button, label).click();
-        window.run_steps(3);
-    }
-
     #[test]
     fn explorer_search_source_control_and_history_are_tabs_side_by_side() {
         let folder = Folder::new();
@@ -396,7 +397,7 @@ mod tests {
             "no toggle in Explorer"
         );
 
-        click(&mut window, "Search");
+        click_button(&mut window, "Search");
         assert_eq!(tabs(&window), with_selected("Search"));
         assert!(window.query_by_label("Filter files").is_none());
         assert!(
@@ -408,7 +409,7 @@ mod tests {
             "no toggle in Search"
         );
 
-        click(&mut window, "Explorer");
+        click_button(&mut window, "Explorer");
         assert_eq!(tabs(&window), with_selected("Explorer"));
         assert!(window.query_by_label("Filter files").is_some());
     }
@@ -433,7 +434,7 @@ mod tests {
         let beside = window.ctx.content_rect().right() - refresh.right();
         assert_eq!(beside, 16.0);
 
-        click(&mut window, "Filter files");
+        click_button(&mut window, "Filter files");
         window.event(egui::Event::Text("nothing".into()));
         window.run_steps(3);
         let mut fields = window.query_all_by_role(Role::TextInput);
@@ -453,11 +454,18 @@ mod tests {
         window
     }
 
+    /// What a tab bar had room for.
+    #[derive(Debug)]
+    struct TabBarTexts {
+        title_cut: bool,
+        /// Whether what git does is there to read.
+        progress_shown: bool,
+    }
+
     /// Makes the sidebar `width` wide while git is `busy` with something, and checks that all of
-    /// the tab bar is in the sidebar, clear of the window's toggle and of each other. Whether the
-    /// title is cut, and whether what git does is there to read.
+    /// the tab bar is in the sidebar, clear of the window's toggle and of each other.
     #[track_caller]
-    fn tab_bar(window: &mut Window, width: f32, busy: Option<&str>) -> (bool, bool) {
+    fn check_tab_bar(window: &mut Window, width: f32, busy: Option<&str>) -> TabBarTexts {
         let conv = &mut window.state_mut().conv;
         conv.right_sidebar.width = width;
         conv.git.busy = busy.is_some();
@@ -507,7 +515,10 @@ mod tests {
             }
             _ => None,
         });
-        (title_cut.expect("the title is drawn"), progress_shown)
+        TabBarTexts {
+            title_cut: title_cut.expect("the title is drawn"),
+            progress_shown,
+        }
     }
 
     #[test]
@@ -516,18 +527,20 @@ mod tests {
         let mut window = source_control_window(&folder);
         for width in [260.0, 280.0, 300.0, 320.0, 340.0, 400.0] {
             for busy in [None, Some("refresh"), Some("collect commit diff")] {
-                tab_bar(&mut window, width, busy);
+                check_tab_bar(&mut window, width, busy);
             }
         }
-        let refresh = Some("refresh");
-        assert_eq!(tab_bar(&mut window, 360.0, None), (false, false));
-        assert_eq!(tab_bar(&mut window, 360.0, refresh), (false, true));
-        assert_eq!(tab_bar(&mut window, 240.0, None), (true, false));
-        assert_eq!(
-            tab_bar(&mut window, 240.0, refresh),
-            (true, false),
-            "the text gives way before the title"
-        );
+        let wide = check_tab_bar(&mut window, 360.0, None);
+        assert!(!wide.title_cut);
+        let wide_busy = check_tab_bar(&mut window, 360.0, Some("refresh"));
+        assert!(!wide_busy.title_cut && wide_busy.progress_shown);
+        let narrow = check_tab_bar(&mut window, 240.0, None);
+        assert!(narrow.title_cut);
+        let narrow_busy = check_tab_bar(&mut window, 240.0, Some("refresh"));
+        assert!(narrow_busy.title_cut && !narrow_busy.progress_shown);
+        // The text gives way before the title: there is a width with a whole title and no text.
+        let between = check_tab_bar(&mut window, 320.0, Some("refresh"));
+        assert!(!between.title_cut && !between.progress_shown, "{between:?}");
     }
 
     #[test]

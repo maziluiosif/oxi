@@ -17,6 +17,8 @@ use crate::app::layout::DiffSource;
 
 /// The window with Explorer shown.
 fn explorer(mut app: OxiApp) -> Harness<'static, OxiApp> {
+    // Showing it saves that it is open.
+    crate::app_dirs::isolate_config_dir("files-to-chat");
     app.show_explorer();
     let mut window = window(app);
     // The folder's listing comes from a worker.

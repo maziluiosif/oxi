@@ -44,9 +44,16 @@
 
 **Deviations and additions**
 
-- ⌘⇧F while references are listed follows the same rule as a click on the tab: the results get the keys. Before, it left them where they were and kept a focus request for later. It still doesn't leave the references, so the query isn't focused then (user story 8), as before this ticket.
 - Search starts with the same 8 px gap under the tab bar as History. Without it the query field touches the selected tab and the window's toggle.
 - The spinner has an accessible name, and its hover text says what git is doing, because the text beside it can be gone.
 - `README.md` lists the four tabs.
 
 **Not changed.** In Source Control at 240 px, "Review" and the discard-all button under the tab bar are cut at the window's edge. They were on the integration branch too.
+
+**After the first review**
+
+- ⌘⇧F goes back to the text search when references are listed (the spec's Q8). At first it gave the results the keys, like a click on the tab.
+- Going back to a query whose results are still listed, with ⌘⇧F on a selection or by undoing an edit at once, left ↑, ↓, Enter and "Replace all" dead until the next edit. It was so before this ticket too. Fixed in `update_project_search`.
+- Enter on the already selected Search tab only gives the references the keys. It also folded the selected file or opened the selected hit.
+- The tests of this ticket and the ones it touched save the sidebar in settings of their own.
+- "Filter files" is named by its button; the funnel's own name is "Filter".

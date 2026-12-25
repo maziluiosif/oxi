@@ -203,11 +203,26 @@ pub(crate) struct ProjectSearchState {
 }
 
 impl ProjectSearchState {
+    fn lists_references(&self) -> bool {
+        matches!(self.kind, Some(ResultsKind::References(_)))
+    }
+
     /// Gives the keys to the query field, or to the results while they are references, which
     /// show without one.
     pub(crate) fn focus(&mut self) {
-        self.focus_results = matches!(self.kind, Some(ResultsKind::References(_)));
+        self.focus_results = self.lists_references();
         self.focus_query = !self.focus_results;
+    }
+
+    /// Gives the keys to the query field. Listed references make way for the last text search,
+    /// which runs again.
+    fn focus_text_search(&mut self) {
+        if self.lists_references() {
+            self.kind = None;
+            self.clear_results();
+            self.searched = None;
+        }
+        self.focus();
     }
 
     fn clear_results(&mut self) {
@@ -582,11 +597,11 @@ impl OxiApp {
 
     /// Whether Search is on screen.
     pub(crate) fn search_shown(&self) -> bool {
-        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::Search
+        self.right_sidebar_shows(RightSidebarTab::Search)
     }
 
-    /// Show Search with the query focused (⌘⇧F); a short single-line editor selection becomes
-    /// the query.
+    /// Show the text search with the query focused (⌘⇧F), also when references are listed; a
+    /// short single-line editor selection becomes the query.
     pub(crate) fn show_project_search(&mut self) {
         if let Some(pane) = self.followed_pane()
             && let Some(selected) = self.conv.editor.single_line_selection(&pane)
@@ -595,7 +610,7 @@ impl OxiApp {
             self.conv.project_search.edited_at = Some(Instant::now() - DEBOUNCE);
         }
         self.show_right_sidebar_tab(RightSidebarTab::Search);
-        self.conv.project_search.focus();
+        self.conv.project_search.focus_text_search();
     }
 
     /// Open Project Search scoped to `folder` inside the active workspace (or whole workspace if
@@ -609,7 +624,6 @@ impl OxiApp {
             .map(|rel| format!("{}/**", rel.to_string_lossy().replace('\\', "/")))
             .unwrap_or_default();
         self.conv.project_search.include = include;
-        self.conv.project_search.kind = None;
         self.conv.project_search.searched = None;
         self.show_project_search();
     }
@@ -718,11 +732,7 @@ impl OxiApp {
         }
         let root = self.active_workspace().root_path.clone();
         let search = &self.conv.project_search;
-        if search
-            .kind
-            .as_ref()
-            .is_some_and(|kind| *kind != ResultsKind::Text)
-        {
+        if search.lists_references() {
             return;
         }
         let key = SearchKey {
@@ -733,6 +743,8 @@ impl OxiApp {
             exclude: search.exclude.clone(),
         };
         if search.searched.as_ref() == Some(&key) {
+            // Edited back to what the results are of: they take the arrow keys again.
+            self.conv.project_search.edited_at = None;
             return;
         }
         if let Some(edited_at) = search.edited_at
@@ -901,9 +913,6 @@ impl OxiApp {
             egui::Id::new(RESULTS_FOCUS_ID),
             Sense::focusable_noninteractive(),
         );
-        if std::mem::take(&mut self.conv.project_search.focus_results) {
-            results_focus.request_focus();
-        }
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 results_focus.id,
@@ -942,6 +951,10 @@ impl OxiApp {
         } else {
             Vec::new()
         };
+        // Only now: the Enter that asked for it, on the tab, is not for the results.
+        if std::mem::take(&mut self.conv.project_search.focus_results) {
+            results_focus.request_focus();
+        }
         if let Some(name) = &references {
             self.render_references_header(ui, name);
         } else {
@@ -1170,11 +1183,7 @@ impl OxiApp {
                     .on_hover_text("Back to Find in Files")
                     .clicked()
                 {
-                    let search = &mut self.conv.project_search;
-                    search.kind = None;
-                    search.clear_results();
-                    search.searched = None;
-                    search.focus_query = true;
+                    self.conv.project_search.focus_text_search();
                 }
             });
         });
@@ -1649,6 +1658,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("lib.rs");
         std::fs::write(&file, "fn needle() {}\nfn main() { needle(); }\n").unwrap();
+        crate::app_dirs::isolate_config_dir("find-references");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.display().to_string();
@@ -1661,13 +1671,12 @@ mod tests {
             app.conv.project_search.kind == Some(ResultsKind::References("needle".into())),
             "Search lists the references"
         );
-
-        app.toggle_right_sidebar();
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn show_project_search_in_scopes_include_glob_to_folder() {
+        crate::app_dirs::isolate_config_dir("find-in-folder");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         let root = PathBuf::from(&app.active_workspace().root_path);
@@ -1677,6 +1686,5 @@ mod tests {
 
         app.show_project_search_in(&root);
         assert!(app.conv.project_search.include.is_empty());
-        app.toggle_right_sidebar();
     }
 }

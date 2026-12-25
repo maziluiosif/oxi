@@ -60,7 +60,7 @@ pub(crate) struct HistoryChat {
 impl OxiApp {
     /// Whether History is on screen.
     pub(crate) fn history_shown(&self) -> bool {
-        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::History
+        self.right_sidebar_shows(RightSidebarTab::History)
     }
 
     /// ⌘⇧H: the right sidebar on History; already showing, it stays.

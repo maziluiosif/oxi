@@ -16,7 +16,7 @@ The two views are remembered differently from the rest of the sidebar. The selec
 
 ## Solution
 
-The right sidebar has four tabs: Explorer, Search, Source Control, History. Explorer is only the file tree. Search holds Find in Files and Find References, and behaves like every other tab: one click opens it, and it is remembered. The shortcuts stay the same, and so does searching itself.
+The right sidebar has four tabs: Explorer, Search, Source Control, History. Explorer is only the file tree. Search holds Find in Files and Find References, and behaves like every other tab: one click opens it, and it is remembered. The shortcuts stay the same, except that ⌘⇧F now also leaves listed references (Q8), and so does searching itself.
 
 ## User Stories
 
@@ -32,7 +32,7 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 ### Keyboard and commands
 
-8. As an oxi user, I want ⌘⇧F to open the Search tab with the query focused, so that my habit still works.
+8. As an oxi user, I want ⌘⇧F to open the Search tab with the query focused, also while references are listed, so that my habit still works.
 9. As an oxi user, I want ⌘⇧F to use a short single-line editor selection as the query, so that I can search for what I selected.
 10. As an oxi user, I want a second ⌘⇧F to keep Search open, so that pressing it twice never hides it.
 11. As an oxi user, I want ⌘E to open Explorer's file tree, also from Search, so that I can switch between them with the keyboard.
@@ -87,7 +87,8 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 - Every way into Search selects the Search tab: ⌘⇧F, the "Find in Files" command, "Find in Folder…" and Find References. Every way into the file tree selects Explorer.
 - A click on the Search tab, also while it is selected, focuses the query field. It doesn't change the query, the filters or the results.
-  - *(default)* While references are listed there is no query field. The click then focuses the results list, so the arrow keys work, and leaves no focus request behind for later. *(Implemented for ⌘⇧F too, which keeps the references as before.)*
+  - *(default)* While references are listed there is no query field. The click then focuses the results list, so the arrow keys work, and leaves no focus request behind for later. This is for the click only: ⌘⇧F leaves the references (Q8).
+- ⌘⇧F and the "Find in Files" command always go to the text search with the query focused. A short single-line editor selection becomes the query and is searched. Without one, the previous query stays, and if references were listed, its results come back as with "Text search".
 - *(default)* Only an action of the user moves the focus. Restoring Search at launch doesn't.
 
 ### Tab bar
@@ -129,20 +130,21 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 - Saving queries or results across launches, and search history.
 - Searching chats, which stays in History.
 - Reordering, hiding or customizing the sidebar's tabs.
-- New shortcuts, or changes to existing ones.
+- New shortcuts, or changes to existing ones, except Q8.
 - The left sidebar, and the Tauri, headless, Android, Ink and Sublime clients.
 
 ## Decision log
 
 | # | Decision | Why |
 |---|---|---|
-| Q1 | Search is a full tab after Explorer; the toggle goes; Find References goes with it; shortcuts and searching don't change | Search was hidden one level down |
+| Q1 | Search is a full tab after Explorer; the toggle goes; Find References goes with it; shortcuts and searching don't change, except ⌘⇧F over references (Q8) | Search was hidden one level down |
 | Q2 | Magnifier for the tab, funnel for "Filter files" | One icon would mean two things a few pixels apart |
 | Q3 | Search is remembered like any tab | The toggle was the only part that wasn't |
-| Q4 | A click focuses the query and keeps query and results; only ⌘⇧F takes the editor selection | As the toggle did |
+| Q4 | A click focuses the query, or the references while they are listed, and keeps query and results; only ⌘⇧F takes the editor selection | As the toggle did |
 | Q5 | Explorer keeps its button row; Search's buttons move to the summary line | Explorer's don't fit the tab bar; Search's row would be empty |
 | Q6 | The title is cut with "…"; the 240 px minimum stays | The icon's hover text has the full name |
 | Q7 | The tab-layout spec is updated to match | It says the opposite |
+| Q8 | ⌘⇧F always goes back to the text search with the query focused, also while references are listed. *(Added 2026-12-25, after the first review.)* | It showed the references without a query field, so there was nowhere to type |
 
 ## Further Notes
 

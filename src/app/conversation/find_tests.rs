@@ -97,6 +97,13 @@ pub(crate) fn type_text(window: &mut Window, text: &str) {
     window.run_steps(3);
 }
 
+/// A click on the button `label`: a text beside it can read the same.
+pub(crate) fn click_button(window: &mut Window, label: &str) {
+    let button = egui::accesskit::Role::Button;
+    window.get_by_role_and_label(button, label).click();
+    window.run_steps(3);
+}
+
 /// The query fields of the bars that show, left to right.
 pub(crate) fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
     let closes = window.query_all_by_label("Close");

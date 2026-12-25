@@ -31,7 +31,7 @@ fn icon_accessible_label(icon: &str) -> &str {
         ICON_ANGLE_UP => "Collapse",
         ICON_ANGLE_DOWN => "Expand",
         ICON_SEARCH => "Search",
-        ICON_FILTER => "Filter files",
+        ICON_FILTER => "Filter",
         ICON_DOWNLOAD => "Download",
         ICON_UPLOAD => "Upload",
         ICON_PLAY => "Start",

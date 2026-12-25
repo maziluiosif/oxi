@@ -378,6 +378,8 @@ fn a_file_beside_its_diff_is_edited_in_either() {
 fn the_status_bar_and_go_to_line_follow_the_focused_side() {
     let folder = folder();
     let mut window = side_by_side(&folder);
+    // Showing it saves that it is open.
+    crate::app_dirs::isolate_config_dir("editor-groups");
     window.state_mut().show_explorer();
     window.run_steps(6);
     let selected = |window: &Window| {

@@ -940,11 +940,9 @@ mod tests {
 
     #[test]
     fn cmd_e_shows_explorer_and_cmd_shift_f_shows_search() {
+        crate::app_dirs::isolate_config_dir("cmd-e");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
-        if app.conv.right_sidebar.open {
-            app.toggle_right_sidebar();
-        }
         let ctx = egui::Context::default();
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
@@ -967,7 +965,6 @@ mod tests {
             crate::settings::RightSidebarTab::Explorer,
             "the tab is remembered"
         );
-        app.toggle_right_sidebar();
     }
 
     #[test]

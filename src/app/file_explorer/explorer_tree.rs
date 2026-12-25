@@ -632,10 +632,11 @@ impl OxiApp {
                 {
                     self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
                 }
-                if chrome::icon_button_plain(ui, ICON_FILTER, CONTROL, false)
-                    .on_hover_text("Filter files")
-                    .clicked()
-                {
+                let filter = chrome::icon_button_plain(ui, ICON_FILTER, CONTROL, false);
+                filter.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Filter files")
+                });
+                if filter.on_hover_text("Filter files").clicked() {
                     self.conv.explorer.filter_open = true;
                     self.conv.explorer.focus_filter = true;
                 }
@@ -1343,14 +1344,12 @@ mod tests {
         let root = TestRoot::new();
         let folder = root.0.join("a/b/c");
         std::fs::create_dir_all(&folder).unwrap();
+        crate::app_dirs::isolate_config_dir("explorer-operations");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.0.display().to_string();
         app.conv.explorer.filter = "no match".into();
         app.conv.explorer.filter_open = true;
-        if app.conv.right_sidebar.open {
-            app.toggle_right_sidebar();
-        }
         app.conv.right_sidebar.tab = crate::settings::RightSidebarTab::Search;
         app.start_file_operation(FileOperation::NewFile(folder.clone()));
         assert!(app.conv.explorer.filter.is_empty());
@@ -1403,6 +1402,5 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().conv.editor.file_operation.is_none());
         assert!(!folder.join("discarded").exists());
-        harness.state_mut().toggle_right_sidebar();
     }
 }
