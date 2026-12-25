@@ -89,8 +89,13 @@ impl OxiApp {
     /// Source Control's Refresh, at the end of the right sidebar's tab bar.
     pub(crate) fn render_git_refresh(&mut self, ui: &mut Ui) {
         let busy = self.conv.git.busy;
-        let refresh =
-            crate::ui::chrome::icon_button_plain_enabled(ui, ICON_REFRESH, 22.0, false, !busy);
+        let refresh = crate::ui::chrome::icon_button_plain_enabled(
+            ui,
+            ICON_REFRESH,
+            crate::app::right_sidebar::BUTTON,
+            false,
+            !busy,
+        );
         if busy {
             refresh.on_hover_text("Git operation in progress…");
         } else if refresh
@@ -114,13 +119,13 @@ impl OxiApp {
                 // Sync buttons laid out first from the right edge so long branch names truncate
                 // cleanly without pushing sync controls off-panel.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = crate::app::right_sidebar::BUTTON_GAP;
                     // Its own glyph: the header's Refresh only rereads the local repo, this
                     // one asks the remote, and two identical arrows read as the same button.
                     let fetch_resp = crate::ui::chrome::icon_button_plain_enabled(
                         ui,
                         ICON_CLOUD_DOWNLOAD,
-                        20.0,
+                        crate::app::right_sidebar::BUTTON,
                         false,
                         !busy,
                     );
@@ -403,7 +408,7 @@ impl OxiApp {
 
         ui.add_space(8.0);
         crate::ui::chrome::hairline(ui);
-        ui.add_space(6.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         // The diff is now shown as an overlay over the chat window instead of
         // inline in the sidebar; nothing to render here.

@@ -1,9 +1,7 @@
 //! Reusable chrome primitives shared across panels: draggable splitters, compact on-demand
 //! toolbar search fields, and inline rename inputs.
 
-use eframe::egui::{
-    self, Align, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke, TextEdit, Ui,
-};
+use eframe::egui::{self, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
 
 use crate::theme::*;
 
@@ -59,57 +57,6 @@ pub fn splitter(
     } else {
         None
     }
-}
-
-/// Compact one-row on-demand search/filter field matching the Chats sidebar toolbar.
-///
-/// Renders a framed search input plus a close (`×`) button. Pressing Escape, clicking close, or
-/// blurring while empty clears `query` and sets `*open = false`. Returns `true` if the field was
-/// closed this frame.
-pub fn toolbar_search_field(
-    ui: &mut Ui,
-    query: &mut String,
-    hint: &str,
-    open: &mut bool,
-    focus_next_frame: &mut bool,
-) -> bool {
-    const GAP: f32 = 2.0;
-    let mut dismissed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.set_height(CONTROL_HEIGHT);
-        let search_w = (ui.available_width() - CONTROL_HEIGHT - GAP).max(48.0);
-        let field = ui
-            .allocate_ui_with_layout(
-                egui::vec2(search_w, CONTROL_HEIGHT),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_width(search_w);
-                    super::sidebar_text_field(ui, query, hint)
-                },
-            )
-            .inner;
-        if std::mem::take(focus_next_frame) {
-            field.request_focus();
-        }
-        let escaped = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if field.lost_focus() {
-            ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-            });
-        }
-        let closed = super::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
-            .on_hover_text("Close filter (Esc)")
-            .clicked();
-        let left_empty = field.lost_focus() && query.trim().is_empty();
-        if escaped || closed || left_empty {
-            query.clear();
-            *open = false;
-            dismissed = true;
-        }
-    });
-    dismissed
 }
 
 /// Compact inline rename text input for tree rows or list items.

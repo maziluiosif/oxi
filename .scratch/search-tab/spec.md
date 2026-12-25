@@ -53,9 +53,9 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 ### The Explorer tab
 
 22. As an oxi user, I want Explorer to show only the file tree, so that there is no toggle to think about.
-23. As an oxi user, I want Explorer's six buttons to stay in one row at the right, so that they are where I expect them.
-24. As an oxi user, I want "Filter files" to have a funnel icon, so that I don't confuse it with the Search tab's magnifier.
-25. As an oxi user, I want the filter field to open under the buttons as before, so that filtering still works the same way.
+23. As an oxi user, I want Explorer's six buttons to stay in one row at the right, so that they are where I expect them. *(Replaced by `../right-sidebar-polish/spec.md`.)*
+24. As an oxi user, I want "Filter files" to have a funnel icon, so that I don't confuse it with the Search tab's magnifier. *(Replaced by `../right-sidebar-polish/spec.md`.)*
+25. As an oxi user, I want the filter field to open under the buttons as before, so that filtering still works the same way. *(Replaced by `../right-sidebar-polish/spec.md`.)*
 26. As an oxi user, I want "Reveal in Explorer", new file, new folder and rename to open the file tree, also from Search, so that I see what they act on.
 
 ### The Search tab
@@ -93,7 +93,7 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 ### Tab bar
 
-- Search uses the magnifier icon. "Filter files" uses a funnel, added to the theme's icons with an accessible name.
+- Search uses the magnifier icon. "Filter files" uses a funnel, added to the theme's icons with an accessible name. *(The filter and its funnel are gone: `../right-sidebar-polish/spec.md`.)*
   - *(default)* The magnifier inside the filter field itself stays; other list filters have it too.
 - The title takes the space left between the icons and what is at the end of the row, and is cut with "…" when it doesn't fit. The icons, Source Control's refresh button and the room for the window's top-right toggle are never cut or covered.
   - *(default)* While git is busy, its progress text gives way first, then the title. The spinner stays.
@@ -101,7 +101,7 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 ### Panels
 
-- Explorer keeps its row of six buttons, right-aligned. They don't move to the tab bar: by estimate they don't fit there even at the default 360 px.
+- Explorer keeps its row of six buttons, right-aligned. They don't move to the tab bar: by estimate they don't fit there even at the default 360 px. *(Replaced by `../right-sidebar-polish/spec.md`.)*
 - Search loses its toolbar row. "Collapse all" / "Expand all" and "Clear results" move to the right end of the results summary line and show whenever there are results. What they do is unchanged.
 - The line showing "References to …" and its "Text search" button stay as they are.
 
@@ -138,10 +138,10 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 | # | Decision | Why |
 |---|---|---|
 | Q1 | Search is a full tab after Explorer; the toggle goes; Find References goes with it; shortcuts and searching don't change, except ⌘⇧F over references (Q8) | Search was hidden one level down |
-| Q2 | Magnifier for the tab, funnel for "Filter files" | One icon would mean two things a few pixels apart |
+| Q2 | Magnifier for the tab, funnel for "Filter files" *(Explorer's part is replaced by `../right-sidebar-polish/spec.md`)* | One icon would mean two things a few pixels apart |
 | Q3 | Search is remembered like any tab | The toggle was the only part that wasn't |
 | Q4 | A click focuses the query, or the references while they are listed, and keeps query and results; only ⌘⇧F takes the editor selection | As the toggle did |
-| Q5 | Explorer keeps its button row; Search's buttons move to the summary line | Explorer's don't fit the tab bar; Search's row would be empty |
+| Q5 | Explorer keeps its button row; Search's buttons move to the summary line *(Explorer's part is replaced by `../right-sidebar-polish/spec.md`)* | Explorer's don't fit the tab bar; Search's row would be empty |
 | Q6 | The title is cut with "…"; the 240 px minimum stays | The icon's hover text has the full name |
 | Q7 | The tab-layout spec is updated to match | It says the opposite |
 | Q8 | ⌘⇧F always goes back to the text search with the query focused, also while references are listed. *(Added 2026-12-25, after the first review.)* | It showed the references without a query field, so there was nowhere to type |

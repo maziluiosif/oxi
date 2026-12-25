@@ -27,7 +27,7 @@ use crate::ui::find_bar::{
     select_all,
 };
 
-use super::super::OxiApp;
+use super::super::{OxiApp, right_sidebar};
 use super::editor_logic::char_index_to_byte;
 use super::{FindOptions, file_icon, find_matches};
 
@@ -923,7 +923,7 @@ impl OxiApp {
             );
         });
 
-        ui.add_space(SPACE_SM);
+        ui.add_space(right_sidebar::CONTENT_GAP);
         let references = match &self.conv.project_search.kind {
             Some(ResultsKind::References(name)) => Some(name.clone()),
             _ => None,
@@ -960,7 +960,7 @@ impl OxiApp {
         } else {
             self.render_search_fields(ui, search_keyboard);
         }
-        ui.add_space(6.0);
+        ui.add_space(right_sidebar::FIELD_GAP);
 
         let search = &self.conv.project_search;
         let (total, files) = search.total_hits();
@@ -1000,29 +1000,19 @@ impl OxiApp {
             Some((text, false))
         };
         let has_results = files > 0;
+        let nothing_found =
+            search.kind.is_some() && search.error.is_none() && total == 0 && !searching;
         if summary.is_some() || has_results {
             let (text, error) = summary.unwrap_or_default();
-            let ink = if error { c_error_fg() } else { c_text_faint() };
-            let text = RichText::new(text).size(FS_TINY).color(ink);
+            let ink = if error { c_error_fg() } else { c_text_muted() };
+            let size = if nothing_found { FS_SMALL } else { FS_TINY };
+            let text = RichText::new(text).size(size).color(ink);
             if has_results {
                 self.render_results_line(ui, text, &results_focus);
             } else {
                 ui.add(egui::Label::new(text).wrap());
             }
-            ui.add_space(4.0);
-        } else if search.query.trim().is_empty() && references.is_none() {
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Type to search across files. Use Include / Exclude globs (e.g. src/**, *.rs) to narrow scope.",
-                    )
-                    .size(FS_TINY)
-                    .color(c_text_faint()),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
+            ui.add_space(right_sidebar::LIST_GAP);
         }
 
         self.render_search_results(ui, &results_focus, keys);
@@ -1030,12 +1020,12 @@ impl OxiApp {
 
     /// What counts the results, wrapped beside the buttons that act on all of them.
     fn render_results_line(&mut self, ui: &mut Ui, text: RichText, results_focus: &Response) {
-        const BUTTON: f32 = 20.0;
+        use right_sidebar::{BUTTON, BUTTON_GAP};
         let width = ui.available_width();
         let text = egui::WidgetText::from(text).into_galley(
             ui,
             Some(egui::TextWrapMode::Wrap),
-            width - 2.0 * BUTTON - 2.0 * SPACE_XS,
+            width - 2.0 * BUTTON - BUTTON_GAP - SPACE_XS,
             egui::TextStyle::Body,
         );
         let height = text.size().y.max(BUTTON);
@@ -1047,13 +1037,13 @@ impl OxiApp {
         );
 
         let clear = Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(BUTTON), line);
-        let collapse = clear.translate(egui::vec2(-BUTTON - SPACE_XS, 0.0));
+        let collapse = clear.translate(egui::vec2(-BUTTON - BUTTON_GAP, 0.0));
         let search = &mut self.conv.project_search;
         let all_collapsed = search.collapsed.len() == search.files.len();
         let (icon, name) = if all_collapsed {
-            (ICON_ANGLE_DOWN, "Expand all")
+            (ICON_EXPAND_ALL, "Expand all")
         } else {
-            (ICON_ANGLE_UP, "Collapse all")
+            (ICON_COLLAPSE_ALL, "Collapse all")
         };
         if icon_button(ui, collapse, icon, name, None, true).clicked() {
             if all_collapsed {
@@ -1115,7 +1105,7 @@ impl OxiApp {
         ScrollArea::vertical()
             .id_salt("project_search_results")
             .auto_shrink([false, false])
-            .show_in_padding(ui, super::super::right_sidebar::PADDING, |ui| {
+            .show_in_padding(ui, right_sidebar::PADDING, |ui| {
                 let width = ui.available_width();
                 for (index, row) in rows.into_iter().enumerate() {
                     let (rect, response) =
@@ -1229,7 +1219,7 @@ impl OxiApp {
             search.clear_selection();
         }
         if search.replace_open {
-            ui.add_space(4.0);
+            ui.add_space(right_sidebar::FIELD_GAP);
             let (row, _) =
                 ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
             let button =
@@ -1279,7 +1269,7 @@ impl OxiApp {
                 "Files to exclude (*.lock, target/**)",
             ),
         ] {
-            ui.add_space(4.0);
+            ui.add_space(right_sidebar::FIELD_GAP);
             let (row, _) =
                 ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
             let field = row.with_min_x(field_left);

@@ -56,7 +56,7 @@ impl OxiApp {
     /// repository gets a notice instead.
     pub(crate) fn render_source_control(&mut self, ui: &mut Ui) {
         if !self.conv.git.repo && !self.conv.git.busy {
-            ui.add_space(16.0);
+            ui.add_space(super::right_sidebar::CONTENT_GAP);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(crate::ui::chrome::icon_glyph_rich(
@@ -85,11 +85,11 @@ impl OxiApp {
             return;
         }
 
-        ui.add_space(3.0);
+        ui.add_space(super::right_sidebar::CONTENT_GAP);
         self.render_git_header(ui);
         ui.add_space(8.0);
         self.render_git_tabs(ui);
-        ui.add_space(6.0);
+        ui.add_space(super::right_sidebar::LIST_GAP);
 
         if let Some(err) = self.conv.git.error.clone() {
             if crate::ui::chrome::dismissible_notice(ui, "git_error", &err) {

@@ -189,6 +189,9 @@ pub const ICON_WARNING: &str = "\u{f071}";
 pub const ICON_ANGLE_UP: &str = "\u{f077}";
 /// Down angle chevron — unfold/expand hint (`nf-fa-angle-down`).
 pub const ICON_ANGLE_DOWN: &str = "\u{f078}";
+/// Double chevrons — fold or unfold a whole list (`nf-fa-angle_double_up` / `_down`).
+pub const ICON_COLLAPSE_ALL: &str = "\u{f102}";
+pub const ICON_EXPAND_ALL: &str = "\u{f103}";
 /// Sparkles — "generate" (commit-message generator, starter prompts) (`nf-md-creation`).
 pub const ICON_MAGIC: &str = "\u{f0674}";
 /// Cloud download — pull/fetch from remote (`nf-fa-cloud-download`).
@@ -208,8 +211,6 @@ pub const ICON_PLAY: &str = "\u{f04b}";
 pub const ICON_HEART: &str = "\u{f004}";
 /// Magnifying glass — search fields (`nf-fa-search`).
 pub const ICON_SEARCH: &str = "\u{f002}";
-/// Funnel — opens a field that narrows a list (`nf-fa-filter`).
-pub const ICON_FILTER: &str = "\u{f0b0}";
 /// Replace the current match (`nf-cod-replace`).
 pub const ICON_REPLACE: &str = "\u{eb3d}";
 /// Replace every match (`nf-cod-replace_all`).

@@ -16,6 +16,15 @@ use super::git_panel::GitTab;
 
 /// Around the sidebar's content. Its lists' scroll bars sit in it.
 pub(super) const PADDING: f32 = 8.0;
+/// Under the tab bar, before what a tab starts with.
+pub(super) const CONTENT_GAP: f32 = 8.0;
+/// Between the fields or controls stacked above a tab's list.
+pub(super) const FIELD_GAP: f32 = 4.0;
+/// Above a tab's list.
+pub(super) const LIST_GAP: f32 = 4.0;
+/// The side of an icon button, and what is between two of them.
+pub(super) const BUTTON: f32 = 24.0;
+pub(super) const BUTTON_GAP: f32 = 2.0;
 
 /// What the right sidebar shows on screen. Seeded from settings at startup; the settings keep
 /// the saved layout, which Distraction Free mode leaves alone.
@@ -251,7 +260,7 @@ fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) 
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), sense);
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(BUTTON), sense);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, tab.label())
     });
@@ -391,7 +400,7 @@ mod tests {
                 .map(|tab| (tab.to_owned(), tab == selected))
         };
         assert_eq!(tabs(&window), with_selected("Explorer"));
-        assert!(window.query_by_label("Filter files").is_some(), "the tree");
+        assert!(window.query_by_label("New folder").is_some(), "the tree");
         assert!(
             window.query_all_by_role(Role::RadioButton).next().is_none(),
             "no toggle in Explorer"
@@ -399,7 +408,7 @@ mod tests {
 
         click_button(&mut window, "Search");
         assert_eq!(tabs(&window), with_selected("Search"));
-        assert!(window.query_by_label("Filter files").is_none());
+        assert!(window.query_by_label("New folder").is_none());
         assert!(
             window.query_by_label("Case sensitive").is_some(),
             "the form"
@@ -411,35 +420,87 @@ mod tests {
 
         click_button(&mut window, "Explorer");
         assert_eq!(tabs(&window), with_selected("Explorer"));
-        assert!(window.query_by_label("Filter files").is_some());
+        assert!(window.query_by_label("New folder").is_some());
     }
 
     #[test]
-    fn explorers_buttons_end_its_row_and_the_funnel_opens_the_filter() {
+    fn explorers_buttons_end_the_roots_row_and_act_on_the_tree() {
         let folder = Folder::new();
         let mut window = sidebar_window(&folder);
         let icon = egui::FontId::new(FS_SMALL, icon_font());
-        let is_in_the_font = |glyph: &str| {
+        for glyph in [ICON_COLLAPSE_ALL, ICON_EXPAND_ALL] {
             let glyph = glyph.chars().next().unwrap();
-            window.ctx.fonts_mut(|fonts| fonts.has_glyph(&icon, glyph))
-        };
-        assert!(is_in_the_font(ICON_FILTER));
-        assert!(!is_in_the_font("\u{f8f0}"), "no such icon");
+            assert!(window.ctx.fonts_mut(|fonts| fonts.has_glyph(&icon, glyph)));
+        }
 
-        let filter = window.get_by_label("Filter files").rect();
-        let refresh = window.get_by_label("Refresh").rect();
-        assert_eq!(filter.y_range(), refresh.y_range());
-        // Six buttons with a gap of 2, then the paddings of the sidebar and the harness.
-        assert_eq!(refresh.right() - filter.left(), 6.0 * 24.0 + 5.0 * 2.0);
-        let beside = window.ctx.content_rect().right() - refresh.right();
-        assert_eq!(beside, 16.0);
+        let root_path = window.state().active_workspace().root_path.clone();
+        let root_name = std::path::Path::new(&root_path).file_name().unwrap();
+        let root_name = root_name.to_str().unwrap().to_owned();
+        for width in [240.0, 360.0] {
+            window.state_mut().conv.right_sidebar.width = width;
+            window.run_steps(3);
+            let root = window.get_by_label(&root_name).rect();
+            let mut left = root.right();
+            for name in ["New file", "New folder", "Collapse all", "Refresh"] {
+                let button = window.get_by_label(name).rect();
+                assert_eq!(button.y_range(), root.y_range(), "{name} at {width}");
+                assert_eq!(button.width(), BUTTON);
+                assert_eq!(button.left() - left, BUTTON_GAP, "{name} at {width}");
+                left = button.right();
+            }
+            // The paddings of the sidebar and the harness.
+            assert_eq!(window.ctx.content_rect().right() - left, 16.0);
+        }
+        for gone in ["Filter files", "Reveal active file"] {
+            assert!(window.query_by_label(gone).is_none(), "{gone}");
+        }
 
-        click_button(&mut window, "Filter files");
-        window.event(egui::Event::Text("nothing".into()));
+        let folder = std::path::PathBuf::from(&root_path).join("folder");
+        window.state_mut().conv.explorer.expanded.insert(folder);
+        click_button(&mut window, "Collapse all");
+        assert!(window.state().conv.explorer.expanded.is_empty());
+
+        // The root folds by its name, and a new file unfolds it.
+        let root = std::path::PathBuf::from(&root_path);
+        window.get_by_label(&root_name).click();
         window.run_steps(3);
-        let mut fields = window.query_all_by_role(Role::TextInput);
-        let field = fields.find(|field| field.value().as_deref() == Some("nothing"));
-        assert!(field.expect("the filter field").rect().top() >= filter.bottom());
+        assert!(window.state().conv.explorer.collapsed_roots.contains(&root));
+        click_button(&mut window, "New file");
+        assert!(window.state().conv.explorer.collapsed_roots.is_empty());
+        window.event(egui::Event::Text("made.txt".into()));
+        window.run_steps(1);
+        window.key_press(egui::Key::Enter);
+        window.run_steps(3);
+        assert!(root.join("made.txt").is_file());
+    }
+
+    #[test]
+    fn every_tab_starts_at_the_same_height() {
+        let folder = Folder::new();
+        let mut window = source_control_window(&folder);
+        let mut top = |tab: RightSidebarTab, first: &str| {
+            window.state_mut().conv.right_sidebar.tab = tab;
+            window.run_steps(3);
+            let bar = window.get_by_role_and_label(Role::Button, "Source Control");
+            let below = bar.rect().bottom();
+            let first = if first.is_empty() {
+                let fields = window.query_all_by_role(Role::TextInput);
+                let fields = fields.map(|field| field.rect());
+                let fields = fields.filter(|field| field.left() > bar.rect().left() - 80.0);
+                fields.map(|field| field.top()).fold(f32::MAX, f32::min)
+            } else {
+                window.get_by_label(first).rect().top()
+            };
+            first - below
+        };
+        let explorer = top(RightSidebarTab::Explorer, "Refresh");
+        let source_control = top(RightSidebarTab::SourceControl, ICON_CLOUD_DOWNLOAD);
+        assert_eq!(explorer, source_control);
+        // The text starts inside its field's frame.
+        for tab in [RightSidebarTab::Search, RightSidebarTab::History] {
+            let inside = top(tab, "") - explorer;
+            assert!((0.0..=5.0).contains(&inside), "{tab:?}: {inside}");
+        }
     }
 
     /// The window with Source Control selected in a git repository. A stand-in channel keeps the

@@ -786,9 +786,6 @@ pub struct HeldSidebarOrder {
 /// Workspace file explorer tree.
 #[derive(Default)]
 pub struct ExplorerState {
-    pub filter: String,
-    pub filter_open: bool,
-    pub focus_filter: bool,
     /// Directories expanded in the workspace explorer. Children are read only when expanded.
     pub expanded: HashSet<PathBuf>,
     /// Workspace roots are open by default; this records roots explicitly folded by the user.

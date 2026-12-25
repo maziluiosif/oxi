@@ -472,6 +472,13 @@ fn the_results_are_folded_and_cleared_beside_their_count() {
     let folder = Folder::new();
     let mut window = searching(&folder);
     assert!(!has_result_buttons(&window), "nothing was searched");
+    let labels = window.query_all_by_role(egui::accesskit::Role::Label);
+    let below_fields = fields(&window)[2].rect().bottom();
+    let sidebar = fields(&window)[2].rect().x_range();
+    let labels = labels.filter(|label| {
+        sidebar.contains(label.rect().center().x) && label.rect().top() > below_fields
+    });
+    assert_eq!(labels.count(), 0, "no text under the fields");
     let tab = window.get_by_role_and_label(egui::accesskit::Role::Button, "Search");
     let below = fields(&window)[0].rect().top() - tab.rect().bottom();
     assert!((0.0..16.0).contains(&below), "no row in between: {below}");

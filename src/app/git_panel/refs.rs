@@ -42,9 +42,14 @@ impl OxiApp {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let clear = !self.conv.git_ui.new_branch.is_empty()
-                        && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
-                            .on_hover_text("Clear branch filter")
-                            .clicked();
+                        && crate::ui::chrome::icon_button_plain(
+                            ui,
+                            ICON_CLOSE,
+                            crate::app::right_sidebar::BUTTON,
+                            false,
+                        )
+                        .on_hover_text("Clear branch filter")
+                        .clicked();
                     if clear {
                         self.conv.git_ui.new_branch.clear();
                     }
@@ -65,7 +70,7 @@ impl OxiApp {
             )
             .inner
             .on_hover_text("Enter checks out an exact branch name or creates a new branch.");
-        ui.add_space(6.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         let branches = self.conv.git.branches.clone();
         let current = self.conv.git.branch.clone();

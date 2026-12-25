@@ -210,7 +210,7 @@ impl OxiApp {
         }
         ui.add_space(6.0);
         crate::ui::chrome::hairline(ui);
-        ui.add_space(4.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         let Some(data) = self.conv.git_ui.compare.data.take() else {
             ui.add_space(10.0);
@@ -265,7 +265,7 @@ impl OxiApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(strong_rich("Base", FS_TINY, c_text_muted()));
-            let refresh_w = 22.0 + ui.spacing().item_spacing.x;
+            let refresh_w = crate::app::right_sidebar::BUTTON + ui.spacing().item_spacing.x;
             // The same dropdown as the composer and Settings (searchable, which helps in a
             // repository with many branches).
             let shown = if shown_base.is_empty() {
@@ -292,9 +292,14 @@ impl OxiApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if loading {
                     crate::theme::spinner(ui, 12.0, c_text_muted());
-                } else if crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false)
-                    .on_hover_text("Compare again")
-                    .clicked()
+                } else if crate::ui::chrome::icon_button_plain(
+                    ui,
+                    ICON_REFRESH,
+                    crate::app::right_sidebar::BUTTON,
+                    false,
+                )
+                .on_hover_text("Compare again")
+                .clicked()
                 {
                     self.request_git_compare();
                 }

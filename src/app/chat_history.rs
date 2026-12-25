@@ -9,8 +9,8 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, ScrollArea, Se
 use crate::settings::RightSidebarTab;
 use crate::theme::*;
 
-use super::OxiApp;
 use super::state::{ConfirmAction, SessionKey};
+use super::{OxiApp, right_sidebar};
 
 /// Whose chats History lists.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -288,11 +288,11 @@ impl OxiApp {
     /// The History tab's body: the search field, the project and period filters, then the
     /// chats, newest first.
     pub(crate) fn render_history(&mut self, ui: &mut Ui) {
-        ui.add_space(SPACE_SM);
+        ui.add_space(right_sidebar::CONTENT_GAP);
         self.render_history_search(ui);
-        ui.add_space(6.0);
+        ui.add_space(right_sidebar::FIELD_GAP);
         self.render_history_filters(ui);
-        ui.add_space(SPACE_SM);
+        ui.add_space(right_sidebar::LIST_GAP);
         let chats = self.history_chats();
         let query = self.history_query();
         if !query.is_empty() && !self.render_history_count(ui, &query, chats.len()) {
@@ -306,7 +306,6 @@ impl OxiApp {
             } else {
                 "No chats yet"
             };
-            ui.add_space(6.0);
             ui.label(RichText::new(text).size(FS_SMALL).color(c_text_muted()));
             return;
         }
@@ -316,7 +315,7 @@ impl OxiApp {
             .id_salt("history_list")
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-            .show_in_padding(ui, super::right_sidebar::PADDING, |ui| {
+            .show_in_padding(ui, right_sidebar::PADDING, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for chat in chats {
                     let selected = current == Some(chat.key);
@@ -418,7 +417,7 @@ impl OxiApp {
                 _ => HistoryProject::Root(projects[idx - 2].0.clone()),
             };
         }
-        ui.add_space(6.0);
+        ui.add_space(right_sidebar::FIELD_GAP);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for (days, label) in [
@@ -453,7 +452,6 @@ impl OxiApp {
         let pending = self.content_search.pending(query);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(6.0);
             let label = if pending {
                 crate::theme::small_spinner(ui);
                 "Searching messages…".to_string()
@@ -464,13 +462,15 @@ impl OxiApp {
                     n => format!("{n} chats found"),
                 }
             };
-            ui.label(RichText::new(label).size(FS_TINY).color(c_text_muted()));
-            if count == 0 && !pending && crate::ui::chrome::mini_button(ui, "Clear").clicked() {
+            let nothing_found = count == 0 && !pending;
+            let size = if nothing_found { FS_SMALL } else { FS_TINY };
+            ui.label(RichText::new(label).size(size).color(c_text_muted()));
+            if nothing_found && crate::ui::chrome::mini_button(ui, "Clear").clicked() {
                 self.conv.history.query.clear();
                 self.conv.history.focus_search = true;
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(right_sidebar::LIST_GAP);
         count > 0
     }
 
