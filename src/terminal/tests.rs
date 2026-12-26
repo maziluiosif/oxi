@@ -77,6 +77,8 @@ fn shell(args: &[&str]) -> TerminalSession {
     sh.arg("-i");
     sh.args(args);
     sh.env_remove("ENV");
+    // As the app sets it. Without one a long command scrolls sideways, out of view.
+    sh.env("TERM", "xterm-256color");
     TerminalSession::spawn_shell_for_test(&egui::Context::default(), sh).unwrap()
 }
 
