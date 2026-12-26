@@ -449,7 +449,7 @@ fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
         serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
     assert_eq!(
         written["worktrees"][ROOT]["tabs"]["t1"],
-        serde_json::json!({ "kind": "terminal", "cwd": "/w/proj/server", "title": "zsh" })
+        serde_json::json!({ "kind": "terminal", "cwd": cwd, "title": "zsh" })
     );
     let loaded = load(&dir.json()).file;
     let layout = &loaded.worktrees[&root()];
@@ -583,7 +583,7 @@ fn an_unsaved_buffers_draft_and_its_files_disk_stamp_survive_a_save_and_load() {
     let tabs = &written["worktrees"][ROOT]["tabs"];
     assert_eq!(
         tabs["t1"],
-        serde_json::json!({ "kind": "file", "path": "/w/proj/a.rs",
+        serde_json::json!({ "kind": "file", "path": root().join("a.rs"),
                             "draft": { "disk_mtime": 1765690000, "disk_len": 2048 } })
     );
     assert_eq!(
@@ -592,7 +592,7 @@ fn an_unsaved_buffers_draft_and_its_files_disk_stamp_survive_a_save_and_load() {
     );
     assert_eq!(
         tabs["t3"],
-        serde_json::json!({ "kind": "file", "path": "/w/proj/b.rs" })
+        serde_json::json!({ "kind": "file", "path": root().join("b.rs") })
     );
     let loaded = load(&dir.json()).file;
     let layout = &loaded.worktrees[&root()];
@@ -703,7 +703,7 @@ fn the_file_has_the_spec_schema() {
                     "tabs": {
                         "t1": { "kind": "chat", "session_file": "/sessions/s1.jsonl",
                                 "last_outcome": "stopped", "unseen": true, "pinned": true },
-                        "t2": { "kind": "file", "path": "/w/proj/a.rs" },
+                        "t2": { "kind": "file", "path": root().join("a.rs") },
                         "t3": { "kind": "untitled", "n": 1 },
                         "t4": { "kind": "terminal" },
                         "t5": { "kind": "scratchpad" },

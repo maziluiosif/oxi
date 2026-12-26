@@ -875,7 +875,7 @@ fn by_recency(layout: &Layout) -> Vec<String> {
             let TabKey::File(path) = layout.tab(tab).unwrap().key() else {
                 panic!("only files here")
             };
-            path.display().to_string().replace("/w/proj/", "")
+            path.file_name().unwrap().to_string_lossy().into_owned()
         })
         .collect()
 }

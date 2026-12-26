@@ -123,7 +123,9 @@ fn outside() -> (Folder, String) {
     let folder = Folder::new();
     let file = folder.0.join("notes.md");
     std::fs::write(&file, "notes").unwrap();
-    let link = file.to_string_lossy().into_owned();
+    let link = file.to_string_lossy();
+    // Windows resolves paths to ones with a prefix that nobody writes in a link.
+    let link = link.strip_prefix(r"\\?\").unwrap_or(&link).to_owned();
     (folder, link)
 }
 

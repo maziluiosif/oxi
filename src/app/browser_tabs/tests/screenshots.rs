@@ -189,7 +189,8 @@ fn the_newest_page_is_added_and_the_user_told_that_the_one_before_is_not() {
         harness.run_steps(2);
     }
     harness.get_by_label(told);
-    capture_ends(&mut harness, &fake);
+    fake.set_screenshots(Screenshots::Taken);
+    step_until(&mut harness, "the picker", picker_open);
     confirm_chat(&mut harness);
     capture_ends(&mut harness, &fake);
 
@@ -211,8 +212,9 @@ fn leaving_the_worktree_gives_the_capture_up_for_good() {
     harness.state_mut().select_workspace(0);
     harness.state_mut().show_tab(tab);
     harness.run_steps(2);
+    fake.set_screenshots(Screenshots::Taken);
+    step_until(&mut harness, "the file", |_| saved(&fake));
     capture_ends(&mut harness, &fake);
-    assert!(saved(&fake));
     assert!(!picker_open(harness.state()));
 
     // Nor does it get in the way of the next one.
@@ -235,8 +237,13 @@ fn closing_the_tab_gives_the_capture_up() {
         if taken_already {
             // The picture is there, but no frame has passed since.
             fake.set_screenshots(Screenshots::Taken);
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(saved(&fake));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !saved(&fake) {
+                assert!(Instant::now() < deadline, "never saved");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The app hears of it a moment after.
+            std::thread::sleep(Duration::from_millis(100));
         }
         harness.state_mut().request_close_tab(tab);
         capture_ends(&mut harness, &fake);
@@ -338,8 +345,8 @@ fn a_capture_that_waits_is_given_up_like_any_other() {
 fn a_capture_does_not_wait_for_a_floating_window() {
     let (mut harness, fake, _) = capturing();
     crate::app::activity_window::toggle_activity_window(&harness.ctx);
-    capture_ends(&mut harness, &fake);
-    assert!(choosing_a_chat(harness.state()));
+    fake.set_screenshots(Screenshots::Taken);
+    step_until(&mut harness, "the picker", choosing_a_chat);
 }
 
 #[test]
@@ -433,7 +440,8 @@ fn a_page_that_did_not_load_goes_without_a_title() {
     harness.state_mut().load_in_tab(&root, tab, refused);
     step_until(&mut harness, "the failure", |app| {
         let info = app.browser_tabs.tab(&root, tab).unwrap().info.as_ref();
-        info.is_some_and(|page| page.failed_to_load)
+        // It has failed a moment before its address is the new one.
+        info.is_some_and(|page| page.failed_to_load && page.url == refused)
     });
     harness.get_by_label(ADD).click();
     step_until(&mut harness, "the picker", picker_open);

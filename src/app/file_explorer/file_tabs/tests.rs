@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::super::OxiApp;
-use super::super::super::state::Workspace;
+use super::super::super::state::{ConfirmAction, Workspace};
 use crate::app::layout::Command;
 use crate::app::tab_strip::{StripTab, TabStep};
 
@@ -570,6 +570,15 @@ fn the_close_keys_close_terminal_and_file_tabs_alike() {
 
     harness.key_press_modifiers(close_terminal, Key::W);
     harness.run_steps(3);
+    if !cfg!(unix) {
+        // An idle shell can't be told from a busy one there, so the user is asked first.
+        let app = harness.state_mut();
+        let Some(ConfirmAction::CloseTabs { wi, confirm }) = app.conv.confirm_prompt.take() else {
+            panic!("the user is asked first");
+        };
+        app.close_tabs(wi, confirm.then);
+        harness.run_steps(3);
+    }
     assert_eq!(strip(harness.state()), ["Chat 1", "a.rs"]);
     assert!(
         harness.state().conv.confirm_prompt.is_none(),

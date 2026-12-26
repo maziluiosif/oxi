@@ -110,10 +110,12 @@ fn a_restored_page_starts_when_its_tab_is_first_shown() {
     assert_eq!(fake.launches(), 0, "nothing starts for a tab nobody sees");
 
     show(&mut harness, tab);
-    // It keeps its title until the page has one.
-    assert_eq!(harness.state().browser_tab_title(0, tab), "My app");
+    // It keeps its title until the page has one, which may be there already.
     step_until(&mut harness, "the page's title", |app| {
-        app.browser_tab_title(0, tab) == format!("Title of {PAGE}")
+        let title = app.browser_tab_title(0, tab);
+        let loaded = title == format!("Title of {PAGE}");
+        assert!(loaded || title == "My app", "{title}");
+        loaded
     });
     assert_eq!(fake.launches(), 1);
 

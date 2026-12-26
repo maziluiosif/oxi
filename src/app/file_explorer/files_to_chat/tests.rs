@@ -265,7 +265,9 @@ fn an_ssh_worktrees_files_are_mentioned_without_looking_at_this_disk() {
     std::fs::create_dir(folder.0.join("src")).unwrap();
     std::fs::write(folder.0.join("data.bin"), [0, 1, 2, 3]).unwrap();
     let mut app = app(&folder);
-    let root = format!("ssh://devbox{}", folder.0.display());
+    // On Windows without its prefix, and with a server's slashes.
+    let here = folder.0.to_string_lossy().replace('\\', "/");
+    let root = crate::remote::location("devbox", here.trim_start_matches("//?/"));
     app.conv.workspaces[0].root_path = root.clone();
     let content = |app: &OxiApp, path: &str| app.file_content(&Path::new(&root).join(path));
 
