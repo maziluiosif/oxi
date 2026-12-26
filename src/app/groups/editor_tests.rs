@@ -408,7 +408,13 @@ fn the_status_bar_and_go_to_line_follow_the_focused_side() {
     assert_eq!(selected(&window), ["a.rs"]);
 
     // Go to Line, on the left: the right side stays where it was.
-    press(&mut window, Modifiers::CTRL, Key::G);
+    if cfg!(target_os = "macos") {
+        press(&mut window, Modifiers::CTRL, Key::G);
+    } else {
+        // Ctrl+G is Find Next there.
+        let status = window.get_by_label_contains(", Column ").rect().center();
+        click_at(&mut window, status, egui::PointerButton::Primary);
+    }
     type_text(&mut window, "2");
     press(&mut window, Modifiers::NONE, Key::Enter);
     assert_eq!(caret(&window), "Line 2, Column 1");

@@ -975,7 +975,7 @@ impl TerminalSession {
     }
 
     /// How far up the scrollback the view is.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn rows_scrolled_up(&self) -> usize {
         self.scroll_offset
     }

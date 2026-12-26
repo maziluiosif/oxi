@@ -518,6 +518,7 @@ fn launch(dir: &Path, root: &Path) -> OxiApp {
 }
 
 /// Where terminal tab `tab` of workspace `wi` keeps its scrollback between launches.
+#[cfg(unix)]
 fn saved_scrollback(app: &OxiApp, wi: usize, tab: TabId) -> PathBuf {
     crate::app::layout::persist::scrollback_file(
         &crate::app_dirs::data_dir(),

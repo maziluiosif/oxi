@@ -58,7 +58,7 @@ impl Divider {
         let to = pointer[axis].round();
         let to = to.max(at - self.room[0]).min(at + self.room[1]);
         let usable = self.area.size()[axis] - GAP;
-        (to != at).then(|| (to - start) / usable)
+        (to != at).then_some((to - start) / usable)
     }
 }
 

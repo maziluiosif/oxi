@@ -979,6 +979,7 @@ pub(crate) type Bounds = (i32, i32, u32, u32);
 /// A native page on screen.
 pub(crate) struct Shown {
     pub(crate) page: PageId,
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub(crate) bounds: Bounds,
     /// Something of oxi's is over it that takes clicks, such as a menu. So the mouse is oxi's, on
     /// the rest of the page too: a click there closes the menu. Only on macOS.

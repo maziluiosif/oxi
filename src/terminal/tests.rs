@@ -12,6 +12,12 @@ fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// `line` without the shell's prompt. What is typed before the shell reads it shows above the prompt,
+/// and then its output shows right after it.
+fn after_prompt(line: &str) -> &str {
+    line.rsplit_once("$ ").map_or(line, |(_, output)| output)
+}
+
 /// The user's own can take minutes to start, or leave a lock behind when a test stops it halfway
 /// (pyenv's), which then holds up every shell the user opens.
 #[test]
@@ -26,7 +32,11 @@ fn a_terminal_in_a_test_runs_a_plain_shell_and_never_the_users() {
     // A login shell's name starts with a dash. `ENV` names a startup file.
     term.type_text("echo \"$0 ${ENV-without ENV}\"\n");
     let text = || term.recent_output_snippet(usize::MAX).unwrap_or_default();
-    let plain = || text().lines().any(|line| line == "/bin/sh without ENV");
+    let plain = || {
+        text()
+            .lines()
+            .any(|line| after_prompt(line) == "/bin/sh without ENV")
+    };
     assert!(wait_for(plain), "{}", text());
 }
 
@@ -75,7 +85,9 @@ fn shown_number(term: &TerminalSession, label: &str) -> i32 {
     let mut number = None;
     let shown = wait_for(|| {
         let text = term.recent_output_snippet(usize::MAX).unwrap_or_default();
-        let after = text.lines().find_map(|line| line.strip_prefix(label));
+        let after = text
+            .lines()
+            .find_map(|line| after_prompt(line).strip_prefix(label));
         number = after.and_then(|n| n.trim().parse().ok());
         number.is_some()
     });

@@ -50,6 +50,7 @@ fn agents_command(ctx: &egui::Context) -> (TerminalSession, TerminalProcess) {
 }
 
 /// Waits until `window` is asked to draw again, without drawing it.
+#[cfg(unix)]
 fn asked_to_repaint(window: &Harness<'_, OxiApp>, within: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {
