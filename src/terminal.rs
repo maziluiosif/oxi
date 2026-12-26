@@ -1627,7 +1627,11 @@ impl TerminalProcess {
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
         {
-            killer.kill().map_err(|e| e.to_string())?;
+            let killed = killer.kill();
+            // On Windows portable-pty 0.9 has it backwards: an error when it killed the process.
+            if !cfg!(windows) {
+                killed.map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
