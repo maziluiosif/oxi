@@ -232,6 +232,9 @@ impl OxiApp {
         };
         match answer {
             Some(location) => {
+                if !self.ensure_files_can_open() {
+                    return;
+                }
                 let (path, byte) = origin;
                 self.conv.editor.navigation_back.push((path, byte..byte));
                 self.conv.editor.navigation_forward.clear();

@@ -163,6 +163,14 @@ pub(crate) fn chord_pending(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// Takes the keys from the editor `editor_id`, with the chord it waited for.
+pub(super) fn leave(ui: &egui::Ui, editor_id: egui::Id) {
+    if ui.memory(|memory| memory.has_focus(editor_id)) {
+        ui.memory_mut(|memory| memory.surrender_focus(editor_id));
+        ui.data_mut(|data| data.remove_temp::<bool>(chord_flag()));
+    }
+}
+
 /// Sublime's Cmd+K chords: true on the frame of the key that follows Cmd+K in the focused
 /// editor. Cmd+K itself is taken out of the input.
 pub(super) fn chord_k(ui: &egui::Ui, editor_id: egui::Id) -> bool {

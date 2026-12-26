@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 
 /// Typing bursts are written once they pause for this long.
 const WRITE_AFTER: Duration = Duration::from_millis(800);
@@ -62,17 +62,17 @@ impl DraftStore {
 }
 
 impl OxiApp {
-    /// Every non-blank draft: the active chat's lives in the composer, the others on their session.
+    /// Whether something is written in or attached to the chat at `key` and not sent yet.
+    pub(super) fn chat_has_draft(&self, key: SessionKey) -> bool {
+        self.composer(key).has_draft()
+    }
+
+    /// Every non-blank draft.
     fn collect_drafts(&self) -> Drafts {
-        let active = self.active_session_key();
         let mut drafts = Drafts::new();
-        for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
-            for (si, session) in workspace.sessions.iter().enumerate() {
-                let text = if (wi, si) == (active.workspace_idx, active.session_idx) {
-                    &self.conv.composer.input
-                } else {
-                    &session.input_text
-                };
+        for workspace in &self.conv.workspaces {
+            for session in &workspace.sessions {
+                let text = &self.composer_of(session).input;
                 if text.trim().is_empty() {
                     continue;
                 }
@@ -88,14 +88,9 @@ impl OxiApp {
 
     fn drafts_hash(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let active = self.active_session_key();
-        for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
-            for (si, session) in workspace.sessions.iter().enumerate() {
-                let text = if (wi, si) == (active.workspace_idx, active.session_idx) {
-                    &self.conv.composer.input
-                } else {
-                    &session.input_text
-                };
+        for workspace in &self.conv.workspaces {
+            for session in &workspace.sessions {
+                let text = &self.composer_of(session).input;
                 if !text.trim().is_empty() {
                     (&session.session_file, &workspace.root_path, text).hash(&mut hasher);
                 }
@@ -160,39 +155,28 @@ impl OxiApp {
     }
 
     fn apply_drafts(&mut self, drafts: &mut Drafts) {
-        let active = self.active_session_key();
-        for wi in 0..self.conv.workspaces.len() {
-            let root = self.conv.workspaces[wi].root_path.clone();
-            if let Some(text) = drafts.remove(&new_chat_key(&root)) {
-                let workspace = &mut self.conv.workspaces[wi];
-                match workspace
-                    .sessions
-                    .iter()
-                    .position(|s| s.session_file.is_none())
-                {
-                    Some(si) => workspace.sessions[si].input_text = text,
+        let composers = &mut self.conv.composers;
+        for workspace in &mut self.conv.workspaces {
+            if let Some(text) = drafts.remove(&new_chat_key(&workspace.root_path)) {
+                let unsent = workspace.sessions.iter().find(|s| s.session_file.is_none());
+                let chat = match unsent {
+                    Some(session) => session.chat_id,
                     None => {
-                        let mut blank = Self::blank_session("New chat");
-                        blank.input_text = text;
+                        let blank = Self::blank_session("New chat");
+                        let chat = blank.chat_id;
                         workspace.sessions.insert(0, blank);
                         workspace.active += 1;
+                        chat
                     }
-                }
+                };
+                composers.chat_mut(chat).input = text;
             }
-            for session in &mut self.conv.workspaces[wi].sessions {
+            for session in &workspace.sessions {
                 if let Some(file) = &session.session_file
                     && let Some(text) = drafts.remove(file)
                 {
-                    session.input_text = text;
+                    composers.chat_mut(session.chat_id).input = text;
                 }
-            }
-        }
-        // The active chat's draft belongs in the composer.
-        let wi = active.workspace_idx;
-        if let Some(workspace) = self.conv.workspaces.get_mut(wi) {
-            let si = workspace.active;
-            if self.conv.composer.input.is_empty() {
-                self.conv.composer.input = std::mem::take(&mut workspace.sessions[si].input_text);
             }
         }
     }
@@ -222,7 +206,7 @@ mod tests {
             worktree: None,
         }];
         app.conv.active_workspace = 0;
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
 
         let mut drafts = Drafts::from([
             (
@@ -240,10 +224,10 @@ mod tests {
 
         let ws = &app.conv.workspaces[0];
         assert_eq!(ws.sessions.len(), 3, "the unsent chat is recreated");
-        assert_eq!(ws.sessions[0].input_text, "a new idea");
-        assert_eq!(ws.sessions[1].input_text, "half a thought");
+        assert_eq!(app.composer(app.session_key(0, 0)).input, "a new idea");
+        assert_eq!(app.composer(app.session_key(0, 1)).input, "half a thought");
         assert_eq!(ws.active, 2, "the active chat stays the same chat");
-        assert_eq!(app.conv.composer.input, "active draft");
+        assert_eq!(app.current_composer().input, "active draft");
         assert_eq!(drafts.len(), 1, "drafts of deleted chats are dropped");
 
         // Round trip: what is collected is what was restored.

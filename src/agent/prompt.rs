@@ -210,7 +210,7 @@ mod tests {
         assert!(prompt.contains("run `diagnostics`"));
         assert!(prompt.contains("use `task`"));
         assert!(prompt.contains("use `scratchpad`"));
-        assert!(prompt.contains("integrated Browser panel"));
+        assert!(prompt.contains("integrated browser tabs"));
         assert!(prompt.contains("browser_navigate to open a site"));
         assert!(prompt.contains("unless the user explicitly requests"));
         assert!(prompt.contains("ask before switching"));

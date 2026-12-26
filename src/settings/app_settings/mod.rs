@@ -53,7 +53,7 @@ pub enum BrowserBackend {
     #[default]
     NativeWebView,
     /// Managed headless Chromium controlled over Chrome DevTools Protocol (CDP) and streamed
-    /// into the Browser panel.
+    /// into the browser tab.
     ChromiumCdp,
 }
 
@@ -168,34 +168,35 @@ pub struct AppSettings {
     /// Persisted width of the main app/sidebar split.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
-    /// Persisted height of the bottom terminal panel.
-    #[serde(default = "default_terminal_height")]
-    pub terminal_height: f32,
-    /// Whether the bottom terminal panel is shown.
-    #[serde(default)]
-    pub terminal_open: bool,
     /// Shell used by the embedded terminal on Windows.
     #[serde(default)]
     pub windows_terminal: WindowsTerminal,
-    /// Whether the right source-control (git) panel is shown.
+    /// Whether the right sidebar is shown. Global, like its width and tab.
     #[serde(default)]
-    pub git_open: bool,
-    /// Persisted width of the right git panel.
-    #[serde(default = "default_git_width")]
-    pub git_width: f32,
-    /// Whether the right in-app browser panel is shown.
+    pub right_sidebar_open: bool,
+    /// Persisted width of the right sidebar.
+    #[serde(default = "default_right_sidebar_width")]
+    pub right_sidebar_width: f32,
+    /// The right sidebar's selected tab.
     #[serde(default)]
-    pub browser_panel_open: bool,
-    /// Persisted width of the right browser panel.
-    #[serde(default = "default_browser_panel_width")]
-    pub browser_panel_width: f32,
-    /// Preferred engine backend for the built-in Browser panel.
+    pub right_sidebar_tab: RightSidebarTab,
+    /// The global settings migration of the tabbed layout has run: the git panel's state moved
+    /// into the right sidebar keys. A file without this key predates it (see
+    /// `AppSettings::from_current_value`); a fresh install starts migrated.
+    #[serde(default)]
+    pub layout_v1_migrated: bool,
+    /// The git panel's width before the right sidebar replaced it. Read once by the layout
+    /// migration in `AppSettings::normalize`, never saved. (Its `git_open` needs no field: the
+    /// first launch after the upgrade opens the right sidebar either way.)
+    #[serde(default, skip_serializing)]
+    pub(crate) git_width: Option<f32>,
+    /// Preferred engine backend for browser tabs.
     #[serde(default)]
     pub browser_backend: BrowserBackend,
     /// Optional custom path to a Chromium-based browser binary for the built-in browser.
     #[serde(default)]
     pub browser_binary_path: String,
-    /// Automatically reveal the browser panel when an agent uses a browser tool.
+    /// Bring a page an agent opens to the front of the group its chat isn't in.
     #[serde(default = "default_browser_auto_open")]
     pub browser_auto_open: bool,
     /// Max width of the chat message/composer column. Wider than the sidebar/git panel
@@ -419,17 +420,13 @@ fn default_sidebar_width() -> f32 {
     168.0
 }
 
-fn default_terminal_height() -> f32 {
-    260.0
-}
-
-fn default_git_width() -> f32 {
+fn default_right_sidebar_width() -> f32 {
     360.0
 }
 
-fn default_browser_panel_width() -> f32 {
-    520.0
-}
+/// Clamp bounds for the right sidebar width.
+pub const RIGHT_SIDEBAR_W_MIN: f32 = 240.0;
+pub const RIGHT_SIDEBAR_W_MAX: f32 = 640.0;
 
 fn default_browser_auto_open() -> bool {
     true
@@ -450,10 +447,6 @@ fn default_include_agents_md() -> bool {
 fn default_include_oxi_rules() -> bool {
     true
 }
-
-/// Clamp bounds for the bottom terminal panel height.
-pub const TERMINAL_H_MIN: f32 = 96.0;
-pub const TERMINAL_H_MAX: f32 = 900.0;
 
 fn default_theme_id() -> String {
     crate::theme::DEFAULT_THEME_ID.to_string()
@@ -502,13 +495,12 @@ impl Default for AppSettings {
             steer_follow_ups: true,
             require_approval: None,
             sidebar_width: default_sidebar_width(),
-            terminal_height: default_terminal_height(),
-            terminal_open: false,
             windows_terminal: WindowsTerminal::default(),
-            git_open: false,
-            git_width: default_git_width(),
-            browser_panel_open: false,
-            browser_panel_width: default_browser_panel_width(),
+            right_sidebar_open: false,
+            right_sidebar_width: default_right_sidebar_width(),
+            right_sidebar_tab: RightSidebarTab::default(),
+            layout_v1_migrated: true,
+            git_width: None,
             browser_backend: BrowserBackend::default(),
             browser_binary_path: String::new(),
             browser_auto_open: default_browser_auto_open(),
@@ -592,7 +584,8 @@ mod types;
 pub use types::{
     CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationBackend, DictationSettings, DrawWhiteSpace,
     EDITOR_FONT_SIZE_DEFAULT, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
-    LocalHfSettings, McpServerConfig, McpTransport, SidebarSort, WindowsTerminal, WorkspaceEntry,
+    LocalHfSettings, McpServerConfig, McpTransport, RightSidebarTab, SidebarSort, WindowsTerminal,
+    WorkspaceEntry,
 };
 
 #[cfg(test)]

@@ -9,19 +9,25 @@ use crate::session_store;
 use crate::settings::AppSettings;
 
 mod activity_window;
+mod add_to_chat;
 mod agent_handlers;
+mod agent_status;
 mod assistant;
 mod assistant_settings;
 mod attachments;
-pub(crate) mod browser_panel;
+pub(crate) mod browser_tabs;
+mod chat_close;
+mod chat_history;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
+mod chat_tabs;
 mod chores;
 mod commands;
 mod compaction;
 pub(crate) mod composer;
 mod composer_helpers;
+mod composers;
 mod confirm;
 mod connection;
 mod conversation;
@@ -32,6 +38,7 @@ mod drafts;
 mod eframe_app;
 mod evidence_card;
 mod file_explorer;
+mod find_escape;
 mod project_removal;
 mod pull_requests;
 mod stash;
@@ -40,13 +47,22 @@ mod focus_mode;
 mod fork;
 mod frame_stats;
 mod git_panel;
+mod groups;
 mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
+mod landing;
+// Tests drive commands the app doesn't issue itself (`FocusNextGroup`: ⌘\ goes through
+// `focus_group`; `close_editor_tabs`: Close All builds its confirmed command).
+#[cfg_attr(not(test), allow(dead_code))]
+mod layout;
+mod layouts;
 mod links;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_dnd;
+#[cfg(target_os = "macos")]
+mod macos_title_bar;
 mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]
@@ -58,24 +74,28 @@ mod remote_admin;
 mod review;
 mod review_comments;
 mod rewind;
-mod selection_to_chat;
+mod right_sidebar;
 pub(crate) mod server_picker;
 pub(crate) mod servers;
 pub(crate) mod sessions;
 mod settings_ui;
 mod shortcuts_overlay;
 mod sidebar;
-mod split_view;
 mod state;
 mod status_bar;
 mod streaming;
 mod subagents;
 mod subscription_status;
+mod tab_pins;
+mod tab_strip;
 mod task_runner;
-mod terminal_panel;
+mod terminal_find;
+mod terminal_tabs;
 pub(crate) mod title_gen;
+mod transcripts;
 mod turn_changes;
 mod update_check;
+mod workspace_removal;
 pub(crate) mod worktree_setup;
 mod worktrees;
 
@@ -88,18 +108,8 @@ pub struct OxiApp {
     pub conn: ConnectionState,
     pub flow: RunState,
     pub conv: ConversationState,
-    /// Live PTY-backed shells for the bottom panel, one per tab; the first is created lazily
-    /// on first open.
-    pub terminals: Vec<crate::terminal::TerminalSession>,
-    /// Index into `terminals` of the tab shown in the panel.
-    pub active_terminal: usize,
-    /// Shells preserved across workspace switches, keyed by workspace root; restored when that
-    /// workspace becomes active again.
-    pub parked_terminals: std::collections::HashMap<String, Vec<crate::terminal::TerminalSession>>,
-    /// Recency order (oldest first, newest last) for `parked_terminals` LRU eviction.
-    pub parked_terminal_lru: Vec<String>,
-    /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
-    pub(crate) terminal_ui: terminal_panel::TerminalUiState,
+    /// The shells of the terminal tabs.
+    pub(crate) terminal_tabs: terminal_tabs::TerminalTabs,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
     /// SSH tunnels for `RemoteSsh` provider configs (e.g. Ollama/LM Studio on a LAN host).
@@ -127,6 +137,8 @@ pub struct OxiApp {
     /// Main-thread host for embedded native WebView tabs (`WKWebView` / `WebView2`), attached once
     /// the real GUI window exists (see [`OxiApp::attach_native_webview`]).
     pub(crate) native_webview: Option<crate::browser::webview::NativeWebViewHost>,
+    /// The pages behind browser tabs (see [`browser_tabs`]).
+    pub(crate) browser_tabs: browser_tabs::BrowserTabs,
     /// Menu items and palette commands waiting to be replayed as input (see
     /// [`OxiApp::queue_action`]).
     queued_actions: Vec<commands::QueuedAction>,
@@ -140,10 +152,18 @@ pub struct OxiApp {
     drafts: drafts::DraftStore,
     content_search: chat_search::ContentSearch,
     pull_requests: pull_requests::PullRequests,
-    /// Set while Distraction Free mode hides the panels, with the ones it hid.
-    distraction_free: Option<focus_mode::PanelsBefore>,
+    /// Set while Distraction Free mode hides the sidebars, with the ones it hid.
+    distraction_free: Option<focus_mode::SidebarsBefore>,
     /// Connections to the hosts of remote workspaces (see [`remote`]).
     pub(crate) remote: remote::RemoteState,
+    /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
+    pub(crate) layouts: layouts::Layouts,
+    /// Finished notifications waiting to be sent (see [`notify`]).
+    finished_notices: notify::FinishedNotices,
+    /// What an Add to Chat adds while its picker is open (see [`add_to_chat`]).
+    adding_to_chat: Option<add_to_chat::AddingToChat>,
+    /// Where focus goes once the press that closed that picker is over.
+    focus_after_press: Option<add_to_chat::FocusBack>,
 }
 
 impl OxiApp {
@@ -160,27 +180,23 @@ impl OxiApp {
     /// document tab is active, the chat composer otherwise. Use this instead of setting
     /// `focus_chat_input_next_frame` directly so focus never lands on a hidden widget.
     pub(crate) fn focus_active_view_next_frame(&mut self) {
-        self.conv.terminal_panel.focus_next_frame = false;
-        self.conv.composer.focus_next_frame = false;
+        self.conv.composers.focus_next_frame = false;
         self.conv.editor.focus_editor_next_frame = false;
-        self.conv.editor.focus_find_next_frame = false;
-        self.conv.editor.find_focus_editor_pending = false;
-        match self.conv.editor.focus_target() {
-            state::EditorFocusTarget::Editor => self.conv.editor.focus_editor_next_frame = true,
-            state::EditorFocusTarget::ChatInput => self.conv.composer.focus_next_frame = true,
+        self.conv.editor.followed.find.focus_editor_pending = false;
+        // The focused group's view: a file beside a focused chat leaves the keys to the chat.
+        if self.editor_in_front() {
+            self.conv.editor.focus_editor_next_frame = true;
+        } else if !self.focus_terminal_tab_in_front() && !self.focus_browser_tab_in_front() {
+            // A terminal or browser tab in front takes focus instead of the composer.
+            self.conv.composers.focus_next_frame = true;
         }
     }
 
-    /// Bring the chat transcript to the front of the main content column, hiding whatever was
-    /// covering it — an open editor tab or the history git-diff view. Selecting a session or
-    /// starting a new chat should always surface that chat, no matter which view was showing.
-    /// The editor tab is only stashed in `hidden_active` (never discarded), so its document and
-    /// any unsaved edits stay recoverable when the editor is re-opened.
+    /// Bring the current chat's tab to the front, whatever covered it. Selecting a session or
+    /// starting a new chat always surfaces that chat. An open file keeps its tab and its unsaved
+    /// edits; [`OxiApp::follow_file_tabs`] hides the editor.
     pub(crate) fn reveal_chat_view(&mut self) {
-        if self.conv.editor.active.is_some() {
-            self.conv.editor.hidden_active = self.conv.editor.active.take();
-        }
-        self.conv.diff_view.open = false;
+        self.focus_current_chat_tab();
     }
 
     pub fn new() -> Self {
@@ -192,19 +208,9 @@ impl OxiApp {
         let settings = AppSettings::load();
         let startup_notice = startup_notice();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
-        let git_open = settings.git_open;
-        let git_width = settings.git_width;
-        let browser_panel_open = settings.browser_panel_open;
-        let browser_panel_width = settings.browser_panel_width;
-        let (right_open, right_mode) = if browser_panel_open {
-            (true, state::RightSidebarMode::Browser)
-        } else if git_open {
-            (true, state::RightSidebarMode::Git)
-        } else {
-            (false, state::RightSidebarMode::Git)
-        };
+        let right_sidebar = right_sidebar::RightSidebarState::from_settings(&settings);
         let browser_binary_path = settings.browser_binary_path.clone();
-        let browser_mgr = crate::browser::BrowserManager::shared();
+        let browser_mgr = crate::browser::BrowserManager::for_app();
         browser_mgr.set_backend(settings.browser_backend);
         browser_mgr.set_custom_binary_path(&browser_binary_path);
         let _ = crate::browser::ipc::ensure_started();
@@ -249,11 +255,18 @@ impl OxiApp {
         if no_workspace {
             workspaces.push(Self::scratch_workspace());
         }
-        let active_workspace = last_active_workspace_root_path
-            .as_deref()
-            .and_then(|root| workspaces.iter().position(|w| w.root_path == root))
-            .or_else(|| workspaces.iter().position(|w| w.root_path == root_path))
-            .unwrap_or(0);
+        // Tests never read or write the real file; they set layouts up themselves.
+        let layouts = if cfg!(test) {
+            layouts::Layouts::default()
+        } else {
+            layouts::Layouts::load()
+        };
+        let active_workspace = layouts::startup_workspace(
+            &workspaces,
+            layouts.store.active_worktree(),
+            last_active_workspace_root_path.as_deref(),
+            &root_path,
+        );
         if let Some(session_file) = last_active_session_file.as_deref()
             && let Some(active) = workspaces[active_workspace]
                 .sessions
@@ -295,28 +308,20 @@ impl OxiApp {
                 active_workspace,
                 no_workspace,
                 project_config: None,
-                composer: state::ComposerState {
-                    focus_next_frame: true,
-                    stash: stash::load(),
-                    ..Default::default()
-                },
+                composers: Default::default(),
                 sidebar: state::SidebarState {
                     open: true,
                     width: settings.sidebar_width,
                     // A settings file that could not be read, or a crash last time, is said up
                     // front, not just logged.
                     notice: startup_notice.as_ref().map(|(text, _)| text.clone()),
-                    notice_file: startup_notice.and_then(|(_, file)| file),
+                    notice_action: startup_notice.and_then(|(_, action)| action),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
+                history: Default::default(),
                 project_search: Default::default(),
                 editor: state::EditorState::default(),
-                terminal_panel: state::TerminalPanelState {
-                    open: settings.terminal_open,
-                    height: settings.terminal_height,
-                    focus_next_frame: false,
-                },
                 servers,
                 settings: settings.clone(),
                 settings_page: state::SettingsPageState {
@@ -325,8 +330,7 @@ impl OxiApp {
                 },
                 first_run_pick_pending: first_run,
                 shortcuts_query: None,
-                diff_view: state::DiffViewState::default(),
-                transcript: state::TranscriptState::default(),
+                transcripts: transcripts::ChatTranscripts::default(),
                 worktree_ops: Vec::new(),
                 worktree_setups: Vec::new(),
                 review_comments: review_comments::load_comments(),
@@ -334,23 +338,14 @@ impl OxiApp {
                 worker_owners: Default::default(),
                 comment_draft: None,
                 setup_script_editor: None,
-                split: None,
-                pending_split: None,
                 chores: Vec::new(),
-                git_ui: state::GitUiState {
-                    open: right_open,
-                    mode: right_mode,
-                    width: git_width,
-                    ..Default::default()
-                },
-                browser_ui: browser_panel::BrowserPanelState {
-                    width: browser_panel_width,
-                    ..Default::default()
-                },
+                right_sidebar,
+                git_ui: state::GitUiState::default(),
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
                 project_removal: None,
+                trash_when_stopped: Vec::new(),
                 rewind_check: None,
                 rewind_jobs: Vec::new(),
                 title_gen: Vec::new(),
@@ -392,11 +387,7 @@ impl OxiApp {
                 },
                 voice_model_rx: None,
             },
-            terminals: Vec::new(),
-            active_terminal: 0,
-            parked_terminals: Default::default(),
-            parked_terminal_lru: Vec::new(),
-            terminal_ui: Default::default(),
+            terminal_tabs: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
             tunnels: crate::compute::TunnelManager::spawn(),
@@ -407,6 +398,7 @@ impl OxiApp {
             #[cfg(target_os = "macos")]
             menu_bar: None,
             native_webview: None,
+            browser_tabs: browser_tabs::BrowserTabs::new(browser_mgr),
             queued_actions: Vec::new(),
             pending_app_actions: Vec::new(),
             chat_watch: Default::default(),
@@ -417,6 +409,10 @@ impl OxiApp {
             distraction_free: None,
             context_overhead_cache: Default::default(),
             remote: Default::default(),
+            layouts,
+            finished_notices: Default::default(),
+            adding_to_chat: None,
+            focus_after_press: None,
         };
         app.connect_remote_workspaces();
         // The constructor doesn't have an egui::Context yet; it's bound on the first
@@ -424,7 +420,13 @@ impl OxiApp {
         if !app.uses_local_daemon() {
             app.restore_worker_records();
         }
+        app.conv.composers.focus_next_frame = true;
+        app.conv.composers.stash = stash::load();
         app.restore_drafts();
+        if !cfg!(test) {
+            app.restore_layouts();
+            app.mark_crashed_turns_failed();
+        }
         app.ensure_active_session_loaded();
         app.restore_active_session_config();
         // Chats read at start-up: what an earlier process left running (lazily loaded chats
@@ -473,19 +475,17 @@ impl OxiApp {
             .any(|state| state.waiting_response)
     }
 
-    pub(crate) fn active_stream_error(&self) -> Option<&str> {
-        self.active_run_state()
-            .and_then(|state| state.stream_error.as_deref())
-    }
-
     pub(crate) fn active_pending_approval(&self) -> Option<PendingApproval> {
         self.active_run_state()
             .and_then(|state| state.pending_approval.clone())
     }
 
-    /// Send an approval decision for the active session's pending tool call and clear it.
-    pub(crate) fn respond_to_approval(&mut self, decision: crate::agent::ApprovalDecision) {
-        let key = self.active_session_key();
+    /// Send an approval decision for the pending tool call of the chat at `key` and clear it.
+    pub(crate) fn respond_to_approval(
+        &mut self,
+        key: SessionKey,
+        decision: crate::agent::ApprovalDecision,
+    ) {
         if self.is_daemon_key(key) && !self.remote_respond_to_approval(key, &decision) {
             return;
         }
@@ -498,7 +498,12 @@ impl OxiApp {
     }
 
     pub(crate) fn active_waiting_response(&self) -> bool {
-        self.active_run_state()
+        self.waiting_response(self.active_session_key())
+    }
+
+    /// The chat at `key` is waiting for its agent's response.
+    pub(crate) fn waiting_response(&self, key: SessionKey) -> bool {
+        self.run_state(key)
             .is_some_and(|state| state.waiting_response)
     }
 
@@ -591,14 +596,16 @@ impl OxiApp {
             .is_some_and(|s| s.stream_error.is_some())
     }
 
-    /// Whether the active chat transcript is the content currently visible in the main column.
-    /// A file editor, diff, Settings, or an unfocused app all count as the chat being out of focus.
+    /// Whether the current chat's transcript is on screen: it is a shown group's active tab
+    /// (before the worktree's tabs load, the chat is all that shows). Settings, the landing view
+    /// or an unfocused app all count as the chat being out of sight.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
-        let editor_covering = !self.conv.editor.split_rendered
-            && (self.conv.editor.active_document().is_some()
-                || (self.conv.diff_view.open && self.conv.git.diff.is_some()));
-        app_focused && !self.conv.settings_page.open && !editor_covering
+        let Some(current) = self.current_chat_key() else {
+            return false;
+        };
+        let shown = self.active_layout().is_none() || self.shown_chats().contains(&current);
+        app_focused && !self.conv.settings_page.open && shown
     }
 
     pub(crate) fn active_session_mut(&mut self) -> &mut Session {
@@ -620,31 +627,19 @@ impl OxiApp {
         &self.conv.workspaces[key.workspace_idx].sessions[key.session_idx]
     }
 
-    /// Save the current composer input/images to the active session, load from the target.
-    fn swap_session_input(&mut self, new_workspace: usize, new_session: usize) {
+    /// Makes chat `session_idx` of workspace `workspace_idx` the current one: the provider
+    /// settings become its own, and the chat before it keeps what they were. Drafts stay in their
+    /// own chats' composers; dictation stops, keeping the text so far. Which tab is in front, and
+    /// what has the focus, is up to the caller.
+    fn make_chat_current(&mut self, workspace_idx: usize, session_idx: usize) {
+        self.capture_active_session_config();
+        self.keep_project_config(workspace_idx);
         self.cancel_dictation();
-        // Edit & retry is intentionally scoped to the active transcript. Leaving it is equivalent
-        // to Cancel, so the original per-session draft is not accidentally replaced.
-        self.cancel_edit_last_prompt();
-        let old_wi = self.conv.active_workspace;
-        let old_si = self.conv.workspaces[old_wi].active;
-        self.conv.workspaces[old_wi].sessions[old_si].input_text =
-            std::mem::take(&mut self.conv.composer.input);
-        self.conv.workspaces[old_wi].sessions[old_si].pending_images =
-            std::mem::take(&mut self.conv.composer.pending_images);
-        self.conv.workspaces[old_wi].sessions[old_si].pending_texts =
-            std::mem::take(&mut self.conv.composer.pending_texts);
-        self.conv.composer.pending_texts = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].pending_texts,
-        );
-        self.conv.composer.input = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].input_text,
-        );
-        self.conv.composer.pending_images = std::mem::take(
-            &mut self.conv.workspaces[new_workspace].sessions[new_session].pending_images,
-        );
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
+        self.conv.active_workspace = workspace_idx;
+        self.conv.workspaces[workspace_idx].active = session_idx;
+        self.ensure_active_session_loaded();
+        self.restore_active_session_config();
+        self.persist_active_session_selection();
     }
 
     pub(crate) fn select_workspace(&mut self, workspace_idx: usize) {
@@ -655,39 +650,16 @@ impl OxiApp {
             self.align_server_to_workspace(workspace_idx);
             return;
         }
-        if self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching project.".to_string();
-            self.conv.editor.error = Some(message.clone());
-            self.conv.sidebar.notice = Some(message);
-            return;
-        }
-        self.capture_active_session_config();
-        self.keep_project_config(workspace_idx);
         self.remember_project_checkout();
         self.conv.sidebar.notice = None;
+        let old_root = self.active_workspace().root_path.clone();
         self.conv
             .editor
-            .documents
-            .retain(|document| document.is_scratchpad);
-        self.conv.editor.active = None;
-        self.conv.editor.hidden_active = self
-            .conv
-            .editor
-            .documents
-            .iter()
-            .position(|document| document.is_scratchpad);
-        let old_root = self.active_workspace().root_path.clone();
-        let target_si = self.conv.workspaces[workspace_idx].active;
+            .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
         self.align_server_to_workspace(workspace_idx);
-        self.swap_session_input(workspace_idx, target_si);
-        self.conv.active_workspace = workspace_idx;
-        self.conv.transcript.scroll_to_bottom_once = true;
+        self.make_chat_current(workspace_idx, self.conv.workspaces[workspace_idx].active);
         self.focus_active_view_next_frame();
-        self.ensure_active_session_loaded();
-        self.restore_active_session_config();
-        self.persist_active_session_selection();
         self.refresh_git_cwd();
-        self.swap_workspace_terminal(&old_root);
     }
 
     pub(crate) fn select_session_in_workspace(&mut self, workspace_idx: usize, session_idx: usize) {
@@ -698,6 +670,8 @@ impl OxiApp {
         if session_idx >= n {
             return;
         }
+        // The chat's tab comes to the front (opening one if it has none).
+        self.open_chat_tab(workspace_idx, session_idx, layout::Place::Active);
         if workspace_idx == self.conv.active_workspace
             && session_idx == self.conv.workspaces[workspace_idx].active
         {
@@ -710,43 +684,20 @@ impl OxiApp {
             return;
         }
         let workspace_changed = workspace_idx != self.conv.active_workspace;
-        if workspace_changed && self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching project.".to_string();
-            self.conv.editor.error = Some(message.clone());
-            self.conv.sidebar.notice = Some(message);
-            return;
-        }
-        self.capture_active_session_config();
-        self.keep_project_config(workspace_idx);
         self.conv.sidebar.notice = None;
         if workspace_changed {
             self.remember_project_checkout();
+            let old_root = self.active_workspace().root_path.clone();
             self.conv
                 .editor
-                .documents
-                .retain(|document| document.is_scratchpad);
-            self.conv.editor.active = None;
-            self.conv.editor.hidden_active = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .position(|document| document.is_scratchpad);
+                .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
         }
-        let old_root = self.active_workspace().root_path.clone();
         self.align_server_to_workspace(workspace_idx);
-        self.swap_session_input(workspace_idx, session_idx);
-        self.conv.active_workspace = workspace_idx;
-        self.conv.workspaces[workspace_idx].active = session_idx;
-        self.conv.transcript.scroll_to_bottom_once = true;
+        self.make_chat_current(workspace_idx, session_idx);
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
-        self.ensure_active_session_loaded();
-        self.restore_active_session_config();
-        self.persist_active_session_selection();
         if workspace_changed {
             self.refresh_git_cwd();
-            self.swap_workspace_terminal(&old_root);
         }
     }
 
@@ -817,6 +768,31 @@ impl OxiApp {
         } else {
             self.conv.settings.active_provider
         };
+        self.provider_ready(kind)
+    }
+
+    /// The provider the chat at `key` sends with. The active chat's is the live selection
+    /// (its config is captured from it when the chat is left); any other chat's is its own.
+    pub(crate) fn chat_provider(&self, key: SessionKey) -> crate::settings::LlmProviderKind {
+        if key == self.active_session_key() {
+            self.conv.settings.active_provider
+        } else {
+            self.session_config(key).provider
+        }
+    }
+
+    /// [`Self::active_provider_ready`] for the chat at `key`, which need not be the active one.
+    /// Another chat's provider is checked against the active chat's server.
+    pub(crate) fn chat_provider_ready(&self, key: SessionKey) -> bool {
+        if key == self.active_session_key() {
+            return self.active_provider_ready();
+        }
+        let kind = self.chat_provider(key);
+        self.provider_ready(kind)
+    }
+
+    /// Whether `kind` can plausibly send (see [`Self::active_provider_ready`]).
+    fn provider_ready(&self, kind: crate::settings::LlmProviderKind) -> bool {
         if !self.provider_needs_key(kind) {
             return true;
         }
@@ -861,15 +837,13 @@ impl OxiApp {
 
     pub(crate) fn blank_session(title: impl Into<String>) -> Session {
         Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: title.into(),
             messages: vec![],
             config: None,
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             modified: std::time::SystemTime::now(),
             chars_per_token: None,
             agent_context: None,
@@ -943,15 +917,22 @@ impl OxiApp {
     }
 
     pub(crate) fn ensure_session_config(&mut self, key: SessionKey) -> SessionConfig {
+        let config = self.session_config(key);
+        let own = &mut self.session_mut_by_key(key).config;
+        own.get_or_insert(config).clone()
+    }
+
+    /// The agent and model saved with the chat at `key`, or those a chat never opened yet will
+    /// get ([`Self::ensure_session_config`] gives it them).
+    pub(crate) fn session_config(&self, key: SessionKey) -> SessionConfig {
         if let Some(config) = self.session_by_key(key).config.clone() {
             return config;
         }
         let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
         if let Some(config) = self.assistant_default_config(root_path) {
-            self.session_mut_by_key(key).config = Some(config.clone());
             return config;
         }
-        let config = if let Some((host, remote_path)) = crate::remote::split(root_path)
+        if let Some((host, remote_path)) = crate::remote::split(root_path)
             && let Some(cache) = self.remote.settings.get(host)
             && cache.status == remote::RemoteSettingsStatus::Ready
         {
@@ -970,9 +951,35 @@ impl OxiApp {
                 .filter(|preference| preference.config.provider.is_acp())
                 .map(|preference| preference.config.clone())
                 .unwrap_or_else(|| SessionConfig::from_provider(self.conv.settings.active_config()))
+        }
+    }
+
+    /// The provider entry the chat at `key` runs with. The active chat's is the live selection,
+    /// any other's comes from its own configuration (see [`Self::chat_provider`]).
+    pub(crate) fn chat_provider_config(&self, key: SessionKey) -> crate::settings::ProviderConfig {
+        if key == self.active_session_key() {
+            self.conv.settings.active_config().clone()
+        } else {
+            self.session_config(key)
+                .provider_config(&self.conv.settings)
+        }
+    }
+
+    /// Whether the chat at `key` starts in plan mode: when its worktree last used its agent that
+    /// way, or it is a read-only worker.
+    pub(crate) fn starts_in_plan_mode(&self, key: SessionKey) -> bool {
+        let config = self.session_config(key);
+        let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
+        let planned = || {
+            self.conv
+                .settings
+                .acp_workspace_preferences
+                .get(root_path)
+                .filter(|preference| preference.config.provider == config.provider)
+                .is_some_and(|preference| preference.plan_mode)
         };
-        self.session_mut_by_key(key).config = Some(config.clone());
-        config
+        config.provider.is_acp()
+            && (config.worker_access == crate::orchestrator::Access::ReadOnly || planned())
     }
 
     pub(crate) fn set_active_session_provider(
@@ -1035,15 +1042,7 @@ impl OxiApp {
         config.apply_to_settings(&mut self.conv.settings);
         let key = self.active_session_key();
         if config.provider.is_acp() && self.run_state(key).is_none() {
-            let plan_mode = self
-                .conv
-                .settings
-                .acp_workspace_preferences
-                .get(&self.active_workspace().root_path)
-                .filter(|preference| preference.config.provider == config.provider)
-                .is_some_and(|preference| preference.plan_mode);
-            self.run_state_mut(key).plan_mode =
-                plan_mode || config.worker_access == crate::orchestrator::Access::ReadOnly;
+            self.run_state_mut(key).plan_mode = self.starts_in_plan_mode(key);
         }
     }
 
@@ -1062,6 +1061,15 @@ impl OxiApp {
             .settings
             .acp_workspace_preferences
             .insert(self.active_workspace().root_path.clone(), preference);
+    }
+
+    /// Persist settings, surfacing any error on the active session.
+    pub(crate) fn save_settings_quietly(&mut self) {
+        self.remember_acp_workspace_preferences();
+        if let Err(e) = self.conv.settings.save() {
+            self.run_state_mut(self.active_session_key()).stream_error =
+                Some(format!("Save settings: {e}"));
+        }
     }
 
     pub(crate) fn sync_active_session_to_settings(&mut self) {
@@ -1138,40 +1146,28 @@ impl OxiApp {
     }
 
     pub(crate) fn push_input_history(&mut self, text: &str) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.conv.composer.history.first().map(|s| s.as_str()) == Some(trimmed) {
-            return;
-        }
-        self.conv.composer.history.insert(0, trimmed.to_string());
-        if self.conv.composer.history.len() > 100 {
-            self.conv.composer.history.pop();
-        }
+        self.conv.composers.remember_prompt(text);
     }
 }
 
 /// The notice to show at startup, with the file it can open: a settings file that could not
 /// be read (its kept copy), else a crash last time (the crash log).
-fn startup_notice() -> Option<(String, Option<state::NoticeFile>)> {
+fn startup_notice() -> Option<(String, Option<state::NoticeAction>)> {
     if let Some((text, kept_copy)) = AppSettings::take_load_problem() {
-        let file = kept_copy.map(|path| state::NoticeFile {
+        let action = kept_copy.map(|path| state::NoticeAction {
             for_text: text.clone(),
             label: crate::os_open::reveal_label(),
-            path,
-            reveal: true,
+            does: state::NoticeDoes::Reveal(path),
         });
-        return Some((text, file));
+        return Some((text, action));
     }
     let text = crate::logging::take_crash_notice()?;
-    let file = state::NoticeFile {
+    let action = state::NoticeAction {
         for_text: text.clone(),
         label: "Open crash log",
-        path: crate::logging::crash_log_path(),
-        reveal: false,
+        does: state::NoticeDoes::Open(crate::logging::crash_log_path()),
     };
-    Some((text, Some(file)))
+    Some((text, Some(action)))
 }
 
 #[cfg(test)]

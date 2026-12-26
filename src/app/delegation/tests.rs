@@ -401,7 +401,7 @@ fn preparation_failures_wake_the_lead_with_one_literal_report() {
             .all(|t| t.status.state == TaskState::Rejected && !t.delivered)
     );
     app.conv.delegations[0].status.result = Some("Inspect @note.txt".into());
-    app.conv.composer.input = "unfinished draft".into();
+    app.current_composer_mut().input = "unfinished draft".into();
     wait_for(&mut app, |a| a.conv.delegations.iter().all(|t| t.delivered));
     let reports: Vec<_> = app
         .session_by_key(lead)
@@ -419,7 +419,7 @@ fn preparation_failures_wake_the_lead_with_one_literal_report() {
     assert!(
         report.contains("> Inspect @note.txt") && !report.contains("file contents stay private")
     );
-    assert_eq!(app.conv.composer.input, "unfinished draft");
+    assert_eq!(app.current_composer().input, "unfinished draft");
     let _ = std::fs::remove_dir_all(root);
 }
 

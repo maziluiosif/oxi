@@ -1,23 +1,26 @@
 //! Localhost HTTP bridge so external MCP subprocesses (`oxi acp-todo-mcp` used by Claude Code,
 //! Codex, OpenCode, Gemini CLI, etc.) and the local `oxi headless --daemon` drive the exact same
-//! live `BrowserManager` rendered in Oxi's interactive Browser panel.
+//! live `BrowserManager` behind Oxi's browser tabs.
 //!
 //! Security: binds strictly to `127.0.0.1:0`, requires a per-process 256-bit random bearer token,
 //! and writes its discovery file inside `config_dir()/run/browser.endpoint` with user-only
-//! permissions (`0o700` dir, `0o600` file on Unix).
+//! permissions (`0o700` dir, `0o600` file on Unix). A call also says which chat it is from. That is
+//! only a claim, which `agent_pages` checks against the app's own chats.
 
 use std::fs;
 use std::path::Path;
 #[cfg(not(test))]
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use rand::Rng as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+
+use super::chat_identity::ChatIdentity;
 
 pub const BRIDGE_URL_ENV: &str = "OXI_BROWSER_BRIDGE_URL";
 pub const BRIDGE_TOKEN_ENV: &str = "OXI_BROWSER_BRIDGE_TOKEN";
@@ -222,9 +225,9 @@ pub(crate) fn active_endpoint() -> Option<BridgeEndpoint> {
     ENDPOINT.get().cloned()
 }
 
-/// Bridge endpoint to hand to child MCP processes: prefers this process's own bridge,
-/// otherwise discovers a running Oxi GUI's bridge from `config_dir()/run/browser.endpoint`
-/// (which is how `oxi headless --daemon` routes ACP browser calls to the live GUI panel).
+/// This process's own bridge, otherwise a running Oxi GUI's from
+/// `config_dir()/run/browser.endpoint`. For password requests: browser calls go through
+/// [`try_call_remote`], which also looks at whether the GUI's window can be seen.
 pub(crate) fn resolved_endpoint() -> Option<BridgeEndpoint> {
     active_endpoint().or_else(read_persisted_endpoint)
 }
@@ -234,15 +237,19 @@ enum ForwardError {
     Unreachable,
     /// Bridge is reachable, but asked the caller to run locally (e.g. hidden/unresponsive GUI).
     FallbackLocal,
+    /// The app has no place for this chat's pages: the caller has to use a browser of its own.
+    Unplaced,
     /// Connected, but the bridge returned an HTTP/protocol error.
     Protocol(String),
 }
 
 fn post_tool(
     ep: &BridgeEndpoint,
+    chat: Option<&ChatIdentity>,
     name: &str,
     args: &Value,
     require_visible_gui: bool,
+    can_run_locally: bool,
 ) -> Result<Result<String, String>, ForwardError> {
     if !is_loopback_url(&ep.url) {
         return Err(ForwardError::Protocol(
@@ -258,8 +265,14 @@ fn post_tool(
         "name": name,
         "arguments": args,
     });
+    if let Some(chat) = chat {
+        body["chat"] = chat.to_json();
+    }
     if require_visible_gui {
         body["require_visible_gui"] = json!(true);
+    }
+    if can_run_locally {
+        body["can_run_locally"] = json!(true);
     }
 
     rt.block_on(async move {
@@ -296,6 +309,8 @@ fn post_tool(
         }
         if val["ok"].as_bool() == Some(true) {
             Ok(Ok(val["output"].as_str().unwrap_or_default().to_string()))
+        } else if val["unplaced"].as_bool() == Some(true) {
+            Err(ForwardError::Unplaced)
         } else if val["fallback_local"].as_bool() == Some(true) {
             Err(ForwardError::FallbackLocal)
         } else {
@@ -307,15 +322,32 @@ fn post_tool(
     })
 }
 
+/// How long a chat the app has no place for goes straight to this process's own browser. Asking
+/// the app each time would hold up every call while it looks for the chat.
+const UNPLACED_FOR: Duration = Duration::from_secs(60);
+
+/// The chats the app had no place for, and when it said so.
+static UNPLACED: Mutex<Vec<(Option<ChatIdentity>, Instant)>> = Mutex::new(Vec::new());
+
+fn unplaced_chats() -> MutexGuard<'static, Vec<(Option<ChatIdentity>, Instant)>> {
+    let mut chats = UNPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    chats.retain(|(_, at)| at.elapsed() < UNPLACED_FOR);
+    chats
+}
+
 fn should_forward_in_local_mode(entry: &PersistedEndpoint) -> bool {
     entry.gui_window_visible == Some(true)
 }
 
 /// Forward a browser tool call from an external `oxi acp-todo-mcp` process or `oxi headless --daemon`
-/// to a running Oxi GUI bridge so the live Browser panel updates in real time.
+/// to a running Oxi GUI bridge so the page shows in a browser tab.
 /// Returns `None` when this process hosts the bridge itself, when no live visible GUI bridge is
 /// suitable, or when the bridge asks to fall back to in-process headless Chromium.
-pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String, String>> {
+pub(crate) fn try_call_remote(
+    chat: Option<&ChatIdentity>,
+    name: &str,
+    args: &Value,
+) -> Option<Result<String, String>> {
     // 1. Explicit env bridge (passed to `oxi acp-todo-mcp` by a running GUI process).
     if let (Ok(url), Ok(token)) = (
         std::env::var(BRIDGE_URL_ENV),
@@ -325,18 +357,20 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
         let token = token.trim().to_string();
         if !url.is_empty() && !token.is_empty() {
             let env_ep = BridgeEndpoint { url, token };
-            match post_tool(&env_ep, name, args, false) {
+            match post_tool(&env_ep, chat, name, args, false, false) {
                 Ok(res) => return Some(res),
-                Err(ForwardError::FallbackLocal) => return None,
+                Err(ForwardError::FallbackLocal | ForwardError::Unplaced) => return None,
                 Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                 Err(ForwardError::Unreachable) => {
                     // The GUI may have restarted on a new ephemeral port; check the fresh endpoint file.
                     if let Some(fresh) = read_persisted_endpoint()
                         && fresh != env_ep
                     {
-                        match post_tool(&fresh, name, args, false) {
+                        match post_tool(&fresh, chat, name, args, false, false) {
                             Ok(res) => return Some(res),
-                            Err(ForwardError::FallbackLocal) => return None,
+                            Err(ForwardError::FallbackLocal | ForwardError::Unplaced) => {
+                                return None;
+                            }
                             Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                             Err(ForwardError::Unreachable) => {}
                         }
@@ -361,8 +395,15 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
     if local_mode && !should_forward_in_local_mode(&entry) {
         return None;
     }
-    match post_tool(&entry.endpoint, name, args, local_mode) {
+    if unplaced_chats().iter().any(|(c, _)| c.as_ref() == chat) {
+        return None;
+    }
+    match post_tool(&entry.endpoint, chat, name, args, local_mode, true) {
         Ok(res) => Some(res),
+        Err(ForwardError::Unplaced) => {
+            unplaced_chats().push((chat.cloned(), Instant::now()));
+            None
+        }
         Err(ForwardError::FallbackLocal | ForwardError::Unreachable) => None,
         Err(ForwardError::Protocol(e)) => Some(Err(e)),
     }
@@ -484,6 +525,7 @@ async fn handle_connection(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let require_visible_gui = parsed["require_visible_gui"].as_bool().unwrap_or(false);
+    let can_run_locally = parsed["can_run_locally"].as_bool().unwrap_or(false);
 
     if let Some(reason) = reject_for_hidden_gui(require_visible_gui) {
         write_http_json(
@@ -495,13 +537,27 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let result = tokio::task::spawn_blocking(move || super::tools::call_local(&name, &args))
+    let result = match ChatIdentity::from_json(&parsed["chat"]) {
+        Ok(chat) => tokio::task::spawn_blocking(move || {
+            super::tools::call_local(chat.as_ref(), &name, &args)
+        })
         .await
-        .unwrap_or_else(|e| Err(format!("browser task failed: {e}")));
+        .unwrap_or_else(|e| Err(format!("browser task failed: {e}"))),
+        Err(e) => Err(e),
+    };
 
     match result {
         Ok(output) => {
             write_http_json(stream, 200, &json!({"ok": true, "output": output})).await;
+        }
+        // Such as a scheduled run of an assistant that was never opened in the app.
+        Err(error) if can_run_locally && super::agent_pages::is_unplaced_error(&error) => {
+            write_http_json(
+                stream,
+                200,
+                &json!({"ok": false, "unplaced": true, "error": error}),
+            )
+            .await;
         }
         Err(error) if super::webview::is_unresponsive_error(&error) => {
             write_http_json(
@@ -522,14 +578,10 @@ fn reject_for_hidden_gui(require_visible_gui: bool) -> Option<&'static str> {
     if !require_visible_gui {
         return None;
     }
-    let mgr = super::BrowserManager::shared();
-    if !mgr.gui_window_visible() {
+    // A hidden or covered page still runs, and an agent's page usually starts in a tab behind
+    // others, so only the window counts.
+    if !super::BrowserManager::shared().gui_window_visible() {
         return Some("GUI window is hidden or minimized; falling back to local headless Chromium");
-    }
-    if mgr.use_native_webview() && !mgr.gui_browser_visible() {
-        return Some(
-            "Native WebView panel is hidden or obstructed; falling back to local headless Chromium",
-        );
     }
     None
 }
@@ -592,6 +644,29 @@ mod tests {
     }
 
     #[test]
+    fn a_call_with_a_broken_chat_gets_an_error_and_runs_nothing() {
+        let rt = crate::runtime::runtime().unwrap();
+        let addr = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                handle_connection(&mut stream, "secret").await.unwrap();
+            });
+            addr
+        });
+        let reply: Value = rt.block_on(async {
+            let call = reqwest::Client::new()
+                .post(format!("http://{addr}/tool"))
+                .bearer_auth("secret")
+                .json(&json!({"name": "browser_tabs", "arguments": {}, "chat": "a"}));
+            call.send().await.unwrap().json().await.unwrap()
+        });
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("names its chat"));
+    }
+
+    #[test]
     fn legacy_endpoint_without_visibility_skips_forwarding_in_local_mode() {
         let dir =
             crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-browser-ipc-legacy", "d");
@@ -608,8 +683,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn post_tool_reports_fallback_local_from_bridge() {
+    /// What a forwarded call makes of the bridge answering `body`.
+    async fn answered(body: &'static str) -> Result<Result<String, String>, ForwardError> {
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -618,7 +693,6 @@ mod tests {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 2048];
             let _ = sock.read(&mut buf).await;
-            let body = r#"{"ok":false,"fallback_local":true,"error":"GUI hidden"}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -631,12 +705,20 @@ mod tests {
             token: "tok".into(),
         };
         let res = tokio::task::spawn_blocking(move || {
-            post_tool(&ep, "browser_snapshot", &json!({}), true)
+            post_tool(&ep, None, "browser_snapshot", &json!({}), true, true)
         })
         .await
         .unwrap();
-        assert!(matches!(res, Err(ForwardError::FallbackLocal)));
         server.await.unwrap();
+        res
+    }
+
+    #[tokio::test]
+    async fn post_tool_reports_fallback_local_from_bridge() {
+        let hidden = answered(r#"{"ok":false,"fallback_local":true,"error":"GUI hidden"}"#).await;
+        assert!(matches!(hidden, Err(ForwardError::FallbackLocal)));
+        let unplaced = answered(r#"{"ok":false,"unplaced":true,"error":"no such chat"}"#).await;
+        assert!(matches!(unplaced, Err(ForwardError::Unplaced)));
     }
 
     #[test]

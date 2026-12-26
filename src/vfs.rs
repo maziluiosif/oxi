@@ -131,10 +131,6 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
     metadata(path).ok()?.modified
 }
 
-pub fn is_file(path: &Path) -> bool {
-    metadata(path).is_ok_and(|m| m.is_file)
-}
-
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let Some((host, remote_path)) = remote(path) else {
         return std::fs::read(path);

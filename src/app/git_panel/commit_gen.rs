@@ -8,9 +8,9 @@ use eframe::egui;
 use crate::git::{BRANCH_REFRESH, GitOp, GitState};
 
 use super::super::OxiApp;
-use super::super::state::{ConfirmAction, SidebarMode};
+use super::super::state::ConfirmAction;
 
-/// Full working-tree refresh cadence while the Git panel or a diff tab is open and focused.
+/// Full working-tree refresh cadence while Source Control or a diff tab is open and focused.
 const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 /// Longest wait between automatic full refreshes, however slow they are.
 const MAX_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -19,49 +19,24 @@ const MAX_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// user's own actions do not queue behind one. Focus gain and branch switches still refresh
 /// at once.
 const FULL_REFRESH_COST_FACTOR: u32 = 8;
-/// Branch-only fallback cadence when the Git panel is closed (the `.git` watcher triggers
+/// Branch-only fallback cadence when Source Control is closed (the `.git` watcher triggers
 /// immediate refreshes on branch switches; this only catches remote ahead/behind drift).
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 impl OxiApp {
-    /// Toggles the right sidebar's Git mode. `None` toggles it on whatever git tab it shows;
-    /// `Some(tab)` switches an open Git panel to `tab` and only hides the right sidebar when
-    /// Git mode and `tab` are already showing.
-    pub(crate) fn toggle_git_panel_tab(&mut self, tab: Option<super::GitTab>) {
-        self.close_settings_page();
-
-        if self.right_sidebar_git_shown() && tab.is_none_or(|tab| self.conv.git_ui.tab == tab) {
-            self.conv.git_ui.open = false;
-            self.persist_right_sidebar_state();
-            self.focus_active_view_next_frame();
-            return;
-        }
-
-        if let Some(tab) = tab {
-            self.conv.git_ui.tab = tab;
-        }
-        self.conv.git_ui.open = true;
-        self.conv.git_ui.mode = super::super::state::RightSidebarMode::Git;
-        self.persist_right_sidebar_state();
-        self.ensure_git_channels();
-        let _ = self.conv.git_ui.tx.as_ref().map(|t| t.send(GitOp::Refresh));
-        self.focus_active_view_next_frame();
-    }
-
     pub(crate) fn bind_git_ctx(&mut self, ctx: &egui::Context) {
         self.conv.git_ctx = ctx.clone();
     }
 
     fn has_git_workspace(&self) -> bool {
-        // Index zero is the hidden scratch workspace while it still exists.
-        !self.conv.no_workspace || self.conv.active_workspace != 0
+        !self.no_project_open()
     }
 
     fn needs_full_git_snapshot(&self) -> bool {
         !self.conv.settings_page.open
-            && (self.right_sidebar_git_shown()
-                || (self.conv.sidebar.open && self.conv.sidebar.mode == SidebarMode::Explorer)
-                || self.conv.diff_view.open
+            && (self.source_control_shown()
+                || self.explorer_shown()
+                || self.patch_in_front().is_some()
                 || self
                     .conv
                     .editor
@@ -86,8 +61,6 @@ impl OxiApp {
             git_ui.commit_gen_error = None;
             self.restore_commit_gen_stash();
             self.conv.git = GitState::default();
-            self.conv.diff_view = Default::default();
-            self.conv.editor.diff_tab_active = false;
             if matches!(
                 self.conv.confirm_prompt,
                 Some(ConfirmAction::GitDiscard { .. } | ConfirmAction::GitForceDeleteBranch { .. })
@@ -167,7 +140,7 @@ impl OxiApp {
             && let Some(wait) = interval.checked_sub(at.elapsed())
         {
             // Only keep a repaint timer running while the user is actively viewing git state;
-            // when the Git panel is closed, the `.git` watcher and focus-gain handle updates.
+            // when Source Control is closed, the `.git` watcher and focus-gain handle updates.
             if full {
                 ctx.request_repaint_after(wait);
             }

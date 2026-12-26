@@ -11,6 +11,7 @@ use eframe::egui::{self, FontId, RichText, Sense, Ui};
 use super::OxiApp;
 use crate::evidence::exec::CmdResult;
 use crate::evidence::{ClaimStatus, EvidenceItem, EvidenceReport, ItemKind};
+use crate::model::ChatId;
 use crate::theme::*;
 
 /// Per-report view state, keyed by the report's turn id.
@@ -115,13 +116,15 @@ fn seconds(ms: u64) -> String {
 }
 
 impl OxiApp {
-    pub(crate) fn render_evidence(&mut self, ui: &mut Ui, report: &EvidenceReport) {
+    /// Render the evidence card of `report`, a turn of `chat`.
+    pub(crate) fn render_evidence(&mut self, ui: &mut Ui, chat: ChatId, report: &EvidenceReport) {
         if report.is_empty() && !report.requested {
             return;
         }
         let entry = self
             .conv
-            .transcript
+            .transcripts
+            .chat_mut(chat)
             .evidence
             .entries
             .entry(report.turn.clone())
@@ -299,9 +302,10 @@ impl OxiApp {
         ui.add_space(12.0);
 
         match action {
-            Some(CardAction::Rerun) => self.rerun_evidence_checks(ui.ctx(), report),
+            Some(CardAction::Rerun) => self.rerun_evidence_checks(ui.ctx(), chat, report),
             Some(CardAction::ToggleOutput(id)) => {
-                if let Some(entry) = self.conv.transcript.evidence.entries.get_mut(&report.turn)
+                let cache = &mut self.conv.transcripts.chat_mut(chat).evidence;
+                if let Some(entry) = cache.entries.get_mut(&report.turn)
                     && !entry.open_outputs.remove(&id)
                 {
                     entry.open_outputs.insert(id);
@@ -316,7 +320,12 @@ impl OxiApp {
         }
     }
 
-    fn rerun_evidence_checks(&mut self, ctx: &egui::Context, report: &EvidenceReport) {
+    fn rerun_evidence_checks(
+        &mut self,
+        ctx: &egui::Context,
+        chat: ChatId,
+        report: &EvidenceReport,
+    ) {
         let checks: Vec<(String, String, PathBuf)> = report
             .checks()
             .filter_map(|c| {
@@ -333,7 +342,8 @@ impl OxiApp {
         }));
         let entry = self
             .conv
-            .transcript
+            .transcripts
+            .chat_mut(chat)
             .evidence
             .entries
             .entry(report.turn.clone())

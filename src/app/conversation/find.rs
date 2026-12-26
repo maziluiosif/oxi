@@ -1,5 +1,4 @@
-//! Cmd/Ctrl+F in the chat: Sublime-style incremental find over the transcript. Typing narrows the
-//! matches at once, Enter / Shift+Enter (or the arrows) step through them, Escape closes. The
+//! Cmd/Ctrl+F in the chat: incremental find over the transcript, in the shared find bar. The
 //! current match is scrolled into view and its message gets a soft accent backdrop.
 //!
 //! Matching works per transcript unit (a prompt, or one agent reply with all its steps): that
@@ -7,48 +6,87 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::model::{AssistantBlock, ChatMessage, MsgRole};
+use crate::text_find::{FindOptions, FindPattern, InvalidPattern};
 use crate::theme::*;
+use crate::ui::find_bar::{FindBar, FindBarState, FindCount, FindOption, ToggleLabel};
 
 use super::super::OxiApp;
+use super::super::state::SessionKey;
 
-const FIELD_ID: &str = "chat_find_field";
-const BAR_W: f32 = 340.0;
-/// Room kept above a revealed match for the bar floating over the transcript top.
-pub(super) const BAR_CLEARANCE: f32 = 56.0;
-
-/// Open find bar state, kept on the transcript.
+/// A chat's search, kept on its transcript. Closing the bar keeps the query and the options.
 #[derive(Default)]
 pub(crate) struct ChatFind {
-    pub query: String,
+    pub bar: FindBarState,
     /// Index into the matches of the current query.
     pub current: usize,
-    pub focus_field: bool,
     /// Scroll the current match into view on the next transcript pass.
     pub reveal: bool,
+    options: FindOptions,
     /// Also search tool calls: names, arguments, output and diffs.
-    pub include_tools: bool,
-    cache: Option<MatchCache>,
+    include_tools: bool,
+    /// Only while the bar is open.
+    search: Option<Search>,
 }
 
-/// Matching unit starts, for the query, chat and transcript fingerprint they were found in.
-struct MatchCache {
+/// What a chat was last searched for, and what matched.
+struct Search {
     query: String,
+    options: FindOptions,
     include_tools: bool,
+    /// Compiled once, also when a reply that streams in is searched again and again.
+    pattern: Result<Arc<FindPattern>, InvalidPattern>,
     chat: (usize, usize),
     fingerprint: u64,
-    matches: Arc<Vec<usize>>,
+    /// Where the matching units start.
+    matches: Vec<usize>,
 }
 
-/// The text a unit is searched by: prompts and the agent's answers. Reasoning stays out, and
-/// so do tool calls unless `include_tools`: they are collapsed, and they would match nearly
-/// every query in a coding chat.
-fn unit_matches(messages: &[ChatMessage], needle: &str, include_tools: bool) -> bool {
+impl ChatFind {
+    pub(crate) fn is_open(&self) -> bool {
+        self.bar.is_open()
+    }
+
+    /// What the open bar searches for, to mark it in the text. `None` while it is invalid.
+    pub(super) fn pattern(&self) -> Option<Arc<FindPattern>> {
+        self.search.as_ref()?.pattern.as_ref().ok().cloned()
+    }
+
+    /// Where the unit of the current match starts.
+    pub(super) fn current_match(&self) -> Option<usize> {
+        self.search.as_ref()?.matches.get(self.current).copied()
+    }
+
+    /// Steps to the next or previous match, around the ends, and scrolls to it.
+    fn step(&mut self, forward: bool) {
+        let total = self.search.as_ref().map_or(0, |last| last.matches.len());
+        if total == 0 {
+            return;
+        }
+        self.current = if forward {
+            (self.current + 1) % total
+        } else {
+            (self.current + total - 1) % total
+        };
+        self.reveal = true;
+    }
+
+    fn close(&mut self) {
+        self.bar.close();
+        self.reveal = false;
+        self.search = None;
+    }
+}
+
+/// Whether `pattern` matches in what a unit is searched by: the source of prompts and of the
+/// agent's answers, one text block at a time. Reasoning stays out, and so do tool calls unless
+/// `include_tools`: they are collapsed, and they would match nearly every query in a coding chat.
+fn unit_matches(messages: &[ChatMessage], pattern: &FindPattern, include_tools: bool) -> bool {
     messages.iter().any(|message| match message.role {
         MsgRole::Assistant => message.blocks.iter().any(|block| match block {
-            AssistantBlock::Answer(text) => contains_ignore_case(text, needle),
+            AssistantBlock::Answer(text) => pattern.is_match(text),
             AssistantBlock::Tool {
                 name,
                 args_summary,
@@ -56,83 +94,95 @@ fn unit_matches(messages: &[ChatMessage], needle: &str, include_tools: bool) -> 
                 diff,
                 ..
             } if include_tools => {
-                contains_ignore_case(name, needle)
-                    || args_summary
-                        .as_deref()
-                        .is_some_and(|args| contains_ignore_case(args, needle))
-                    || contains_ignore_case(output, needle)
-                    || diff
-                        .as_deref()
-                        .is_some_and(|diff| contains_ignore_case(diff, needle))
+                let texts = [
+                    Some(name),
+                    args_summary.as_ref(),
+                    Some(output),
+                    diff.as_ref(),
+                ];
+                let mut texts = texts.into_iter().flatten();
+                texts.any(|text| pattern.is_match(text))
             }
             _ => false,
         }),
-        MsgRole::User => contains_ignore_case(&message.text, needle),
+        MsgRole::User => pattern.is_match(&message.text),
     })
 }
 
-fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        return haystack
-            .as_bytes()
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle));
-    }
-    haystack.to_lowercase().contains(needle_lower)
-}
-
-/// Starts of the units of `units` that contain `query`, in transcript order.
-pub(super) fn matching_units(
+/// Starts of the units of `units` that `pattern` matches in, in transcript order.
+fn matching_units(
     messages: &[ChatMessage],
     units: &[(usize, usize)],
-    query: &str,
+    pattern: &FindPattern,
     include_tools: bool,
 ) -> Vec<usize> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
-    }
     units
         .iter()
-        .filter(|&&(start, end)| unit_matches(&messages[start..end], &needle, include_tools))
+        .filter(|&&(start, end)| unit_matches(&messages[start..end], pattern, include_tools))
         .map(|&(start, _)| start)
         .collect()
 }
 
 impl OxiApp {
-    pub(crate) fn open_chat_find(&mut self) {
-        let find = self
-            .conv
-            .transcript
-            .find
-            .get_or_insert_with(Default::default);
-        find.focus_field = true;
+    /// Open the find bar of the active chat (Cmd/Ctrl+F) on its last query.
+    pub(crate) fn open_chat_find(&mut self, ctx: &egui::Context) {
+        // On the landing view there is no chat to search.
+        let Some(key) = self.current_chat_key() else {
+            return;
+        };
+        self.transcript_mut(key).find.bar.open(ctx, None);
+    }
+
+    /// Open the active chat's find bar on `query`, to show where a search result matched.
+    pub(crate) fn find_in_chat(&mut self, ctx: &egui::Context, query: &str) {
+        let key = self.active_session_key();
+        let find = &mut self.transcript_mut(key).find;
+        find.bar.open(ctx, Some(query.to_owned()));
+        // That search has no options, and is of what was said.
+        find.options = FindOptions::default();
+        find.include_tools = false;
+        find.current = 0;
         find.reveal = true;
     }
 
-    /// Open the find bar on `query`, to show where a search result matched.
-    pub(crate) fn find_in_chat(&mut self, query: &str) {
-        self.open_chat_find();
-        if let Some(find) = self.conv.transcript.find.as_mut() {
-            find.query = query.to_owned();
-            find.current = 0;
+    /// Step through the active chat's matches (Cmd/Ctrl+G) while its find bar is open.
+    pub(crate) fn step_chat_find(&mut self, forward: bool) {
+        if let Some(key) = self.current_chat_key() {
+            self.transcript_mut(key).find.step(forward);
         }
     }
 
-    pub(crate) fn close_chat_find(&mut self) {
-        self.conv.transcript.find = None;
+    /// Escape with the find bar of the chat at `key` open: closes what the bar has open, then the
+    /// bar.
+    pub(crate) fn escape_chat_find(&mut self, ctx: &egui::Context, key: SessionKey) {
+        if self.transcript_mut(key).find.bar.escape(ctx) {
+            self.close_chat_find(key);
+        }
+    }
+
+    /// Close the find bar of the chat at `key`.
+    pub(crate) fn close_chat_find(&mut self, key: SessionKey) {
+        self.transcript_mut(key).find.close();
         self.focus_active_view_next_frame();
     }
 
-    /// The matches of the open find bar, cached until the query or the transcript changes.
-    pub(super) fn chat_find_matches(&mut self, units: &[(usize, usize)]) -> Arc<Vec<usize>> {
-        let wi = self.conv.active_workspace;
-        let si = self.conv.workspaces[wi].active;
+    /// Whether the active chat's find bar is open.
+    #[cfg(test)]
+    pub(crate) fn chat_find_open(&self) -> bool {
+        self.transcript(self.active_session_key())
+            .is_some_and(|transcript| transcript.find.is_open())
+    }
+
+    /// Searches the `units` of the chat at `key` again while its find bar is open, if the query, an
+    /// option or the transcript changed.
+    pub(super) fn search_chat(&mut self, key: SessionKey, units: &[(usize, usize)]) {
+        let (wi, si) = (key.workspace_idx, key.session_idx);
+        let chat = self.session_by_key(key).chat_id;
         let messages = &self.conv.workspaces[wi].sessions[si].messages;
-        let Some(find) = self.conv.transcript.find.as_mut() else {
-            return Arc::default();
-        };
+        let find = &mut self.conv.transcripts.chat_mut(chat).find;
+        if !find.is_open() {
+            return;
+        }
         let fingerprint = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -142,172 +192,89 @@ impl OxiApp {
             }
             hasher.finish()
         };
-        if let Some(cache) = &find.cache
-            && cache.query == find.query
-            && cache.include_tools == find.include_tools
-            && cache.chat == (wi, si)
-            && cache.fingerprint == fingerprint
-        {
-            return Arc::clone(&cache.matches);
-        }
-        let matches = Arc::new(matching_units(
-            messages,
-            units,
-            &find.query,
-            find.include_tools,
-        ));
+        let last = find.search.take().filter(|last| {
+            last.query == find.bar.query
+                && last.options == find.options
+                && last.include_tools == find.include_tools
+        });
+        let pattern = match last {
+            Some(last) if last.chat == (wi, si) && last.fingerprint == fingerprint => {
+                find.search = Some(last);
+                return;
+            }
+            Some(last) => last.pattern,
+            None => FindPattern::new(&find.bar.query, find.options).map(Arc::new),
+        };
+        let matches = match &pattern {
+            Ok(pattern) => matching_units(messages, units, pattern, find.include_tools),
+            Err(InvalidPattern) => Vec::new(),
+        };
         find.current = find.current.min(matches.len().saturating_sub(1));
-        find.cache = Some(MatchCache {
-            query: find.query.clone(),
+        find.search = Some(Search {
+            query: find.bar.query.clone(),
+            options: find.options,
             include_tools: find.include_tools,
+            pattern,
             chat: (wi, si),
             fingerprint,
-            matches: Arc::clone(&matches),
+            matches,
         });
-        matches
     }
 
-    /// The floating bar at the top right of the chat column.
+    /// The find bar of the chat at `key` over its transcript, which shows in `pane`, and in `above`
+    /// with nothing floating over its bottom. `unscrolled` is where the current match is with the
+    /// transcript scrolled all the way up.
     pub(super) fn render_chat_find_bar(
         &mut self,
         ctx: &egui::Context,
-        anchor: egui::Pos2,
-        matches: usize,
+        key: SessionKey,
+        pane: egui::Rect,
+        above: egui::Rect,
+        unscrolled: Option<egui::Rect>,
     ) {
-        let Some(find) = self.conv.transcript.find.as_mut() else {
-            return;
-        };
-        let mut close = false;
-        let mut step: Option<bool> = None;
-        let previous_query = find.query.clone();
-        let previous_tools = find.include_tools;
-        egui::Area::new(egui::Id::new("chat_find_bar"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(anchor)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(c_bg_elevated())
-                    .stroke(egui::Stroke::new(1.0, c_border()))
-                    .corner_radius(RADIUS_CARD)
-                    .shadow(ui.visuals().popup_shadow)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(BAR_W);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = SPACE_XS;
-                            let status = if find.query.trim().is_empty() {
-                                String::new()
-                            } else if matches == 0 {
-                                "No matches".to_string()
-                            } else {
-                                format!("{} of {matches}", find.current + 1)
-                            };
-                            let field_w = BAR_W - 4.0 * 26.0 - 4.0 * SPACE_XS;
-                            let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
-                                ui,
-                                egui::Id::new(FIELD_ID),
-                                &mut find.query,
-                                "Find in chat",
-                                field_w,
-                                76,
-                            );
-                            if !status.is_empty() {
-                                ui.painter().text(
-                                    egui::pos2(field_rect.right() - 8.0, field_rect.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    status,
-                                    egui::FontId::proportional(FS_TINY),
-                                    if matches == 0 {
-                                        c_error_fg()
-                                    } else {
-                                        c_text_faint()
-                                    },
-                                );
-                            }
-                            if std::mem::take(&mut find.focus_field) {
-                                field.request_focus();
-                            }
-                            // A single-line field drops focus on Enter, so check `lost_focus` too.
-                            let (enter, shift, escape) = ui.input(|i| {
-                                (
-                                    i.key_pressed(egui::Key::Enter),
-                                    i.modifiers.shift,
-                                    i.key_pressed(egui::Key::Escape),
-                                )
-                            });
-                            if (field.has_focus() || field.lost_focus()) && enter {
-                                step = Some(!shift);
-                                find.focus_field = true;
-                            }
-                            if (field.has_focus() || field.lost_focus()) && escape {
-                                close = true;
-                            }
-                            let tools = crate::ui::chrome::icon_button_plain(
-                                ui,
-                                ICON_TERMINAL,
-                                26.0,
-                                find.include_tools,
-                            )
-                            .on_hover_text(if find.include_tools {
-                                "Include tool outputs in search (on)"
-                            } else {
-                                "Include tool outputs in search"
-                            });
-                            if tools.clicked() {
-                                find.include_tools = !find.include_tools;
-                                find.focus_field = true;
-                            }
-                            let up = crate::ui::chrome::icon_button_plain(
-                                ui,
-                                ICON_ANGLE_UP,
-                                26.0,
-                                false,
-                            )
-                            .on_hover_text("Previous match  (Shift+Enter)");
-                            if up.clicked() {
-                                step = Some(false);
-                            }
-                            let down = crate::ui::chrome::icon_button_plain(
-                                ui,
-                                ICON_ANGLE_DOWN,
-                                26.0,
-                                false,
-                            )
-                            .on_hover_text("Next match  (Enter)");
-                            if down.clicked() {
-                                step = Some(true);
-                            }
-                            let x =
-                                crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 26.0, false)
-                                    .on_hover_text("Close  (Esc)");
-                            if x.clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-            });
-        if close {
-            self.close_chat_find();
-            return;
+        let transcript = self.transcript_mut(key);
+        let find = &mut transcript.find;
+        // No scrolling gets such a match from under the bar.
+        let stuck = unscrolled.is_some_and(|rect| rect.intersects(find.bar.top_area(pane)));
+        let at_bottom = stuck && above.height() >= find.bar.clearance();
+        let search = find.search.as_ref();
+        let invalid = search.is_some_and(|search| search.pattern.is_err());
+        let total = search.map_or(0, |search| search.matches.len());
+        let [regex, case_sensitive, whole_word] = FindOption::all(&mut find.options);
+        let shown = FindBar {
+            // Each chat's own, so two chats side by side can each show one.
+            id: transcript.scroll_id.with("chat_find_bar"),
+            hint: "Find in chat",
+            pane: if at_bottom { above } else { pane },
+            count: FindCount::new(invalid, find.current, total),
+            options: &mut [
+                regex,
+                case_sensitive,
+                whole_word,
+                FindOption {
+                    label: ToggleLabel::Icon(ICON_TERMINAL),
+                    name: "Include tool outputs",
+                    key: None,
+                    on: &mut find.include_tools,
+                },
+            ],
+            replace: false,
+            at_bottom,
         }
-        let Some(find) = self.conv.transcript.find.as_mut() else {
-            return;
-        };
-        if find.query != previous_query || find.include_tools != previous_tools {
+        .show(ctx, &mut find.bar);
+        if shown.changed {
             // A new query starts from its first match, like Sublime's incremental find.
             find.current = 0;
             find.reveal = true;
         }
-        if let Some(forward) = step
-            && matches > 0
-        {
-            find.current = if forward {
-                (find.current + 1) % matches
-            } else {
-                (find.current + matches - 1) % matches
-            };
-            find.reveal = true;
+        if let Some(forward) = shown.step {
+            // In the matches of what was typed in the same frame.
+            let units = super::transcript_units(&self.session_by_key(key).messages);
+            self.search_chat(key, &units);
+            self.transcript_mut(key).find.step(forward);
+        }
+        if shown.close {
+            self.close_chat_find(key);
         }
     }
 }
@@ -369,6 +336,17 @@ pub(super) fn prompt_preview(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    /// Where the units that contain `query` start, with the options off.
+    fn found(
+        messages: &[ChatMessage],
+        units: &[(usize, usize)],
+        query: &str,
+        include_tools: bool,
+    ) -> Vec<usize> {
+        let pattern = FindPattern::new(query, FindOptions::default()).unwrap();
+        matching_units(messages, units, &pattern, include_tools)
+    }
+
     fn user(text: &str) -> ChatMessage {
         ChatMessage::user(text, &[])
     }
@@ -392,29 +370,20 @@ mod tests {
             reply("Fixed the Median.", "csv is unrelated here"),
         ];
         let units = [(0, 1), (1, 2), (2, 3), (3, 4)];
-        assert_eq!(matching_units(&messages, &units, "csv", false), vec![0, 1]);
-        assert_eq!(
-            matching_units(&messages, &units, "MEDIAN", false),
-            vec![2, 3]
-        );
+        assert_eq!(found(&messages, &units, "csv", false), vec![0, 1]);
+        assert_eq!(found(&messages, &units, "MEDIAN", false), vec![2, 3]);
         assert!(
-            matching_units(&messages, &units, "unrelated", false).is_empty(),
+            found(&messages, &units, "unrelated", false).is_empty(),
             "reasoning is not searched"
         );
-        assert!(matching_units(&messages, &units, "  ", false).is_empty());
-        assert_eq!(
-            matching_units(&messages, &units, "ăș", false),
-            Vec::<usize>::new()
-        );
+        assert!(found(&messages, &units, "", false).is_empty());
+        assert_eq!(found(&messages, &units, "ăș", false), Vec::<usize>::new());
     }
 
     #[test]
     fn non_ascii_text_matches_ignoring_case() {
         let messages = vec![user("Rezolvă Ștergerea ultimei litere")];
-        assert_eq!(
-            matching_units(&messages, &[(0, 1)], "ștergerea", false),
-            vec![0]
-        );
+        assert_eq!(found(&messages, &[(0, 1)], "ștergerea", false), vec![0]);
     }
 
     fn tool_reply(answer: &str, name: &str, args: &str, output: &str) -> ChatMessage {
@@ -451,18 +420,18 @@ mod tests {
         let units = [(0, 1), (1, 2)];
         for query in ["42 passed", "cargo test", "BASH", "parse_config"] {
             assert!(
-                matching_units(&messages, &units, query, false).is_empty(),
+                found(&messages, &units, query, false).is_empty(),
                 "{query} matched without tools"
             );
             assert_eq!(
-                matching_units(&messages, &units, query, true),
+                found(&messages, &units, query, true),
                 vec![1],
                 "{query} missed with tools"
             );
         }
         // Answers and prompts match either way.
-        assert_eq!(matching_units(&messages, &units, "green", false), vec![1]);
-        assert_eq!(matching_units(&messages, &units, "run the", true), vec![0]);
+        assert_eq!(found(&messages, &units, "green", false), vec![1]);
+        assert_eq!(found(&messages, &units, "run the", true), vec![0]);
     }
 
     #[test]

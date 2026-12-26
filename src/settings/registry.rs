@@ -121,12 +121,10 @@ pub const HIDDEN: &[(&str, &str)] = &[
         "shell scripts run in new work trees: edit them in Settings",
     ),
     ("sidebar_width", "window layout"),
-    ("terminal_height", "window layout"),
-    ("terminal_open", "window layout"),
-    ("git_open", "window layout"),
-    ("git_width", "window layout"),
-    ("browser_panel_open", "window layout"),
-    ("browser_panel_width", "window layout"),
+    ("right_sidebar_open", "window layout"),
+    ("right_sidebar_width", "window layout"),
+    ("right_sidebar_tab", "window layout"),
+    ("layout_v1_migrated", "window layout"),
     ("assistant_cron_retiring", "assistant hub internals"),
     ("assistant_primary_probe", "assistant hub internals"),
     (
@@ -242,7 +240,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("browser_backend", "engine of the built-in browser"),
     (
         "browser_auto_open",
-        "show the browser panel when an agent browses",
+        "bring agents' pages to the front while the view is split",
     ),
     (
         "browser_binary_path",

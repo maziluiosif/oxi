@@ -47,12 +47,8 @@ fn tool_in_flight(reply: &ChatMessage) -> bool {
 }
 
 impl OxiApp {
-    /// How long the active chat's running turn has been silent, once worth mentioning.
-    pub(super) fn active_stall(&self) -> Option<Duration> {
-        self.stall_for(self.active_session_key())
-    }
-
-    /// The same for any chat: the sidebar shows it on chats running in the background.
+    /// How long the running turn of the chat at `key` has been silent, once worth mentioning:
+    /// in its transcript, and in the sidebar for chats running in the background.
     pub(crate) fn stall_for(&self, key: SessionKey) -> Option<Duration> {
         let run = self.run_state(key)?;
         // An approval prompt is the agent waiting on the user, not the other way round.
@@ -67,7 +63,8 @@ impl OxiApp {
     }
 
     /// "No updates from the agent for 2m 10s  Stop  Continue", in place of "Working".
-    pub(super) fn render_stall_notice(&mut self, ui: &mut Ui, quiet: Duration) {
+    /// Under the transcript of the chat at `key`.
+    pub(super) fn render_stall_notice(&mut self, ui: &mut Ui, key: SessionKey, quiet: Duration) {
         // The label counts seconds.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let mut stop = false;
@@ -93,7 +90,6 @@ impl OxiApp {
                 .clicked();
         });
         ui.add_space(SPACE_SM);
-        let key = self.active_session_key();
         if stop || nudge {
             self.stop_agent_run(key);
         }
@@ -115,6 +111,7 @@ impl OxiApp {
     pub(super) fn render_background_wait_notice(
         &mut self,
         ui: &mut Ui,
+        key: SessionKey,
         tools: &[crate::agent::acp::BackgroundTool],
     ) {
         let Some(first) = tools.first() else {
@@ -160,7 +157,6 @@ impl OxiApp {
         });
         ui.add_space(SPACE_SM);
         if stop {
-            let key = self.active_session_key();
             let acp_key = self.acp_session_key(key);
             self.acp.stop(&acp_key);
         }

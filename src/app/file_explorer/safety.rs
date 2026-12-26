@@ -1,46 +1,72 @@
-//! Guard document loss at tab close, reload, and application exit.
+//! Guard document loss at tab close, reload, and application exit. Quitting keeps unsaved
+//! files and untitled buffers as drafts (`hot_exit.rs`): it asks only about what no draft can
+//! keep, and about settings that could not be saved.
+
+use crate::ui::scrollbar::ScrollAreaExt as _;
+use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText};
 
 use super::super::{
     OxiApp,
-    state::{EditorDocument, EditorPrompt, SidebarMode},
+    layout::{Command, ConfirmItem},
+    state::{EditorDocument, EditorPrompt},
 };
 use crate::theme::*;
 use crate::ui::chrome::{ghost_button, primary_button};
 
-fn dirty_document_in_prompt(document: &EditorDocument, prompt: &EditorPrompt) -> bool {
-    document.is_dirty() && (!matches!(prompt, EditorPrompt::CloseAll) || !document.pinned)
-}
-
 impl OxiApp {
-    pub(crate) fn request_close_editor_tab(&mut self, index: usize) {
-        if self.conv.editor.documents[index].is_scratchpad {
-            self.autosave_scratchpad(index);
-        }
-        let document = &self.conv.editor.documents[index];
-        if document.is_dirty() {
-            self.conv.editor.prompt = Some(EditorPrompt::Close(document.path.clone()));
-        } else {
-            self.close_editor_document(index);
-        }
+    /// Whether the prompt asks about `document`: a dirty one, unless Close All leaves it.
+    fn dirty_document_in_prompt(&self, document: &EditorDocument, prompt: &EditorPrompt) -> bool {
+        document.is_dirty()
+            && (!matches!(prompt, EditorPrompt::CloseAll) || !self.document_pinned(document))
     }
 
-    /// Close every unpinned editor tab, including the git diff tab; unsaved documents ask first.
+    /// Whether a pinned tab shows `document` (its file's tab, or a diff of it), so Close All
+    /// leaves it.
+    fn document_pinned(&self, document: &EditorDocument) -> bool {
+        let wi = self.conv.active_workspace;
+        let root = self.layout_root(wi);
+        let Some(layout) = self.layouts.store.layout(&root) else {
+            return false;
+        };
+        let key = super::file_tabs::document_key(document);
+        let doc = key.document();
+        layout
+            .groups()
+            .into_iter()
+            .filter_map(|group| layout.group(group))
+            .flat_map(|group| group.tabs().iter().copied())
+            .filter(|&tab| self.tab_pinned(wi, tab))
+            .any(|tab| {
+                layout.tab(tab).is_some_and(|t| {
+                    *t.key() == key || (doc.is_some() && t.key().document() == doc)
+                })
+            })
+    }
+
+    /// Close every unpinned editor tab, diff and commit tabs included; unsaved documents ask first
+    /// (Save all / Don't save / Cancel).
     pub(crate) fn request_close_all_editor_tabs(&mut self) {
-        for index in 0..self.conv.editor.documents.len() {
-            if !self.conv.editor.documents[index].pinned
-                && self.conv.editor.documents[index].is_scratchpad
-            {
-                self.autosave_scratchpad(index);
-            }
+        // A connecting remote's saved tabs are not on screen yet: nothing to close.
+        if self.active_layout().is_none() {
+            return;
+        }
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|d| d.is_scratchpad && !self.document_pinned(d))
+        {
+            self.autosave_scratchpad(index);
         }
         if self
             .conv
             .editor
             .documents
             .iter()
-            .any(|d| !d.pinned && d.is_dirty())
+            .any(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
         {
             self.conv.editor.prompt = Some(EditorPrompt::CloseAll);
         } else {
@@ -48,25 +74,33 @@ impl OxiApp {
         }
     }
 
+    /// Closes every unpinned editor tab, the user having answered for the unsaved ones: the
+    /// layout's Close All, which also closes the tabs whose file has not loaded yet and asks
+    /// again about files that got unsaved changes meanwhile.
     fn close_all_editor_documents(&mut self) {
-        if self.conv.diff_view.open {
-            self.close_editor_git_diff();
-        }
-        let active_is_pinned = self.conv.editor.active_document().is_some_and(|d| d.pinned);
-        if !active_is_pinned {
-            self.conv.editor.markdown_preview_active = false;
-        }
-        for index in (0..self.conv.editor.documents.len()).rev() {
-            if !self.conv.editor.documents[index].pinned {
-                self.close_editor_document(index);
-            }
-        }
+        let confirmed = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+            .filter_map(|d| super::file_tabs::document_key(d).document())
+            .map(ConfirmItem::UnsavedDocument)
+            .collect();
+        self.request_close_tabs(Command::CloseEditorTabs { confirmed });
     }
 
-    /// Save the dirty documents covered by the prompt, stopping on the first failure.
+    /// Save the dirty documents covered by the prompt, stopping on the first failure. Quitting
+    /// covers those no draft keeps, in every worktree. Untitled buffers ask where they go first.
     fn save_dirty_editor_documents(&mut self, prompt: &EditorPrompt) -> bool {
+        if matches!(prompt, EditorPrompt::Exit) {
+            return self.save_documents_lost_on_quit();
+        }
+        if !self.save_untitled_documents() {
+            return false;
+        }
         for index in 0..self.conv.editor.documents.len() {
-            if !dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
+            if !self.dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
                 continue;
             }
             if self.conv.editor.documents[index].is_scratchpad {
@@ -85,29 +119,129 @@ impl OxiApp {
         true
     }
 
+    /// Asks where each unsaved untitled buffer Close All covers goes and saves it there,
+    /// stopping when one is not saved.
+    fn save_untitled_documents(&mut self) -> bool {
+        let wi = self.conv.active_workspace;
+        let untitled: Vec<u32> = self
+            .documents_of(wi)
+            .iter()
+            .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+            .filter_map(|d| d.untitled)
+            .collect();
+        untitled
+            .into_iter()
+            .all(|n| self.save_untitled_or_say(wi, n))
+    }
+
+    /// Saves untitled buffer `n` of workspace `wi` where the user says. `false`, with the error
+    /// in the editor, when it was not saved.
+    fn save_untitled_or_say(&mut self, wi: usize, n: u32) -> bool {
+        if self.save_untitled(wi, n) {
+            return true;
+        }
+        if self.conv.editor.error.is_none() {
+            self.conv.editor.error = Some(format!(
+                "{} was not saved. Cancel to review it.",
+                super::untitled::untitled_name(n)
+            ));
+        }
+        false
+    }
+
+    /// The unsaved documents quitting would lose, in every worktree, by workspace.
+    fn documents_lost_on_quit(&self) -> Vec<(usize, &EditorDocument)> {
+        (0..self.conv.workspaces.len())
+            .flat_map(|wi| {
+                self.documents_of(wi)
+                    .iter()
+                    .filter(move |d| self.lost_on_quit(wi, d))
+                    .map(move |d| (wi, d))
+            })
+            .collect()
+    }
+
+    /// Saves the documents quitting would lose, stopping on the first failure. Untitled buffers
+    /// ask where they go.
+    fn save_documents_lost_on_quit(&mut self) -> bool {
+        let lost: Vec<(usize, PathBuf, Option<u32>)> = self
+            .documents_lost_on_quit()
+            .into_iter()
+            .map(|(wi, d)| (wi, d.path.clone(), d.untitled))
+            .collect();
+        let mut saved_parked = false;
+        for (wi, path, untitled) in lost {
+            if let Some(n) = untitled {
+                if !self.save_untitled_or_say(wi, n) {
+                    return false;
+                }
+                continue;
+            }
+            if wi == self.conv.active_workspace {
+                let Some(index) = self
+                    .conv
+                    .editor
+                    .documents
+                    .iter()
+                    .position(|d| d.path == path)
+                else {
+                    continue;
+                };
+                if self.conv.editor.documents[index].is_scratchpad {
+                    self.autosave_scratchpad(index);
+                    if self.conv.editor.documents[index].is_dirty() {
+                        return false;
+                    }
+                } else if let Err(error) = self.save_editor_document(index, false) {
+                    self.conv.editor.error = Some(format!(
+                        "{}: {error} Cancel to review this file.",
+                        path.display()
+                    ));
+                    return false;
+                }
+                continue;
+            }
+            let root_path = &self.conv.workspaces[wi].root_path;
+            let editor = &mut self.conv.editor;
+            let Some(document) = editor
+                .parked_documents
+                .get_mut(root_path)
+                .and_then(|parked| parked.documents.iter_mut().find(|d| d.path == path))
+            else {
+                continue;
+            };
+            super::editor_prefs::tidy_document(&self.conv.settings.editor, document);
+            if let Err(error) = document.save_to_disk(false) {
+                editor.error = Some(format!(
+                    "{}: {error} Cancel, then open its work tree to review this file.",
+                    path.display()
+                ));
+                return false;
+            }
+            saved_parked = true;
+        }
+        if saved_parked && let Some(tx) = &self.conv.git_ui.tx {
+            let _ = tx.send(crate::git::GitOp::Refresh);
+        }
+        true
+    }
+
     /// Drop a tab and focus the remaining document or the chat composer.
     fn close_editor_document(&mut self, index: usize) {
-        self.conv.editor.remove_document(index);
+        self.drop_document(index);
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
-        } else if self.conv.editor.documents.is_empty()
-            // The search results stay up: they are how the user moves to the next file.
-            && self.conv.sidebar.mode != SidebarMode::Search
-            && !(self.conv.editor.diff_tab_active
-                && self.conv.diff_view.open
-                && self.conv.git.diff.is_some())
-        {
-            self.conv.sidebar.mode = SidebarMode::Chats;
+        } else if self.conv.editor.documents.is_empty() && !self.editor_in_front() {
             self.focus_active_view_next_frame();
         }
     }
 
-    pub(super) fn request_reload_editor_file(&mut self) {
-        if let Some(document) = self.conv.editor.active_document() {
+    pub(super) fn request_reload_editor_file(&mut self, index: usize) {
+        if let Some(document) = self.conv.editor.documents.get(index) {
             if document.is_dirty() {
                 self.conv.editor.prompt = Some(EditorPrompt::Reload(document.path.clone()));
             } else {
-                self.reload_active_editor_file();
+                self.reload_editor_file(index);
             }
         }
     }
@@ -119,10 +253,21 @@ impl OxiApp {
         if closing && self.settings_dirty() {
             self.save_settings_page();
         }
-        if closing
-            && !self.conv.editor.allow_exit
-            && (self.conv.editor.documents.iter().any(|d| d.is_dirty()) || self.settings_dirty())
+        if !closing || self.conv.editor.allow_exit {
+            return;
+        }
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|d| d.is_scratchpad)
         {
+            self.autosave_scratchpad(index);
+        }
+        // Unsaved files and untitled buffers are kept as drafts (hot exit); only what no draft
+        // keeps asks.
+        if !self.documents_lost_on_quit().is_empty() || self.settings_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.conv.editor.prompt = Some(EditorPrompt::Exit);
         }
@@ -165,7 +310,7 @@ impl OxiApp {
             ),
             EditorPrompt::Exit => (
                 "Save before quitting?",
-                "Open files or settings have unsaved changes. Save them before closing oxi.".into(),
+                "These have unsaved changes oxi can't keep until it starts again. Save them before closing oxi.".into(),
                 "Save all & quit",
                 Some("Quit without saving"),
             ),
@@ -191,14 +336,23 @@ impl OxiApp {
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical()
                             .max_height(140.0)
-                            .show(ui, |ui| {
-                                for document in self
-                                    .conv
-                                    .editor
-                                    .documents
-                                    .iter()
-                                    .filter(|d| dirty_document_in_prompt(d, &prompt))
-                                {
+                            .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
+                                // Quitting covers what no draft keeps, in every worktree.
+                                let documents: Vec<&EditorDocument> = match prompt {
+                                    EditorPrompt::Exit => self
+                                        .documents_lost_on_quit()
+                                        .into_iter()
+                                        .map(|(_, d)| d)
+                                        .collect(),
+                                    _ => self
+                                        .conv
+                                        .editor
+                                        .documents
+                                        .iter()
+                                        .filter(|d| self.dirty_document_in_prompt(d, &prompt))
+                                        .collect(),
+                                };
+                                for document in documents {
                                     ui.label(
                                         RichText::new(document.path.display().to_string())
                                             .size(FS_SMALL)
@@ -286,7 +440,18 @@ impl OxiApp {
         match prompt {
             EditorPrompt::Close(path) => {
                 if save {
-                    if self.conv.editor.documents[index].is_scratchpad {
+                    if let Some(n) = self.conv.editor.documents[index].untitled {
+                        let wi = self.conv.active_workspace;
+                        let Some(target) = self.ask_where_to_save(wi, n) else {
+                            // The dialog was cancelled, and so is the close.
+                            self.conv.editor.prompt = None;
+                            return;
+                        };
+                        if let Err(error) = self.write_untitled(index, &target) {
+                            self.conv.editor.error = Some(error);
+                            return;
+                        }
+                    } else if self.conv.editor.documents[index].is_scratchpad {
                         self.autosave_scratchpad(index);
                         if self.conv.editor.documents[index].is_dirty() {
                             return;
@@ -305,8 +470,8 @@ impl OxiApp {
                 self.close_editor_document(index);
             }
             EditorPrompt::Reload(_) => {
-                self.conv.editor.active = Some(index);
-                self.reload_active_editor_file();
+                self.show_document(index);
+                self.reload_editor_file(index);
                 if self.conv.editor.error.is_some() {
                     return;
                 }

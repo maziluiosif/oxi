@@ -21,6 +21,7 @@ use super::{AcpSetOption, commands, session_info};
 use crate::agent::approval::{ApprovalDecision, ApprovalPolicy};
 use crate::agent::events::AgentEvent;
 use crate::agent::steer::SteerInbox;
+use crate::browser::chat_identity::{CHAT_ENV, ChatIdentity};
 #[cfg(unix)]
 use crate::model::ToolStatus;
 use crate::model::{AssistantBlock, MsgRole};
@@ -85,7 +86,10 @@ fn codex_args_inject_oxi_and_user_mcp_servers() {
         &servers,
         Some(dir.path()),
         None,
+        Some(&ChatIdentity::new("/chats/a.jsonl#lead", dir.path())),
     );
+    let env = args.iter().find(|a| a.contains(CHAT_ENV)).unwrap();
+    assert!(env.contains("/chats/a.jsonl") && !env.contains("#lead"));
     assert_eq!(args[0], "app-server");
     assert!(args.contains(&"--stdio".to_string()));
     assert!(args.iter().any(|a| a == "model_verbosity=low"));
@@ -125,7 +129,7 @@ fn codex_runs_oxi_and_computer_use_tools_without_asking_but_not_user_servers() {
         ..Default::default()
     }];
     servers.extend(crate::computer_use::server_config());
-    let args = codex_native::build_codex_args(&[], &servers, Some(dir.path()), None);
+    let args = codex_native::build_codex_args(&[], &servers, Some(dir.path()), None, None);
     let approved = |name: &str| {
         args.iter()
             .any(|a| *a == format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""))
@@ -139,7 +143,7 @@ fn codex_runs_oxi_and_computer_use_tools_without_asking_but_not_user_servers() {
 fn codex_assistant_tools_are_preapproved() {
     let dir = TempDir::new("oxi-codex-assistant");
     crate::assistant::write_note(dir.path(), "Now").unwrap();
-    let args = codex_native::build_codex_args(&[], &[], None, Some(dir.path()));
+    let args = codex_native::build_codex_args(&[], &[], None, Some(dir.path()), None);
     assert!(
         args.iter()
             .any(|a| a == "mcp_servers.oxi.default_tools_approval_mode=\"approve\"")
@@ -291,10 +295,21 @@ fn claude_args_and_mcp_config_include_oxi_and_user_servers() {
             ..Default::default()
         },
     ];
-    let path = claude_native::write_claude_mcp_config(dir.path(), &servers, Some(dir.path()), None)
-        .unwrap();
+    let path = claude_native::write_claude_mcp_config(
+        dir.path(),
+        &servers,
+        Some(dir.path()),
+        None,
+        Some(&ChatIdentity::new("/chats/a.jsonl", dir.path())),
+    )
+    .unwrap();
     let cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(cfg["mcpServers"]["oxi"]["args"], json!(["acp-todo-mcp"]));
+    let chat = cfg["mcpServers"]["oxi"]["env"][CHAT_ENV].as_str().unwrap();
+    assert_eq!(
+        ChatIdentity::from_json(&serde_json::from_str(chat).unwrap()),
+        Ok(Some(ChatIdentity::new("/chats/a.jsonl", dir.path())))
+    );
     assert_eq!(cfg["mcpServers"]["fs"]["env"]["FOO"], "bar");
     assert_eq!(
         cfg["mcpServers"]["docs"]["headers"]["Authorization"],

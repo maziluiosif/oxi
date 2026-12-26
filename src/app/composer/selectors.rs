@@ -9,20 +9,23 @@
 //! Glyphs say what each control is, so "Auto" can't be read as either of them. Any other option
 //! an ACP agent advertises still gets its own dropdown or switch, as it lists it.
 
-use eframe::egui::Ui;
+use std::sync::Arc;
+
+use eframe::egui::{Id, Ui};
 use serde_json::{Value, json};
 
 use crate::agent::acp::config_options::{self, AcpConfigKind, AcpConfigOption};
 use crate::app::composer_helpers::short_model_label;
 use crate::app::task_runner::spawn_async_task;
-use crate::settings::LlmProviderKind;
+use crate::model::ChatId;
+use crate::settings::{LlmProviderKind, ProviderConfig};
 use crate::theme::{
     ICON_ASTERISK, ICON_BOLT, ICON_BRAIN, ICON_LOCK, ICON_LOCK_OPEN, ICON_PENCIL, ICON_SHIELD,
 };
 use crate::ui::model_picker::{ModelPicker, PickerEvent, PickerModel, PickerProvider};
 use crate::ui::select_menu::{SelectMenu, SelectOption, labeled_switch};
 
-use super::super::OxiApp;
+use super::super::{OxiApp, SessionKey, composers};
 use super::composer_provider_groups;
 
 /// Widest the thinking-level dropdown gets.
@@ -60,13 +63,12 @@ enum ComposerSelector {
 }
 
 /// The id of the dropdown list `control` opens.
-fn selector_popup_id(control: &ComposerSelector, options: &[AcpConfigOption]) -> eframe::egui::Id {
-    use crate::ui::select_menu::popup_id;
-    match control {
-        ComposerSelector::Agent(index) => popup_id(("agent_option", &options[*index].id)),
-        ComposerSelector::Effort => popup_id("effort"),
-        ComposerSelector::Permission => popup_id("permission"),
-    }
+fn selector_popup_id(control: &ComposerSelector, agent: &ChatAgent) -> Id {
+    crate::ui::select_menu::popup_id(match control {
+        ComposerSelector::Agent(index) => agent.option_selector(&agent.options[*index]),
+        ComposerSelector::Effort => agent.selector("effort"),
+        ComposerSelector::Permission => agent.selector("permission"),
+    })
 }
 
 /// The agent's fast-mode switch, shown as the thinking picker's "Speed" section.
@@ -155,9 +157,9 @@ fn native_bypass_value(option: &AcpConfigOption) -> Option<String> {
     })
 }
 
-/// Where a failed agent-option change leaves its error for the UI thread.
-fn option_error_id() -> eframe::egui::Id {
-    eframe::egui::Id::new("composer_agent_option_error")
+/// Where a failed agent-option change of `chat` leaves its error for the UI thread.
+fn option_error_id(chat: ChatId) -> Id {
+    Id::new(("composer_agent_option_error", chat))
 }
 
 /// The agent option that holds its plan mode, which oxi drives through its own plan toggle.
@@ -198,7 +200,7 @@ fn agent_option_label(option: &AcpConfigOption, plan_on: bool) -> String {
 /// Show `value` as the current choice of the option `is_option` matches, when the agent offers
 /// it — the launch sets it the same way (`set_matching_config_option`).
 fn with_launch_choice(
-    options: &mut std::sync::Arc<Vec<AcpConfigOption>>,
+    options: &mut Arc<Vec<AcpConfigOption>>,
     is_option: fn(&AcpConfigOption) -> bool,
     value: &str,
 ) {
@@ -210,19 +212,60 @@ fn with_launch_choice(
     }) else {
         return;
     };
-    if let AcpConfigKind::Select { current, .. } = &mut std::sync::Arc::make_mut(options)[i].kind {
+    if let AcpConfigKind::Select { current, .. } = &mut Arc::make_mut(options)[i].kind {
         *current = value.to_owned();
     }
 }
 
+/// What the ids of the dropdowns in `chat`'s composer start from.
+pub(in crate::app) fn selectors_id(chat: ChatId) -> Id {
+    composers::input_id(chat).with("selectors")
+}
+
+/// The agent of the chat a composer is drawn for: what its selectors show.
+struct ChatAgent {
+    key: SessionKey,
+    kind: LlmProviderKind,
+    /// The provider's settings, with the chat's own model and effort.
+    config: ProviderConfig,
+    /// What the agent offers to set; empty for other providers.
+    options: Arc<Vec<AcpConfigOption>>,
+    /// Its dropdowns' ids come from this: two composers can be on screen.
+    selectors: Id,
+}
+
+impl ChatAgent {
+    fn selector(&self, name: &str) -> Id {
+        self.selectors.with(name)
+    }
+
+    fn option_selector(&self, option: &AcpConfigOption) -> Id {
+        self.selectors.with(("agent_option", &option.id))
+    }
+}
+
 impl OxiApp {
-    /// Config options the active chat's ACP agent advertised, once it has been started.
-    fn active_agent_options(&self) -> Option<std::sync::Arc<Vec<AcpConfigOption>>> {
-        let cfg = self.conv.settings.active_config();
+    fn chat_agent(&self, key: SessionKey) -> ChatAgent {
+        let config = self.chat_provider_config(key);
+        ChatAgent {
+            key,
+            kind: config.provider,
+            options: self.agent_options(key, &config).unwrap_or_default(),
+            config,
+            selectors: selectors_id(self.session_by_key(key).chat_id),
+        }
+    }
+
+    /// Config options the ACP agent of the chat at `key` advertised, once it has been started.
+    fn agent_options(
+        &self,
+        key: SessionKey,
+        cfg: &ProviderConfig,
+    ) -> Option<Arc<Vec<AcpConfigOption>>> {
         if !cfg.is_acp() {
             return None;
         }
-        let session_key = self.acp_session_key(self.active_session_key());
+        let session_key = self.acp_session_key(key);
         let command_line = cfg.effective_acp_command();
         config_options::options(&session_key, &command_line)
             .or_else(|| {
@@ -244,22 +287,23 @@ impl OxiApp {
     /// The model picker (provider and model in one), then thinking level, permissions and any
     /// other option the agent offers. Each hugs its label up to a cap; when the bar is too
     /// narrow the least important ones move into a `···` menu, and the model picker truncates.
-    pub(super) fn render_model_selector(&mut self, ui: &mut Ui) {
+    pub(super) fn render_model_selector(&mut self, ui: &mut Ui, key: SessionKey) {
+        let chat = self.session_by_key(key).chat_id;
         if let Some(error) = ui
             .ctx()
-            .data_mut(|d| d.remove_temp::<String>(option_error_id()))
+            .data_mut(|d| d.remove_temp::<String>(option_error_id(chat)))
         {
-            self.notify_composer(error);
+            self.notify_chat(key, error);
         }
         let budget = ui.available_width();
         if budget < 24.0 {
             return;
         }
-        let options = self.active_agent_options().unwrap_or_default();
-        let model_label = self.model_button_label(&options);
+        let agent = self.chat_agent(key);
+        let model_label = self.model_button_label(&agent);
         let roomy = SelectorCaps::ROOMY;
         let mut caps = SelectorCaps::COMPACT;
-        let mut controls = self.selector_controls(ui, &options, roomy);
+        let mut controls = self.selector_controls(ui, &agent, roomy);
         let roomy_model_w = crate::ui::model_picker::button_width(ui, &model_label, roomy.model_w);
         if controls
             .iter()
@@ -270,7 +314,7 @@ impl OxiApp {
         {
             caps = roomy;
         } else {
-            controls = self.selector_controls(ui, &options, caps);
+            controls = self.selector_controls(ui, &agent, caps);
         }
         let model_min = budget.min(MODEL_MIN);
         let mut hidden_controls = Vec::new();
@@ -318,25 +362,25 @@ impl OxiApp {
                     caps.model_w
                 },
             );
-        self.render_model_picker(ui, &options, &model_label, model_width);
+        self.render_model_picker(ui, &agent, &model_label, model_width);
         let compact = caps.model_w < roomy.model_w;
         for (control, width, _) in controls {
             match control {
                 ComposerSelector::Agent(index) => {
-                    self.render_agent_options(ui, std::slice::from_ref(&options[index]), width)
+                    self.render_agent_option(ui, &agent, &agent.options[index], width)
                 }
-                ComposerSelector::Effort => self.render_effort_selector(ui, &options, compact),
+                ComposerSelector::Effort => self.render_effort_selector(ui, &agent, compact),
                 ComposerSelector::Permission => {
-                    self.render_permission_selector(ui, &options, compact)
+                    self.render_permission_selector(ui, &agent, compact)
                 }
             }
         }
         if hidden_controls.is_empty() {
             return;
         }
-        let child_popups: Vec<eframe::egui::Id> = hidden_controls
+        let child_popups: Vec<Id> = hidden_controls
             .iter()
-            .map(|(control, _)| selector_popup_id(control, &options))
+            .map(|(control, _)| selector_popup_id(control, &agent))
             .collect();
         crate::ui::select_menu::overflow_menu(
             ui,
@@ -347,16 +391,15 @@ impl OxiApp {
             |ui| {
                 for (control, width) in hidden_controls.into_iter().rev() {
                     match control {
-                        ComposerSelector::Agent(index) => self.render_agent_options(
+                        ComposerSelector::Agent(index) => self.render_agent_option(
                             ui,
-                            std::slice::from_ref(&options[index]),
+                            &agent,
+                            &agent.options[index],
                             width.max(120.0),
                         ),
-                        ComposerSelector::Effort => {
-                            self.render_effort_selector(ui, &options, false)
-                        }
+                        ComposerSelector::Effort => self.render_effort_selector(ui, &agent, false),
                         ComposerSelector::Permission => {
-                            self.render_permission_selector(ui, &options, false)
+                            self.render_permission_selector(ui, &agent, false)
                         }
                     }
                 }
@@ -369,12 +412,12 @@ impl OxiApp {
     fn selector_controls(
         &self,
         ui: &Ui,
-        options: &[AcpConfigOption],
+        agent: &ChatAgent,
         caps: SelectorCaps,
     ) -> Vec<(ComposerSelector, f32, u8)> {
         let compact = caps.model_w < SelectorCaps::ROOMY.model_w;
         let mut controls = Vec::new();
-        if let Some((label, _, _)) = self.permission_state(options) {
+        if let Some((label, _, _)) = self.permission_state(agent) {
             let label = if compact { short_level(&label) } else { label };
             let width = crate::ui::select_menu::select_button_width_with_icon(
                 ui,
@@ -387,7 +430,7 @@ impl OxiApp {
             );
             controls.push((ComposerSelector::Permission, width, 3));
         }
-        if let Some(label) = self.effort_label(options) {
+        if let Some(label) = self.effort_label(agent) {
             let label = if compact { short_level(&label) } else { label };
             let width = crate::ui::select_menu::select_button_width_with_icon(
                 ui,
@@ -396,14 +439,14 @@ impl OxiApp {
             );
             controls.push((ComposerSelector::Effort, width, 2));
         }
-        for (index, option) in options.iter().enumerate() {
+        for (index, option) in agent.options.iter().enumerate() {
             if has_own_picker(option) {
                 continue;
             }
             let width = match &option.kind {
                 AcpConfigKind::Select { .. } => crate::ui::select_menu::select_button_width(
                     ui,
-                    &agent_option_label(option, self.plan_mode_on()),
+                    &agent_option_label(option, self.plan_mode_on(agent.key)),
                     agent_option_width(option, caps.model_w),
                 ),
                 AcpConfigKind::Boolean(_) => {
@@ -428,29 +471,21 @@ impl OxiApp {
 
     /// What the model button says: the model's display name, the Router's strategy or the
     /// Orchestrator's lead.
-    fn model_button_label(&self, options: &[AcpConfigOption]) -> String {
-        let kind = self.conv.settings.active_provider;
-        match kind {
-            LlmProviderKind::Router => {
-                let strategy = crate::settings::RouterStrategy::from_id(
-                    &self
-                        .conv
-                        .settings
-                        .provider(LlmProviderKind::Router)
-                        .model_id,
-                );
-                format!("Router \u{00b7} {}", strategy.label())
-            }
+    fn model_button_label(&self, agent: &ChatAgent) -> String {
+        let id = &agent.config.model_id;
+        match agent.kind {
+            LlmProviderKind::Router => format!(
+                "Router \u{00b7} {}",
+                crate::settings::RouterStrategy::from_id(id).label()
+            ),
             LlmProviderKind::Orchestrator => format!(
                 "Lead \u{00b7} {}",
                 super::composer_provider_label(self.conv.settings.orchestrator.lead_provider)
             ),
-            _ => {
-                if let Some(option) = options.iter().find(|o| o.is_model()) {
-                    return agent_option_label(option, false);
-                }
-                let id = &self.conv.settings.active_config().model_id;
-                if id.trim().is_empty() {
+            kind => {
+                if let Some(option) = agent.options.iter().find(|o| o.is_model()) {
+                    agent_option_label(option, false)
+                } else if id.trim().is_empty() {
                     super::composer_provider_label(kind).to_string()
                 } else {
                     short_model_label(id, 64)
@@ -460,14 +495,17 @@ impl OxiApp {
     }
 
     /// The providers in the picker's rail: the configured ones in Settings order, plus the
-    /// active one.
-    fn picker_providers(&self, ctx: &eframe::egui::Context) -> Vec<LlmProviderKind> {
+    /// `active` one, which the chat uses.
+    fn picker_providers(
+        &self,
+        ctx: &eframe::egui::Context,
+        active: LlmProviderKind,
+    ) -> Vec<LlmProviderKind> {
         let configured = self.cached_configured_providers(ctx);
         let mut kinds: Vec<LlmProviderKind> = composer_provider_groups(&configured)
             .into_iter()
             .flat_map(|(_, providers)| providers)
             .collect();
-        let active = self.conv.settings.active_provider;
         if !kinds.contains(&active) {
             kinds.insert(0, active);
         }
@@ -478,9 +516,15 @@ impl OxiApp {
     fn picker_models_for(
         &self,
         kind: LlmProviderKind,
-        active_options: &[AcpConfigOption],
+        agent: &ChatAgent,
     ) -> Vec<(String, String, String, bool)> {
         let settings = self.effective_provider_settings();
+        // The chat's own agent has the chat's model, whatever the settings have.
+        let config = if kind == agent.kind {
+            &agent.config
+        } else {
+            settings.provider(kind)
+        };
         match kind {
             LlmProviderKind::Router => {
                 return crate::settings::RouterStrategy::ALL
@@ -497,7 +541,7 @@ impl OxiApp {
             }
             LlmProviderKind::Orchestrator => {
                 let mut leads: Vec<LlmProviderKind> = self
-                    .picker_providers(&self.conv.git_ctx)
+                    .picker_providers(&self.conv.git_ctx, agent.kind)
                     .into_iter()
                     .filter(|k| k.is_acp())
                     .collect();
@@ -527,7 +571,7 @@ impl OxiApp {
                     .iter()
                     .map(|m| (m.id.clone(), m.id.clone(), String::new(), true))
                     .collect();
-                let current = &settings.provider(kind).model_id;
+                let current = &config.model_id;
                 if list.is_empty() && !current.is_empty() {
                     list.push((current.clone(), current.clone(), String::new(), true));
                 }
@@ -535,15 +579,14 @@ impl OxiApp {
             }
             _ => {}
         }
-        let config = settings.provider(kind);
         if config.is_acp() {
             // The chat's agent can differ from the server default. Only its own tab
             // may reuse the options that supplied the composer label.
             let other_options;
-            let options = if kind == self.conv.settings.active_provider {
-                active_options
+            let options = if kind == agent.kind {
+                agent.options.as_slice()
             } else {
-                let session_key = self.acp_session_key(self.active_session_key());
+                let session_key = self.acp_session_key(agent.key);
                 // Remote options are registered under the local command for this provider.
                 let command = self.conv.settings.provider(kind).effective_acp_command();
                 other_options = config_options::options(&session_key, &command).or_else(|| {
@@ -585,39 +628,32 @@ impl OxiApp {
     }
 
     /// The model the chat uses now, as the id [`Self::picker_models_for`] lists it under.
-    fn picker_current_id(
-        &self,
-        kind: LlmProviderKind,
-        active_options: &[AcpConfigOption],
-    ) -> String {
-        let settings = &self.conv.settings;
-        match kind {
-            LlmProviderKind::Router => crate::settings::RouterStrategy::from_id(
-                &settings.provider(LlmProviderKind::Router).model_id,
-            )
-            .id()
-            .to_string(),
-            LlmProviderKind::Orchestrator => settings.orchestrator.lead_provider.slug().to_string(),
-            _ => active_options
+    fn picker_current_id(&self, agent: &ChatAgent) -> String {
+        match agent.kind {
+            LlmProviderKind::Router => {
+                crate::settings::RouterStrategy::from_id(&agent.config.model_id)
+                    .id()
+                    .to_string()
+            }
+            LlmProviderKind::Orchestrator => {
+                let lead = self.conv.settings.orchestrator.lead_provider;
+                lead.slug().to_string()
+            }
+            _ => agent
+                .options
                 .iter()
                 .find(|o| o.is_model())
                 .and_then(|o| match &o.kind {
                     AcpConfigKind::Select { current, .. } => Some(current.clone()),
                     AcpConfigKind::Boolean(_) => None,
                 })
-                .unwrap_or_else(|| settings.provider(kind).model_id.clone()),
+                .unwrap_or_else(|| agent.config.model_id.clone()),
         }
     }
 
-    fn render_model_picker(
-        &mut self,
-        ui: &mut Ui,
-        options: &[AcpConfigOption],
-        label: &str,
-        width: f32,
-    ) {
-        let active = self.conv.settings.active_provider;
-        let kinds = self.picker_providers(ui.ctx());
+    fn render_model_picker(&mut self, ui: &mut Ui, agent: &ChatAgent, label: &str, width: f32) {
+        let active = agent.kind;
+        let kinds = self.picker_providers(ui.ctx(), active);
         let active_index = kinds.iter().position(|k| *k == active).unwrap_or(0);
         let providers: Vec<PickerProvider> = kinds
             .iter()
@@ -634,17 +670,17 @@ impl OxiApp {
         let hover = format!(
             "{} \u{00b7} {}\nSwitch model or provider",
             active.label(),
-            self.picker_current_id(active, options)
+            self.picker_current_id(agent)
         );
         let mut entries: Vec<(LlmProviderKind, String)> = Vec::new();
-        let events = ModelPicker::new("composer_model", label, active)
+        let events = ModelPicker::new(agent.selector("model"), label, active)
             .hover(&hover)
             .max_width(width)
             .show(ui, active_index, &providers, || {
                 let mut models = Vec::new();
                 for (p, kind) in kinds.iter().enumerate() {
-                    let current = (*kind == active).then(|| self.picker_current_id(*kind, options));
-                    for (id, name, detail, can_favorite) in self.picker_models_for(*kind, options) {
+                    let current = (*kind == active).then(|| self.picker_current_id(agent));
+                    for (id, name, detail, can_favorite) in self.picker_models_for(*kind, agent) {
                         let favorite = can_favorite
                             && self.effective_provider_settings().is_starred(*kind, &id);
                         models.push(PickerModel {
@@ -664,7 +700,7 @@ impl OxiApp {
             match event {
                 PickerEvent::Picked(i) => {
                     if let Some((kind, id)) = entries.get(i).cloned() {
-                        self.pick_model(ui.ctx(), kind, &id);
+                        self.act_in(agent.key, |app| app.pick_model(ui.ctx(), kind, &id));
                     }
                 }
                 PickerEvent::ToggleFavorite(i) => {
@@ -692,7 +728,7 @@ impl OxiApp {
                     let Some(&kind) = kinds.get(p) else {
                         continue;
                     };
-                    let empty = self.picker_models_for(kind, options).len() <= 1;
+                    let empty = self.picker_models_for(kind, agent).len() <= 1;
                     let loading = self
                         .conv
                         .fetched_models
@@ -710,7 +746,7 @@ impl OxiApp {
         }
     }
 
-    /// Switch the chat to `kind` (when it isn't already) and its model to `id`.
+    /// Switch the current chat to `kind` (when it isn't already) and its model to `id`.
     fn pick_model(&mut self, ctx: &eframe::egui::Context, kind: LlmProviderKind, id: &str) {
         let switching = kind != self.conv.settings.active_provider;
         if switching {
@@ -738,9 +774,8 @@ impl OxiApp {
                 }
             }
             _ => {
-                let model_option = self
-                    .active_agent_options()
-                    .and_then(|options| options.iter().find(|o| o.is_model()).cloned());
+                let agent = self.chat_agent(self.active_session_key());
+                let model_option = agent.options.iter().find(|o| o.is_model()).cloned();
                 match model_option {
                     Some(option) => self.set_agent_option(ctx, &option, json!(id)),
                     None => self.set_active_session_model(id.to_string()),
@@ -758,42 +793,12 @@ impl OxiApp {
 
     // ── Thinking level ───────────────────────────────────────────────────────────────────
 
-    /// The levels oxi offers HTTP providers that take an effort: (value, label).
-    fn http_effort_levels(&self) -> Option<&'static [(&'static str, &'static str)]> {
-        if !self.active_provider_supports_effort() {
-            return None;
-        }
-        Some(
-            if matches!(
-                self.conv.settings.active_provider,
-                LlmProviderKind::CustomAnthropic
-                    | LlmProviderKind::ClaudeCodeAcp
-                    | LlmProviderKind::AntigravityAcp
-            ) {
-                &[
-                    ("", "Auto"),
-                    ("low", "Low"),
-                    ("medium", "Medium"),
-                    ("high", "High"),
-                    ("xhigh", "Extra high"),
-                    ("max", "Max"),
-                ]
-            } else {
-                &[
-                    ("", "Auto"),
-                    ("low", "Low"),
-                    ("medium", "Medium"),
-                    ("high", "High"),
-                ]
-            },
-        )
-    }
-
     /// The thinking button's label ("Medium", "Auto · Fast"), `None` when there is no level to
     /// pick.
-    fn effort_label(&self, options: &[AcpConfigOption]) -> Option<String> {
+    fn effort_label(&self, agent: &ChatAgent) -> Option<String> {
+        let options = &agent.options;
         if matches!(
-            self.conv.settings.active_provider,
+            agent.kind,
             LlmProviderKind::Router | LlmProviderKind::Orchestrator
         ) {
             return None;
@@ -811,11 +816,11 @@ impl OxiApp {
                 .find(|v| v.value == *current)
                 .map(|v| level_name(&v.value, &v.name))
                 .unwrap_or_else(|| level_name(current, current))
-        } else if let Some(levels) = self.http_effort_levels() {
+        } else if let Some(levels) = http_effort_levels(agent.kind) {
             if options.iter().any(|o| o.is_thought_level()) {
                 return None;
             }
-            let current = self.conv.settings.active_config().effort.clone();
+            let current = agent.config.effort.clone();
             levels
                 .iter()
                 .find(|(value, _)| *value == current)
@@ -834,8 +839,9 @@ impl OxiApp {
     }
 
     /// Thinking level, plus the agent's fast mode as a "Speed" section.
-    fn render_effort_selector(&mut self, ui: &mut Ui, options: &[AcpConfigOption], compact: bool) {
-        let Some(label) = self.effort_label(options) else {
+    fn render_effort_selector(&mut self, ui: &mut Ui, agent: &ChatAgent, compact: bool) {
+        let options = &agent.options;
+        let Some(label) = self.effort_label(agent) else {
             return;
         };
         let label = if compact { short_level(&label) } else { label };
@@ -849,12 +855,12 @@ impl OxiApp {
         }
         let mut picks: Vec<Pick> = Vec::new();
         let http_levels = if thought.is_none() {
-            self.http_effort_levels()
+            http_effort_levels(agent.kind)
         } else {
             None
         };
-        let http_current = self.conv.settings.active_config().effort.clone();
-        let picked = SelectMenu::new("effort", &label)
+        let http_current = agent.config.effort.clone();
+        let picked = SelectMenu::new(agent.selector("effort"), &label)
             .icon(ICON_BRAIN)
             .hover("Thinking level: how long the model reasons before it answers")
             .max_width(if compact { COMPACT_LEVEL_W } else { EFFORT_W })
@@ -917,18 +923,20 @@ impl OxiApp {
         match pick {
             Pick::AgentLevel(value) => {
                 if let Some(option) = &thought {
-                    self.set_agent_option(ui.ctx(), option, json!(value));
+                    self.pick_agent_option(ui.ctx(), agent.key, option, json!(value));
                 }
             }
             Pick::HttpLevel(value) => {
-                self.set_active_session_effort(value.to_string());
-                self.save_settings_quietly();
+                self.act_in(agent.key, |app| {
+                    app.set_active_session_effort(value.to_string());
+                    app.save_settings_quietly();
+                });
             }
             Pick::Fast(on) => {
                 if let Some(option) = &fast
                     && option.kind != AcpConfigKind::Boolean(on)
                 {
-                    self.set_agent_option(ui.ctx(), option, json!(on));
+                    self.pick_agent_option(ui.ctx(), agent.key, option, json!(on));
                 }
             }
         }
@@ -936,11 +944,11 @@ impl OxiApp {
 
     // ── Permissions ──────────────────────────────────────────────────────────────────────
 
-    fn assistant_permissions(&self) -> bool {
-        self.is_assistant_workspace(self.conv.active_workspace)
-            && self.conv.settings.active_provider != LlmProviderKind::Orchestrator
+    fn assistant_permissions(&self, agent: &ChatAgent) -> bool {
+        self.is_assistant_workspace(agent.key.workspace_idx)
+            && agent.kind != LlmProviderKind::Orchestrator
             && self
-                .active_session()
+                .session_by_key(agent.key)
                 .config
                 .as_ref()
                 .is_none_or(|cfg| cfg.lead.is_none())
@@ -950,16 +958,20 @@ impl OxiApp {
     /// no level to pick (Router, Orchestrator).
     fn permission_state(
         &self,
-        options: &[AcpConfigOption],
+        agent: &ChatAgent,
     ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
-        if self.assistant_permissions() {
+        if self.assistant_permissions(agent) {
             return Some(("Allow all".to_string(), ICON_LOCK_OPEN, None));
         }
-        let kind = self.conv.settings.active_provider;
+        let kind = agent.kind;
         if kind.is_pseudo() {
             return None;
         }
-        let option = options.iter().find(|o| o.is_permission_mode()).cloned();
+        let option = agent
+            .options
+            .iter()
+            .find(|o| o.is_permission_mode())
+            .cloned();
         let settings = self.effective_provider_settings();
         if settings.provider(kind).allow_all_permissions {
             return Some(("Allow all".to_string(), ICON_LOCK_OPEN, option));
@@ -986,7 +998,7 @@ impl OxiApp {
             );
             return Some((label, icon, Some(option)));
         }
-        if self.conv.settings.active_config().is_acp() {
+        if agent.config.is_acp() {
             return Some(("Default".to_string(), ICON_SHIELD, None));
         }
         let files = settings.require_write_edit_approval;
@@ -1027,16 +1039,11 @@ impl OxiApp {
         }
     }
 
-    fn render_permission_selector(
-        &mut self,
-        ui: &mut Ui,
-        options: &[AcpConfigOption],
-        compact: bool,
-    ) {
-        let Some((label, icon, option)) = self.permission_state(options) else {
+    fn render_permission_selector(&mut self, ui: &mut Ui, agent: &ChatAgent, compact: bool) {
+        let Some((label, icon, option)) = self.permission_state(agent) else {
             return;
         };
-        if self.assistant_permissions() {
+        if self.assistant_permissions(agent) {
             let label = if compact { short_level(&label) } else { label };
             ui.label(crate::ui::chrome::icon_label_job(
                 icon,
@@ -1049,15 +1056,15 @@ impl OxiApp {
             );
             return;
         }
-        let kind = self.conv.settings.active_provider;
-        let is_acp = self.conv.settings.active_config().is_acp();
+        let kind = agent.kind;
+        let is_acp = agent.config.is_acp();
         let allow_all = self
             .effective_provider_settings()
             .provider(kind)
             .allow_all_permissions;
         let label = if compact { short_level(&label) } else { label };
         let mut values: Vec<String> = Vec::new();
-        let picked = SelectMenu::new("permission", &label)
+        let picked = SelectMenu::new(agent.selector("permission"), &label)
             .icon(icon)
             .hover("Permissions: what runs without asking you first")
             .max_width(if compact {
@@ -1137,9 +1144,24 @@ impl OxiApp {
                 }
                 rows
             });
-        let Some(value) = picked.and_then(|i| values.get(i).cloned()) else {
-            return;
-        };
+        if let Some(value) = picked.and_then(|i| values.get(i).cloned()) {
+            self.act_in(agent.key, |app| {
+                app.pick_permission(ui.ctx(), kind, option, value, allow_all)
+            });
+        }
+    }
+
+    /// Apply the permission level picked for the current chat, whose provider is `kind` and
+    /// whose agent has `option` for it.
+    fn pick_permission(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        kind: LlmProviderKind,
+        option: Option<AcpConfigOption>,
+        value: String,
+        allow_all: bool,
+    ) {
+        let plan_on = self.plan_mode_on(self.active_session_key());
         if value == OXI_ALLOW_ALL_VALUE {
             self.set_active_provider_allow_all(true);
             if let Some(option) = option
@@ -1149,8 +1171,8 @@ impl OxiApp {
                     &option.kind,
                     AcpConfigKind::Select { current, .. } if *current == bypass
                 );
-                if !already_bypass || self.plan_mode_on() {
-                    self.set_agent_option(ui.ctx(), &option, json!(bypass));
+                if !already_bypass || plan_on {
+                    self.set_agent_option(ctx, &option, json!(bypass));
                 }
             }
             return;
@@ -1168,8 +1190,8 @@ impl OxiApp {
                     &option.kind,
                     AcpConfigKind::Select { current, .. } if *current == value
                 );
-                if !unchanged || self.plan_mode_on() {
-                    self.set_agent_option(ui.ctx(), &option, json!(value));
+                if !unchanged || plan_on {
+                    self.set_agent_option(ctx, &option, json!(value));
                 }
             }
             None => {
@@ -1209,76 +1231,73 @@ impl OxiApp {
         }
     }
 
-    /// Compact thinking/reasoning selector beside the active model. ACP adapters receive this
-    /// through `session/set_config_option`; HTTP providers use their native effort field.
-    fn active_provider_supports_effort(&self) -> bool {
-        matches!(
-            self.conv.settings.active_provider,
-            LlmProviderKind::CustomAnthropic
-                | LlmProviderKind::ClaudeCodeAcp
-                | LlmProviderKind::OpenAi
-                | LlmProviderKind::GptCodex
-                | LlmProviderKind::OpenCodeGo
-                | LlmProviderKind::AzureOpenAi
-                | LlmProviderKind::CodexAcp
-                | LlmProviderKind::CursorAcp
-                | LlmProviderKind::MuseCodeAcp
-                | LlmProviderKind::AntigravityAcp
-        )
-    }
-
-    /// One control per option the agent advertised, in its order: a dropdown for a select, a
-    /// switch for a boolean.
-    fn render_agent_options(&mut self, ui: &mut Ui, options: &[AcpConfigOption], model_w: f32) {
-        let plan_on = self.plan_mode_on();
-        let mut picked: Option<(&AcpConfigOption, Value)> = None;
-        for option in options {
-            let hover = if option.description.is_empty() {
-                option.name.clone()
-            } else {
-                format!("{} — {}", option.name, option.description)
-            };
-            match &option.kind {
-                AcpConfigKind::Select { current, values } => {
-                    // oxi's plan mode puts the agent in plan for the next turn; show that.
-                    let current = if plan_on && is_plan_switch(option) {
-                        "plan"
-                    } else {
-                        current.as_str()
-                    };
-                    let label = agent_option_label(option, plan_on);
-                    let choice = SelectMenu::new(("agent_option", &option.id), &label)
-                        .hover(&hover)
-                        .max_width(model_w)
-                        .show(ui, || {
-                            values
-                                .iter()
-                                .map(|v| {
-                                    SelectOption::new(v.name.clone(), v.value == current)
-                                        .detail(v.description.clone())
-                                        .group(v.group.clone())
-                                })
-                                .collect()
-                        });
-                    if let Some(value) = choice.map(|i| &values[i].value)
-                        && value != current
-                    {
-                        picked = Some((option, json!(value)));
-                    }
+    /// The control for `option`, `width` wide at most: a dropdown for a select, a switch for a
+    /// boolean.
+    fn render_agent_option(
+        &mut self,
+        ui: &mut Ui,
+        agent: &ChatAgent,
+        option: &AcpConfigOption,
+        width: f32,
+    ) {
+        let plan_on = self.plan_mode_on(agent.key);
+        let mut picked = None;
+        match &option.kind {
+            AcpConfigKind::Select { current, values } => {
+                let hover = if option.description.is_empty() {
+                    option.name.clone()
+                } else {
+                    format!("{} — {}", option.name, option.description)
+                };
+                // oxi's plan mode puts the agent in plan for the next turn; show that.
+                let current = if plan_on && is_plan_switch(option) {
+                    "plan"
+                } else {
+                    current.as_str()
+                };
+                let label = agent_option_label(option, plan_on);
+                let choice = SelectMenu::new(agent.option_selector(option), &label)
+                    .hover(&hover)
+                    .max_width(width)
+                    .show(ui, || {
+                        values
+                            .iter()
+                            .map(|v| {
+                                SelectOption::new(v.name.clone(), v.value == current)
+                                    .detail(v.description.clone())
+                                    .group(v.group.clone())
+                            })
+                            .collect()
+                    });
+                if let Some(value) = choice.map(|i| &values[i].value)
+                    && value != current
+                {
+                    picked = Some(json!(value));
                 }
-                AcpConfigKind::Boolean(on) => {
-                    if let Some(on) = labeled_switch(ui, &option.name, *on, &option.description) {
-                        picked = Some((option, json!(on)));
-                    }
+            }
+            AcpConfigKind::Boolean(on) => {
+                if let Some(on) = labeled_switch(ui, &option.name, *on, &option.description) {
+                    picked = Some(json!(on));
                 }
             }
         }
-        if let Some((option, value)) = picked {
-            self.set_agent_option(ui.ctx(), option, value);
+        if let Some(value) = picked {
+            self.pick_agent_option(ui.ctx(), agent.key, option, value);
         }
     }
 
-    /// Apply a value the user picked for one of the agent's options: on the running agent right
+    /// [`Self::set_agent_option`] for an option picked in `key`'s composer.
+    fn pick_agent_option(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        key: SessionKey,
+        option: &AcpConfigOption,
+        value: Value,
+    ) {
+        self.act_in(key, |app| app.set_agent_option(ctx, option, value));
+    }
+
+    /// Apply a value picked for one of the options of the current chat's agent: on the running agent right
     /// away, and in oxi's settings for the model and effort so a relaunch keeps them.
     fn set_agent_option(
         &mut self,
@@ -1287,11 +1306,12 @@ impl OxiApp {
         value: Value,
     ) {
         let key = self.active_session_key();
+        let chat = self.session_by_key(key).chat_id;
         if is_plan_switch(option) {
             // Plan goes through oxi's plan mode (the agent switches at the next turn, and the
             // plan gets its "Implement" bar); any other mode ends it.
             let plan = value.as_str().is_some_and(config_options::is_plan_value);
-            if plan || self.plan_mode_on() {
+            if plan || self.plan_mode_on(key) {
                 self.run_state_mut(key).plan_mode = plan;
                 self.save_settings_quietly();
             }
@@ -1351,13 +1371,62 @@ impl OxiApp {
                     // Shown under the composer by the next frame (e.g. fast mode refused by
                     // the account's plan).
                     ctx.data_mut(|d| {
-                        d.insert_temp(option_error_id(), format!("Could not set {name}: {e}"))
+                        d.insert_temp(option_error_id(chat), format!("Could not set {name}: {e}"))
                     });
                 }
                 ctx.request_repaint();
             },
         );
     }
+}
+
+/// The levels oxi offers HTTP providers that take an effort: (value, label).
+fn http_effort_levels(kind: LlmProviderKind) -> Option<&'static [(&'static str, &'static str)]> {
+    if !supports_effort(kind) {
+        return None;
+    }
+    Some(
+        if matches!(
+            kind,
+            LlmProviderKind::CustomAnthropic
+                | LlmProviderKind::ClaudeCodeAcp
+                | LlmProviderKind::AntigravityAcp
+        ) {
+            &[
+                ("", "Auto"),
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+                ("xhigh", "Extra high"),
+                ("max", "Max"),
+            ]
+        } else {
+            &[
+                ("", "Auto"),
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+            ]
+        },
+    )
+}
+
+/// Whether `kind` takes a thinking level: ACP adapters through `session/set_config_option`, HTTP
+/// providers in their native effort field.
+fn supports_effort(kind: LlmProviderKind) -> bool {
+    matches!(
+        kind,
+        LlmProviderKind::CustomAnthropic
+            | LlmProviderKind::ClaudeCodeAcp
+            | LlmProviderKind::OpenAi
+            | LlmProviderKind::GptCodex
+            | LlmProviderKind::OpenCodeGo
+            | LlmProviderKind::AzureOpenAi
+            | LlmProviderKind::CodexAcp
+            | LlmProviderKind::CursorAcp
+            | LlmProviderKind::MuseCodeAcp
+            | LlmProviderKind::AntigravityAcp
+    )
 }
 
 /// "Xhigh" and "xhigh" read as "Extra high"; the agent's "Default" reads as "Auto".
@@ -1394,6 +1463,16 @@ mod tests {
     use super::*;
     use crate::app::remote::{RemoteSettingsCache, RemoteSettingsStatus};
     use crate::settings::LlmProviderKind::{ClaudeCodeAcp, CodexAcp};
+
+    /// [`OxiApp::permission_state`] of the current chat, had its agent advertised `options`.
+    fn permission(
+        app: &OxiApp,
+        options: &[AcpConfigOption],
+    ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
+        let mut agent = app.chat_agent(app.active_session_key());
+        agent.options = Arc::new(options.to_vec());
+        app.permission_state(&agent)
+    }
 
     #[test]
     fn picker_keeps_provider_models_separate_before_selection() {
@@ -1438,9 +1517,10 @@ mod tests {
             }
             for active in [ClaudeCodeAcp, CodexAcp] {
                 app.conv.settings.active_provider = active;
-                let options = app.active_agent_options().unwrap();
+                let agent = app.chat_agent(key);
+                assert!(!agent.options.is_empty());
                 let ids = |kind| {
-                    app.picker_models_for(kind, &options)
+                    app.picker_models_for(kind, &agent)
                         .into_iter()
                         .map(|m| m.0)
                         .collect::<Vec<_>>()
@@ -1463,7 +1543,7 @@ mod tests {
             LlmProviderKind::OpenAi,
         ] {
             app.conv.settings.active_provider = kind;
-            assert_eq!(app.permission_state(&[]).unwrap().0, "Allow all");
+            assert_eq!(permission(&app, &[]).unwrap().0, "Allow all");
             assert!(!app.conv.settings.provider(kind).allow_all_permissions);
         }
     }
@@ -1478,8 +1558,7 @@ mod tests {
         // ACP agent with no mode option still exposes Default / Allow all.
         app.conv.settings.active_provider = LlmProviderKind::OpenCodeAcp;
         assert_eq!(
-            app.permission_state(&[])
-                .map(|(label, _, opt)| (label, opt.is_none())),
+            permission(&app, &[]).map(|(label, _, opt)| (label, opt.is_none())),
             Some(("Default".to_string(), true))
         );
         app.conv
@@ -1487,7 +1566,7 @@ mod tests {
             .provider_mut(LlmProviderKind::OpenCodeAcp)
             .allow_all_permissions = true;
         assert_eq!(
-            app.permission_state(&[]).map(|(label, _, _)| label),
+            permission(&app, &[]).map(|(label, _, _)| label),
             Some("Allow all".to_string())
         );
 
@@ -1502,7 +1581,7 @@ mod tests {
             ]
         }]));
         assert_eq!(
-            app.permission_state(&mode_opt).map(|(label, _, _)| label),
+            permission(&app, &mode_opt).map(|(label, _, _)| label),
             Some("Supervised".to_string())
         );
         assert_eq!(
@@ -1528,8 +1607,7 @@ mod tests {
             .provider_mut(ClaudeCodeAcp)
             .allow_all_permissions = true;
         assert_eq!(
-            app.permission_state(&mode_opt)
-                .map(|(label, _, opt)| (label, opt.is_some())),
+            permission(&app, &mode_opt).map(|(label, _, opt)| (label, opt.is_some())),
             Some(("Allow all".to_string(), true))
         );
         assert_eq!(short_level("Allow all"), "All");

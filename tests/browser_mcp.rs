@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[tokio::test]
-async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
+/// The replies of an MCP process to `initialize`, `tools/list` and one `browser_snapshot`, which
+/// must reach the GUI as `forwarded` (`None`: not at all). `chat`: its `OXI_BROWSER_CHAT`.
+async fn replies(chat: Option<&str>, forwarded: Option<Value>) -> Vec<Value> {
     let home = unique_temp_path(&std::env::temp_dir(), "oxi-mcp-browser", "d");
     let config = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
@@ -25,11 +26,11 @@ async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
     Mock::given(method("POST"))
         .and(path("/tool"))
         .and(header("authorization", "Bearer test-token"))
-        .and(body_json(&params))
+        .and(body_json(forwarded.as_ref().unwrap_or(&params)))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"ok":true,"output":"live tab"})),
         )
-        .expect(1)
+        .expect(u64::from(forwarded.is_some()))
         .mount(&gui)
         .await;
     let ep = json!({"url":format!("{}/tool",gui.uri()),"token":"test-token"});
@@ -43,7 +44,8 @@ async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
     )
     .unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_oxi"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxi"));
+    command
         .arg("acp-todo-mcp")
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
@@ -51,10 +53,13 @@ async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
         .env_remove("OXI_BROWSER_BRIDGE_URL")
         .env_remove("OXI_BROWSER_BRIDGE_TOKEN")
         .env_remove("OXI_BROWSER_LOCAL")
+        .env_remove("OXI_BROWSER_CHAT")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    if let Some(chat) = chat {
+        command.env("OXI_BROWSER_CHAT", chat);
+    }
+    let mut child = command.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     for (id, method, args) in [
         (1, "initialize", json!({})),
@@ -72,11 +77,34 @@ async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
     let output = child.wait_with_output().unwrap();
     std::fs::remove_dir_all(&home).unwrap();
     assert!(output.status.success());
-    let replies: Vec<Value> = String::from_utf8(output.stdout)
+    String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+        .collect()
+}
+
+#[tokio::test]
+async fn a_call_names_the_chat_of_its_mcp_process() {
+    let chat = json!({"chat": "/chats/a.jsonl", "worktree": "/work"});
+    let body =
+        json!({"name": "browser_snapshot", "arguments": {}, "chat": chat, "can_run_locally": true});
+    let replies = replies(Some(&chat.to_string()), Some(body)).await;
+    assert_eq!(replies[2]["result"]["content"][0]["text"], "live tab");
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_read_never_passes_for_no_chat() {
+    for broken in ["", "null", "nonsense", r#"{"chat":"/chats/a.jsonl"}"#] {
+        let replies = replies(Some(broken), None).await;
+        assert_eq!(replies[2]["result"]["isError"], true, "{broken}");
+    }
+}
+
+#[tokio::test]
+async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
+    let snapshot = json!({"name": "browser_snapshot", "arguments": {}, "can_run_locally": true});
+    let replies = replies(None, Some(snapshot)).await;
     let guide = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(guide.contains("Whenever a browser is needed"));
     assert!(guide.contains("Do not use Computer Use"));

@@ -1,4 +1,5 @@
-//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown in the sidebar.
+//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown in the right
+//! sidebar's Search tab.
 //!
 //! Searches run on a worker that walks the workspace like ripgrep (honouring `.gitignore`) and
 //! streams each file's hits back, so the first results appear while a large tree is still being
@@ -13,13 +14,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui};
+use crate::ui::scrollbar::ScrollAreaExt as _;
+use eframe::egui::{
+    self, Align, Align2, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Ui, Vec2,
+};
 
+use crate::settings::RightSidebarTab;
+use crate::text_find::FindPattern;
 use crate::theme::*;
+use crate::ui::find_bar::{
+    FindOption, TOGGLE, icon_button, option_toggles, options_width, query_field, replace_chevron,
+    select_all,
+};
 
-use super::super::OxiApp;
+use super::super::{OxiApp, right_sidebar};
 use super::editor_logic::char_index_to_byte;
-use super::find_replace::{ToggleLabel, query_field, toggle_button};
 use super::{FindOptions, file_icon, find_matches};
 
 pub(crate) const SEARCH_FIELD_ID: &str = "project_search_query";
@@ -194,6 +203,28 @@ pub(crate) struct ProjectSearchState {
 }
 
 impl ProjectSearchState {
+    fn lists_references(&self) -> bool {
+        matches!(self.kind, Some(ResultsKind::References(_)))
+    }
+
+    /// Gives the keys to the query field, or to the results while they are references, which
+    /// show without one.
+    pub(crate) fn focus(&mut self) {
+        self.focus_results = self.lists_references();
+        self.focus_query = !self.focus_results;
+    }
+
+    /// Gives the keys to the query field. Listed references make way for the last text search,
+    /// which runs again.
+    fn focus_text_search(&mut self) {
+        if self.lists_references() {
+            self.kind = None;
+            self.clear_results();
+            self.searched = None;
+        }
+        self.focus();
+    }
+
     fn clear_results(&mut self) {
         self.running = None;
         self.files.clear();
@@ -564,16 +595,22 @@ impl OxiApp {
             .collect()
     }
 
-    /// Show the search sidebar with the query focused; a short single-line editor selection
-    /// becomes the query.
+    /// Whether Search is on screen.
+    pub(crate) fn search_shown(&self) -> bool {
+        self.right_sidebar_shows(RightSidebarTab::Search)
+    }
+
+    /// Show the text search with the query focused (⌘⇧F), also when references are listed; a
+    /// short single-line editor selection becomes the query.
     pub(crate) fn show_project_search(&mut self) {
-        if let Some(selected) = self.conv.editor.single_line_selection() {
+        if let Some(pane) = self.followed_pane()
+            && let Some(selected) = self.conv.editor.single_line_selection(&pane)
+        {
             self.conv.project_search.query = selected;
             self.conv.project_search.edited_at = Some(Instant::now() - DEBOUNCE);
         }
-        self.conv.sidebar.open = true;
-        self.conv.sidebar.mode = super::super::state::SidebarMode::Search;
-        self.conv.project_search.focus_query = true;
+        self.show_right_sidebar_tab(RightSidebarTab::Search);
+        self.conv.project_search.focus_text_search();
     }
 
     /// Open Project Search scoped to `folder` inside the active workspace (or whole workspace if
@@ -587,7 +624,6 @@ impl OxiApp {
             .map(|rel| format!("{}/**", rel.to_string_lossy().replace('\\', "/")))
             .unwrap_or_default();
         self.conv.project_search.include = include;
-        self.conv.project_search.kind = None;
         self.conv.project_search.searched = None;
         self.show_project_search();
     }
@@ -600,7 +636,10 @@ impl OxiApp {
         let Some(language) = crate::code_nav::language_for_path(&document.path) else {
             return;
         };
-        let cursor = char_index_to_byte(&document.content, self.conv.editor.navigation_cursor_char);
+        let cursor = char_index_to_byte(
+            &document.content,
+            self.conv.editor.followed.navigation_cursor_char,
+        );
         let Some(target) = crate::code_nav::reference_target(language, &document.content, cursor)
         else {
             self.conv.editor.error = Some("No identifier at the caret.".into());
@@ -679,8 +718,7 @@ impl OxiApp {
             }
             let _ = sender.send(SearchMsg::Done { truncated: false });
         }));
-        self.conv.sidebar.open = true;
-        self.conv.sidebar.mode = super::super::state::SidebarMode::Search;
+        self.show_right_sidebar_tab(RightSidebarTab::Search);
     }
 
     /// Start the text search once typing pauses, and pull in streamed results.
@@ -694,11 +732,7 @@ impl OxiApp {
         }
         let root = self.active_workspace().root_path.clone();
         let search = &self.conv.project_search;
-        if search
-            .kind
-            .as_ref()
-            .is_some_and(|kind| *kind != ResultsKind::Text)
-        {
+        if search.lists_references() {
             return;
         }
         let key = SearchKey {
@@ -709,6 +743,8 @@ impl OxiApp {
             exclude: search.exclude.clone(),
         };
         if search.searched.as_ref() == Some(&key) {
+            // Edited back to what the results are of: they take the arrow keys again.
+            self.conv.project_search.edited_at = None;
             return;
         }
         if let Some(edited_at) = search.edited_at
@@ -727,9 +763,8 @@ impl OxiApp {
             search.kind = None;
             return;
         }
-        let validity = find_matches("", &key.query, key.options);
-        if let Some(error) = validity.error {
-            search.error = Some(error);
+        if let Err(error) = FindPattern::new(&key.query, key.options) {
+            search.error = Some(error.to_string());
             search.kind = None;
             return;
         }
@@ -741,9 +776,14 @@ impl OxiApp {
 
     /// Open `path` at `hit`, recording the jump in the back history like Go to Definition.
     fn open_search_hit(&mut self, jump: SearchJump) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         if let Some(current) = self.conv.editor.active_document() {
-            let byte =
-                char_index_to_byte(&current.content, self.conv.editor.navigation_cursor_char);
+            let byte = char_index_to_byte(
+                &current.content,
+                self.conv.editor.followed.navigation_cursor_char,
+            );
             self.conv
                 .editor
                 .navigation_back
@@ -760,6 +800,11 @@ impl OxiApp {
             self.conv.project_search.pending_remote_hit =
                 Some((self.active_workspace().root_path.clone(), jump));
         }
+    }
+
+    /// The file of a clicked hit won't show: its place in it is forgotten.
+    pub(super) fn forget_pending_search_hit(&mut self) {
+        self.conv.project_search.pending_remote_hit = None;
     }
 
     fn reveal_search_hit(&mut self, jump: &SearchJump) -> bool {
@@ -868,9 +913,6 @@ impl OxiApp {
             egui::Id::new(RESULTS_FOCUS_ID),
             Sense::focusable_noninteractive(),
         );
-        if std::mem::take(&mut self.conv.project_search.focus_results) {
-            results_focus.request_focus();
-        }
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 results_focus.id,
@@ -881,65 +923,7 @@ impl OxiApp {
             );
         });
 
-        ui.horizontal(|ui| {
-            // Same 24 px toolbar as the Explorer and the chat list, so modes line up.
-            ui.set_height(24.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let has_results = !self.conv.project_search.files.is_empty();
-                if has_results
-                    && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 20.0, false)
-                        .on_hover_text("Clear results")
-                        .clicked()
-                {
-                    let search = &mut self.conv.project_search;
-                    search.query.clear();
-                    search.kind = None;
-                    search.notice = None;
-                    search.clear_results();
-                    search.searched = None;
-                    search.focus_query = true;
-                }
-                if has_results {
-                    let all_collapsed = self.conv.project_search.collapsed.len()
-                        == self.conv.project_search.files.len();
-                    if crate::ui::chrome::icon_button_plain(
-                        ui,
-                        if all_collapsed {
-                            ICON_ANGLE_DOWN
-                        } else {
-                            ICON_ANGLE_UP
-                        },
-                        20.0,
-                        false,
-                    )
-                    .on_hover_text(if all_collapsed {
-                        "Expand all"
-                    } else {
-                        "Collapse all"
-                    })
-                    .clicked()
-                    {
-                        let search = &mut self.conv.project_search;
-                        if all_collapsed {
-                            search.collapsed.clear();
-                        } else {
-                            search.collapsed =
-                                search.files.iter().map(|file| file.path.clone()).collect();
-                        }
-                        search.clear_selection();
-                        results_focus.request_focus();
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(strong_rich("Search", FS_SMALL, c_text_strong()))
-                            .truncate(),
-                    );
-                });
-            });
-        });
-        ui.add_space(8.0);
-
+        ui.add_space(right_sidebar::CONTENT_GAP);
         let references = match &self.conv.project_search.kind {
             Some(ResultsKind::References(name)) => Some(name.clone()),
             _ => None,
@@ -967,12 +951,16 @@ impl OxiApp {
         } else {
             Vec::new()
         };
+        // Only now: the Enter that asked for it, on the tab, is not for the results.
+        if std::mem::take(&mut self.conv.project_search.focus_results) {
+            results_focus.request_focus();
+        }
         if let Some(name) = &references {
             self.render_references_header(ui, name);
         } else {
             self.render_search_fields(ui, search_keyboard);
         }
-        ui.add_space(6.0);
+        ui.add_space(right_sidebar::FIELD_GAP);
 
         let search = &self.conv.project_search;
         let (total, files) = search.total_hits();
@@ -1011,32 +999,69 @@ impl OxiApp {
             }
             Some((text, false))
         };
-        if let Some((text, error)) = summary {
-            ui.add(
-                egui::Label::new(RichText::new(text).size(FS_TINY).color(if error {
-                    c_error_fg()
-                } else {
-                    c_text_faint()
-                }))
-                .wrap(),
-            );
-            ui.add_space(4.0);
-        } else if search.query.trim().is_empty() && references.is_none() {
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Type to search across files. Use Include / Exclude globs (e.g. src/**, *.rs) to narrow scope.",
-                    )
-                    .size(FS_TINY)
-                    .color(c_text_faint()),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
+        let has_results = files > 0;
+        let nothing_found =
+            search.kind.is_some() && search.error.is_none() && total == 0 && !searching;
+        if summary.is_some() || has_results {
+            let (text, error) = summary.unwrap_or_default();
+            let ink = if error { c_error_fg() } else { c_text_muted() };
+            let size = if nothing_found { FS_SMALL } else { FS_TINY };
+            let text = RichText::new(text).size(size).color(ink);
+            if has_results {
+                self.render_results_line(ui, text, &results_focus);
+            } else {
+                ui.add(egui::Label::new(text).wrap());
+            }
+            ui.add_space(right_sidebar::LIST_GAP);
         }
 
         self.render_search_results(ui, &results_focus, keys);
+    }
+
+    /// What counts the results, wrapped beside the buttons that act on all of them.
+    fn render_results_line(&mut self, ui: &mut Ui, text: RichText, results_focus: &Response) {
+        use right_sidebar::{BUTTON, BUTTON_GAP};
+        let width = ui.available_width();
+        let text = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width - 2.0 * BUTTON - BUTTON_GAP - SPACE_XS,
+            egui::TextStyle::Body,
+        );
+        let height = text.size().y.max(BUTTON);
+        let (line, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+        let centered = Layout::left_to_right(Align::Center);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(line).layout(centered),
+            |ui| ui.label(text),
+        );
+
+        let clear = Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(BUTTON), line);
+        let collapse = clear.translate(egui::vec2(-BUTTON - BUTTON_GAP, 0.0));
+        let search = &mut self.conv.project_search;
+        let all_collapsed = search.collapsed.len() == search.files.len();
+        let (icon, name) = if all_collapsed {
+            (ICON_EXPAND_ALL, "Expand all")
+        } else {
+            (ICON_COLLAPSE_ALL, "Collapse all")
+        };
+        if icon_button(ui, collapse, icon, name, None, true).clicked() {
+            if all_collapsed {
+                search.collapsed.clear();
+            } else {
+                search.collapsed = search.files.iter().map(|file| file.path.clone()).collect();
+            }
+            search.clear_selection();
+            results_focus.request_focus();
+        }
+        if icon_button(ui, clear, ICON_CLOSE, "Clear results", None, true).clicked() {
+            search.query.clear();
+            search.kind = None;
+            search.notice = None;
+            search.clear_results();
+            search.searched = None;
+            search.focus_query = true;
+        }
     }
 
     fn render_search_results(
@@ -1080,7 +1105,7 @@ impl OxiApp {
         ScrollArea::vertical()
             .id_salt("project_search_results")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_in_padding(ui, right_sidebar::PADDING, |ui| {
                 let width = ui.available_width();
                 for (index, row) in rows.into_iter().enumerate() {
                     let (rect, response) =
@@ -1148,48 +1173,28 @@ impl OxiApp {
                     .on_hover_text("Back to Find in Files")
                     .clicked()
                 {
-                    let search = &mut self.conv.project_search;
-                    search.kind = None;
-                    search.clear_results();
-                    search.searched = None;
-                    search.focus_query = true;
+                    self.conv.project_search.focus_text_search();
                 }
             });
         });
     }
 
     fn render_search_fields(&mut self, ui: &mut Ui, search_keyboard: bool) {
-        const FIELD_H: f32 = 26.0;
-        const TOGGLE: f32 = 22.0;
         let search = &mut self.conv.project_search;
         let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-        let expander = Rect::from_min_size(row.min, egui::vec2(16.0, FIELD_H));
-        let chevron = toggle_button(
-            ui,
-            expander,
-            "project_search_toggle_replace",
-            false,
-            ToggleLabel::Icon(if search.replace_open {
-                ICON_ANGLE_DOWN
-            } else {
-                ICON_CHEVRON_RIGHT
-            }),
-        )
-        .on_hover_text(if search.replace_open {
-            "Hide Replace"
-        } else {
-            "Show Replace"
-        });
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+        let chevron = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(TOGGLE), row);
+        let field_left = chevron.right() + SPACE_XS;
+        let chevron = replace_chevron(ui, chevron, search.replace_open);
         if chevron.clicked() {
             search.replace_open = !search.replace_open;
         }
-        let field_left = expander.right() + 4.0;
-        let toggles_w = TOGGLE * 3.0 + 4.0;
-        let field = Rect::from_min_max(
-            egui::pos2(field_left, row.top()),
-            egui::pos2(row.right(), row.bottom()),
-        );
+        let field = row.with_min_x(field_left);
+        // The form has no shortcuts for them.
+        let options = &mut FindOption::all(&mut search.options).map(|option| FindOption {
+            key: None,
+            ..option
+        });
         let query_id = egui::Id::new(SEARCH_FIELD_ID);
         let response = query_field(
             ui,
@@ -1197,9 +1202,11 @@ impl OxiApp {
             query_id,
             &mut search.query,
             "Search",
-            toggles_w,
+            options_width(options.len()) + SPACE_XS,
             search.error.is_some(),
         );
+        let toggles = option_toggles(ui, field, options);
+        let mut changed = response.changed() || toggles.iter().any(Response::clicked);
         let focus_query = std::mem::take(&mut search.focus_query);
         if focus_query {
             response.request_focus();
@@ -1211,52 +1218,15 @@ impl OxiApp {
         {
             search.clear_selection();
         }
-        let mut changed = response.changed();
-        let toggles = [
-            (".*", "Regular expression", 0),
-            ("Aa", "Case sensitive", 1),
-            ("ab", "Whole word", 2),
-        ];
-        for (index, (label, tip, slot)) in toggles.into_iter().enumerate() {
-            let rect = Rect::from_min_size(
-                egui::pos2(
-                    field.right() - toggles_w + 2.0 + slot as f32 * TOGGLE,
-                    field.center().y - TOGGLE / 2.0,
-                ),
-                egui::vec2(TOGGLE, TOGGLE),
-            );
-            let flag = match index {
-                0 => &mut search.options.regex,
-                1 => &mut search.options.case_sensitive,
-                _ => &mut search.options.whole_word,
-            };
-            let label = if index == 2 {
-                ToggleLabel::Word
-            } else {
-                ToggleLabel::Text(label)
-            };
-            if toggle_button(
-                ui,
-                rect,
-                &format!("project_search_opt_{index}"),
-                *flag,
-                label,
-            )
-            .on_hover_text(tip)
-            .clicked()
-            {
-                *flag = !*flag;
-                changed = true;
-            }
-        }
         if search.replace_open {
-            ui.add_space(4.0);
-            let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-            const BUTTON_W: f32 = 30.0;
-            let field = Rect::from_min_max(
-                egui::pos2(field_left, row.top()),
-                egui::pos2(row.right() - BUTTON_W - 4.0, row.bottom()),
-            );
+            ui.add_space(right_sidebar::FIELD_GAP);
+            let (row, _) =
+                ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+            let button =
+                Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(CONTROL_HEIGHT), row);
+            let field = row
+                .with_min_x(field_left)
+                .with_max_x(button.left() - SPACE_XS);
             query_field(
                 ui,
                 field,
@@ -1266,20 +1236,17 @@ impl OxiApp {
                 0.0,
                 false,
             );
-            let button = Rect::from_min_max(
-                egui::pos2(field.right() + 4.0, row.top()),
-                row.right_bottom(),
-            );
             let can_replace =
                 search.running.is_none() && search.edited_at.is_none() && search.total > 0;
-            let clicked = ui
-                .put(
-                    button,
-                    egui::Button::new(icon_glyph(ICON_REFRESH, FS_SMALL)).min_size(button.size()),
-                )
-                .on_hover_text("Replace all")
-                .clicked();
-            if clicked && can_replace {
+            let button = icon_button(
+                ui,
+                button,
+                ICON_REPLACE_ALL,
+                "Replace all",
+                None,
+                can_replace,
+            );
+            if button.clicked() {
                 let (total, files) = search.total_hits();
                 self.request_confirm(crate::app::state::ConfirmAction::ReplaceInFiles {
                     matches: total,
@@ -1302,9 +1269,10 @@ impl OxiApp {
                 "Files to exclude (*.lock, target/**)",
             ),
         ] {
-            ui.add_space(4.0);
-            let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-            let field = Rect::from_min_max(egui::pos2(field_left, row.top()), row.right_bottom());
+            ui.add_space(right_sidebar::FIELD_GAP);
+            let (row, _) =
+                ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+            let field = row.with_min_x(field_left);
             let edit = query_field(ui, field, egui::Id::new(id), value, hint, 0.0, false);
             changed |= edit.changed();
             enter |= search_keyboard && finish_search_field(ui, &edit);
@@ -1335,21 +1303,6 @@ fn finish_search_field(ui: &Ui, response: &egui::Response) -> bool {
     } else {
         false
     }
-}
-
-fn icon_glyph(icon: &str, size: f32) -> RichText {
-    RichText::new(icon).font(FontId::new(size, icon_font()))
-}
-
-fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
-    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        )));
-    state.store(ctx, id);
 }
 
 fn paint_row_background(ui: &Ui, rect: Rect, hovered: bool, selected: bool) {
@@ -1690,13 +1643,35 @@ mod tests {
     }
 
     #[test]
+    fn find_references_results_show_in_search() {
+        let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-references", "d");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("lib.rs");
+        std::fs::write(&file, "fn needle() {}\nfn main() { needle(); }\n").unwrap();
+        crate::app_dirs::isolate_config_dir("find-references");
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path = root.display().to_string();
+        app.open_editor_file(file);
+        app.conv.editor.followed.navigation_cursor_char = "fn ne".len();
+
+        app.find_references_at_caret(&egui::Context::default());
+        assert!(app.search_shown());
+        assert!(
+            app.conv.project_search.kind == Some(ResultsKind::References("needle".into())),
+            "Search lists the references"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn show_project_search_in_scopes_include_glob_to_folder() {
+        crate::app_dirs::isolate_config_dir("find-in-folder");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         let root = PathBuf::from(&app.active_workspace().root_path);
         app.show_project_search_in(&root.join("src/ui"));
-        assert!(app.conv.sidebar.open);
-        assert!(app.conv.sidebar.mode == crate::app::state::SidebarMode::Search);
+        assert!(app.search_shown());
         assert_eq!(app.conv.project_search.include, "src/ui/**");
 
         app.show_project_search_in(&root);

@@ -5,7 +5,7 @@ use eframe::egui;
 
 use crate::settings::{EDITOR_FONT_SIZE_DEFAULT, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN};
 
-use super::super::OxiApp;
+use super::super::{EditorDocument, OxiApp};
 
 const FONT_SIZE_STEP: f32 = 1.0;
 
@@ -49,7 +49,7 @@ impl OxiApp {
             .editor
             .active_document()
             .is_some_and(|document| document.media.is_none())
-            || (self.conv.diff_view.open && self.conv.git.diff.is_some());
+            || self.patch_in_front().is_some();
         let editor_shown = !self.conv.settings_page.open && code_shown;
         if !editor_shown {
             if reset {
@@ -103,25 +103,32 @@ impl OxiApp {
 
     /// Apply the on-save whitespace preferences to document `index`, as an undoable edit.
     pub(super) fn tidy_before_save(&mut self, ctx: Option<&egui::Context>, index: usize) {
-        let prefs = &self.conv.settings.editor;
-        let document = &self.conv.editor.documents[index];
-        if document.is_scratchpad || document.media.is_some() {
-            return;
-        }
-        let Some(tidied) = tidy_for_save(
-            &document.content,
-            prefs.trim_trailing_white_space_on_save,
-            prefs.ensure_newline_at_eof_on_save,
-        ) else {
+        let document = &mut self.conv.editor.documents[index];
+        let Some(old) = tidy_document(&self.conv.settings.editor, document) else {
             return;
         };
-        let old = std::mem::replace(&mut self.conv.editor.documents[index].content, tidied);
-        let new = self.conv.editor.documents[index].content.clone();
-        super::editor_body::mark_document_edited(&mut self.conv.editor.documents[index]);
         if let Some(ctx) = ctx {
-            self.record_replacement_undo(ctx, index, old, new);
+            super::documents::record_replacement_undo(ctx, document, old);
         }
     }
+}
+
+/// Apply the on-save whitespace preferences to `document`. Returns the text it replaced, if any.
+pub(super) fn tidy_document(
+    prefs: &crate::settings::EditorSettings,
+    document: &mut EditorDocument,
+) -> Option<String> {
+    if document.is_scratchpad || document.media.is_some() {
+        return None;
+    }
+    let tidied = tidy_for_save(
+        &document.content,
+        prefs.trim_trailing_white_space_on_save,
+        prefs.ensure_newline_at_eof_on_save,
+    )?;
+    let old = std::mem::replace(&mut document.content, tidied);
+    super::editor_body::mark_document_edited(document);
+    Some(old)
 }
 
 /// The text with trailing spaces/tabs removed from every line and/or a final newline added,

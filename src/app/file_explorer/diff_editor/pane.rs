@@ -10,6 +10,7 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Galley, Margin, Rect, TextEdit, Ui, UiBuilder, pos2, vec2};
 
 use crate::theme::*;
+use crate::ui::scrollbar::{Axis, Bar, LANE};
 
 use crate::ui::text_selection::selection_shape;
 
@@ -177,6 +178,11 @@ pub(super) fn measure(
     cache.measure_key = key;
 }
 
+/// The `TextEdit` of the pane drawn as `id`.
+pub(super) fn text_id(id: egui::Id) -> egui::Id {
+    id.with("text")
+}
+
 pub(super) fn readonly_pane(
     ui: &mut Ui,
     rect: Rect,
@@ -222,7 +228,10 @@ pub(super) fn readonly_pane(
     let galley = cache.galley.clone().expect("laid out above");
     let geometry = cache.geometry.clone().expect("laid out above");
 
-    let (gutter, text_rect) = columns(ui, rect, cache.digits);
+    // Without soft wrap, a lane under the text holds its sideways scroll bar.
+    let lane = if input.wrap { 0.0 } else { LANE };
+    let rows_rect = rect.with_max_y(rect.bottom() - lane);
+    let (gutter, text_rect) = columns(ui, rows_rect, cache.digits);
     ui.painter().vline(
         gutter.right(),
         gutter.y_range(),
@@ -254,6 +263,8 @@ pub(super) fn readonly_pane(
     let output = egui::ScrollArea::both()
         .id_salt(input.id.with("scroll"))
         .scroll_source(ScrollSource::NONE)
+        // The diff's ruler and the lane below have the bars.
+        .content_margin(Margin::ZERO)
         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .scroll_offset(vec2(cache.scroll_x, scroll_y))
@@ -270,7 +281,7 @@ pub(super) fn readonly_pane(
                     ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
                     let laid_out = Arc::clone(&geometry);
                     let output = TextEdit::multiline(&mut text_ref)
-                        .id(input.id.with("text"))
+                        .id(text_id(input.id))
                         .font(font.clone())
                         .code_editor()
                         .frame(egui::Frame::NONE)
@@ -366,6 +377,22 @@ pub(super) fn readonly_pane(
                 c_diff_del_fg().gamma_multiply(0.75),
             );
         }
+    }
+
+    let bar = Bar {
+        axis: Axis::X,
+        lane: Rect::from_min_max(
+            text_rect.left_bottom(),
+            pos2(text_rect.right(), rect.bottom()),
+        ),
+        area: rect,
+        content: text_rect.width() + max_x,
+        viewport: text_rect.width(),
+        offset: cache.scroll_x,
+    };
+    if let Some(x) = bar.show(ui, input.id.with("bar_x")) {
+        cache.scroll_x = x;
+        ui.ctx().request_repaint();
     }
 
     PaneOutput {

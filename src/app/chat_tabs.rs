@@ -1,0 +1,400 @@
+//! Chat tabs: each worktree's open chats, kept by the layout module ([`super::layout`]).
+//!
+//! The layout says which chats are open as tabs, in what order, and which one is in front.
+//! `conv.active_workspace` and each `Workspace.active` stay as a cache of the current chat
+//! ([`OxiApp::current_chat_key`]) for the code that works on "the current chat" (composer,
+//! drafts, remote, headless, find). The chat switches (`select_session_in_workspace`,
+//! `new_chat`) open or focus the chat's tab as they switch, and [`OxiApp::follow_layout`]
+//! brings the cache in line with the layout every frame. The layouts themselves, their file and
+//! restoring them are in [`super::layouts`].
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::OxiApp;
+use super::layout::{
+    Busy, ChatFacts, ChatRef, ChatStatus, Command, DocRef, Effect, Facts, Place, SessionInfo,
+    TabId, TabKey,
+};
+use super::layouts::unix_secs;
+
+/// A chat tab of a worktree, with the row of the chat it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ChatTab {
+    pub(crate) tab: TabId,
+    /// The chat's index in its workspace's `sessions`.
+    pub(crate) si: usize,
+    /// An owned chat shown from its lead: never listed in the sidebar.
+    pub(crate) view_only: bool,
+}
+
+/// What the layout commands ask the app about worktree `wi`.
+struct AppFacts<'a> {
+    app: &'a OxiApp,
+    wi: usize,
+}
+
+impl Facts for AppFacts<'_> {
+    fn chat(&self, chat: &ChatRef) -> ChatFacts {
+        let app = self.app;
+        let Some(si) = app.session_of_chat(self.wi, chat) else {
+            return ChatFacts {
+                deleted: true,
+                ..ChatFacts::default()
+            };
+        };
+        let ws = &app.conv.workspaces[self.wi];
+        let session = &ws.sessions[si];
+        let key = app.session_key(self.wi, si);
+        // What the tab's status glyph shows decides whether closing asks, so the prompt
+        // matches what the user sees.
+        let busy = match app.chat_status(self.wi, si) {
+            ChatStatus::NeedsYou => Some(Busy::NeedsYou),
+            ChatStatus::Working => Some(Busy::Working),
+            ChatStatus::Monitoring => Some(Busy::Monitoring),
+            ChatStatus::Failed | ChatStatus::Stopped | ChatStatus::Done | ChatStatus::Idle => None,
+        };
+        ChatFacts {
+            busy,
+            archived: session
+                .session_file
+                .as_ref()
+                .is_some_and(|file| ws.archived.contains(file)),
+            deleted: false,
+            owner: app.chat_owner(self.wi, si),
+            running_owned: app
+                .running_owned_chats(key)
+                .into_iter()
+                .map(|file| ChatRef::SessionFile(PathBuf::from(file)))
+                .collect(),
+            composer_text: !app.composer(key).input.trim().is_empty(),
+        }
+    }
+
+    /// An open file or untitled buffer of the worktree with unsaved changes. The scratchpad
+    /// saves itself.
+    fn unsaved(&self, doc: &DocRef) -> bool {
+        let documents = self.app.documents_of(self.wi);
+        match doc {
+            DocRef::Path(path) => documents.iter().any(|d| {
+                !d.is_scratchpad && d.untitled.is_none() && d.path == *path && d.is_dirty()
+            }),
+            DocRef::Untitled(n) => documents
+                .iter()
+                .any(|d| d.untitled == Some(*n) && d.is_dirty()),
+        }
+    }
+
+    fn terminal_busy(&self, tab: TabId) -> bool {
+        let root = self.app.layout_root(self.wi);
+        self.app.terminal_tabs.busy(&root, tab)
+    }
+}
+
+impl OxiApp {
+    /// How a tab names chat `si` of workspace `wi`: its session file, or its in-memory id while
+    /// it has none.
+    pub(crate) fn tab_chat_ref(&self, wi: usize, si: usize) -> ChatRef {
+        let session = &self.conv.workspaces[wi].sessions[si];
+        match &session.session_file {
+            Some(file) => ChatRef::SessionFile(PathBuf::from(file)),
+            None => ChatRef::InMemory(session.chat_id.raw()),
+        }
+    }
+
+    /// The row of workspace `wi` that shows `chat`.
+    pub(crate) fn session_of_chat(&self, wi: usize, chat: &ChatRef) -> Option<usize> {
+        let sessions = &self.conv.workspaces[wi].sessions;
+        match chat {
+            // Session files are kept as strings: compare them as such (this runs every frame).
+            ChatRef::SessionFile(file) => {
+                let file = file.to_str()?;
+                sessions
+                    .iter()
+                    .position(|s| s.session_file.as_deref() == Some(file))
+            }
+            ChatRef::InMemory(id) => sessions.iter().position(|s| s.chat_id.raw() == *id),
+        }
+    }
+
+    /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
+    pub(crate) fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
+        let session = &self.conv.workspaces[wi].sessions[si];
+        let lead = session
+            .config
+            .as_ref()
+            .and_then(|config| config.lead.clone())
+            .or_else(|| self.worker_lead(session.session_file.as_deref()?))?;
+        // That is the lead's agent session key: an orchestrator lead's carries its role.
+        let file = lead.strip_suffix("#lead").unwrap_or(&lead);
+        Some(ChatRef::SessionFile(PathBuf::from(file)))
+    }
+
+    /// Worktree `wi`'s chat tabs, left group first, each group in strip order. `None` until its
+    /// chat list has loaded. A tab whose chat is not listed (yet) is left out.
+    pub(crate) fn chat_tabs(&self, wi: usize) -> Option<Vec<ChatTab>> {
+        let tabs = self.strip_tabs(wi)?;
+        Some(
+            tabs.into_iter()
+                .filter_map(|tab| match tab {
+                    super::tab_strip::StripTab::Chat(chat) => Some(chat),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Applies `command` to worktree `wi`'s layout, saves it, and carries out the archive
+    /// effects. The other effects are returned for the caller.
+    pub(crate) fn apply_layout(&mut self, wi: usize, command: Command) -> Vec<Effect> {
+        // These open a preview, which can take the place of the group's preview tab.
+        let replaces = matches!(command, Command::Preview { .. });
+        let open_before = if replaces {
+            self.document_tab_keys(wi)
+        } else {
+            Vec::new()
+        };
+        let root = self.layout_root(wi);
+        let mut store = std::mem::take(&mut self.layouts.store);
+        let before = (
+            store.layout(&root).cloned(),
+            store.active_worktree().map(Path::to_owned),
+        );
+        let effects = store.apply(&root, command, &AppFacts { app: self, wi });
+        let after = (store.layout(&root), store.active_worktree());
+        if after.0 != before.0.as_ref() || after.1 != before.1.as_deref() {
+            self.layouts.changed();
+        }
+        self.layouts.store = store;
+        self.carry_out_layout_effects(wi, &effects);
+        if replaces {
+            self.forget_closed_tabs(wi, &open_before);
+        }
+        effects
+    }
+
+    /// Runs a close command on worktree `wi` (Close, Close Others, Close to the Right, or what
+    /// the user agreed to), asking first when it would lose something it hasn't asked about.
+    /// The current chat follows what is left (possibly none: the landing view), and
+    /// what shows afterwards takes focus. Every way of closing tabs ends here, so chats, files
+    /// and terminals share one path: a lone unsaved file asks Save / Don't Save / Cancel, the
+    /// rest the generic prompt, whose OK comes back here with the command it carries.
+    pub(crate) fn close_tabs(&mut self, wi: usize, command: Command) {
+        if wi >= self.conv.workspaces.len() {
+            return;
+        }
+        let open_before = self.document_tab_keys(wi);
+        let front = self.front_tab().map(|(tab, _)| tab);
+        let mut asked = false;
+        for effect in self.apply_layout(wi, command) {
+            if let Effect::Confirm(confirm) = effect {
+                if !self.ask_to_close_unsaved_file(wi, &confirm) {
+                    self.request_confirm(super::state::ConfirmAction::CloseTabs { wi, confirm });
+                }
+                asked = true;
+            }
+        }
+        if front.is_some() && front == self.front_tab().map(|(tab, _)| tab) {
+            self.follow_chat_behind();
+        }
+        self.follow_layout();
+        if !asked {
+            self.after_tabs_closed(wi, &open_before);
+            self.focus_active_view_next_frame();
+        }
+    }
+
+    /// The tab in front stayed there while others closed. If the current chat was one of them,
+    /// the chat before it becomes current behind that tab: [`Self::follow_layout`] would bring it
+    /// to the front.
+    fn follow_chat_behind(&mut self) {
+        let wi = self.conv.active_workspace;
+        let current = self.layouts.store.current_chat(&self.layout_root(wi));
+        let Some(si) = current.and_then(|chat| self.session_of_chat(wi, chat)) else {
+            return;
+        };
+        if si == self.conv.workspaces[wi].active {
+            return;
+        }
+        self.make_chat_current(wi, si);
+    }
+
+    /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
+    /// chat is unarchived; an owned one gets a view-only tab. Nothing happens before the
+    /// worktree's chat list has loaded.
+    pub(crate) fn open_chat_tab(&mut self, wi: usize, si: usize, place: Place) {
+        if !self.layouts.is_loaded(&self.layout_root(wi)) {
+            return;
+        }
+        let key = TabKey::Chat(self.tab_chat_ref(wi, si));
+        self.apply_layout(wi, Command::Open { key, place });
+    }
+
+    /// The tab showing chat `si` of workspace `wi`.
+    pub(crate) fn chat_tab_of(&self, wi: usize, si: usize) -> Option<TabId> {
+        let root = self.layout_root(wi);
+        let key = TabKey::Chat(self.tab_chat_ref(wi, si));
+        self.layouts.store.layout(&root)?.find(&key)
+    }
+
+    /// Forgets a deleted chat's tab (and its ⌘⇧T entries). Call before its row goes.
+    pub(crate) fn forget_chat_tab(&mut self, wi: usize, chat: ChatRef) {
+        if self.layouts.store.layout(&self.layout_root(wi)).is_some() {
+            self.apply_layout(wi, Command::DeleteChat(chat));
+        }
+    }
+
+    /// Carries out what a layout command or migration says to, in order: archives and
+    /// unarchives here, the rest (stopping chats, stashing drafts, asking) in `chat_close.rs`.
+    pub(super) fn carry_out_layout_effects(&mut self, wi: usize, effects: &[Effect]) {
+        let mut archive_changed = false;
+        for effect in effects {
+            match effect {
+                Effect::ArchiveChat(ChatRef::SessionFile(file)) => {
+                    let file_str = file.to_string_lossy().into_owned();
+                    let ws = &mut self.conv.workspaces[wi];
+                    if !ws.archived.contains(&file_str) {
+                        ws.archived.push(file_str);
+                    }
+                    self.chat_archived(file.clone());
+                    archive_changed = true;
+                }
+                Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
+                Effect::BrowserOpened(tab) => self.browser_tab_opened(wi, *tab),
+                Effect::EndPage(tab) => self.browser_tabs.end_page(&self.layout_root(wi), *tab),
+                Effect::DeleteScrollback(tab) => self.delete_terminal_scrollback(wi, *tab),
+                Effect::DeleteDraft(tab) => self.delete_file_draft(wi, *tab),
+                Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
+                    let file_str = file.to_string_lossy();
+                    self.conv.workspaces[wi]
+                        .archived
+                        .retain(|f| f.as_str() != file_str);
+                    self.layouts.meta.archived_at.remove(file);
+                    self.chat_unarchived(file);
+                    archive_changed = true;
+                }
+                effect => self.carry_out_chat_effect(wi, effect),
+            }
+        }
+        // Saved before the next session-list refresh, so reconcile can't put a closed tab back.
+        if archive_changed {
+            self.settle_archive_times();
+            self.layouts.changed();
+            if !self.conv.no_workspace {
+                self.sync_workspaces_to_settings();
+            }
+        }
+    }
+
+    /// What reconcile and migration know about worktree `wi`'s chats: headers and file
+    /// metadata only.
+    pub(super) fn session_infos(&self, wi: usize) -> Vec<SessionInfo> {
+        let ws = &self.conv.workspaces[wi];
+        let remote = crate::remote::is_remote(&ws.root_path);
+        ws.sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(si, session)| {
+                let file = session.session_file.as_ref()?;
+                let path = PathBuf::from(file);
+                Some(SessionInfo {
+                    modified: unix_secs(session.modified),
+                    archived: ws.archived.contains(file),
+                    archived_at: self.layouts.meta.archived_at.get(&path).copied(),
+                    last_user_message: self.layouts.closing.user_message_at(&path),
+                    owned: self.chat_owner(wi, si).is_some(),
+                    pinned: ws.pinned.contains(file),
+                    crash_journal: !remote
+                        && crate::session_store::run_journal::path_for(file).exists(),
+                    file: path,
+                })
+            })
+            .collect()
+    }
+
+    /// Every frame: keeps the tabs and the current-chat cache in step.
+    /// - A new chat's tab takes its session file once it has one; a tab whose new chat is gone
+    ///   goes.
+    /// - Each worktree's current chat is the one its row cache points at; the active
+    ///   worktree switches chats the usual way when its tab changed. A worktree with no chat tab
+    ///   has no current chat (`current_chat_key`): its row cache stays where it was.
+    /// - Closed chats get their archive time once their stop has finished.
+    /// - Back / forward note the tab in front, whatever brought it there.
+    pub(crate) fn follow_layout(&mut self) {
+        self.settle_archive_times();
+        for wi in 0..self.conv.workspaces.len() {
+            let root = self.layout_root(wi);
+            if !self.layouts.is_loaded(&root) {
+                continue;
+            }
+            self.tidy_chat_tabs(wi, &root);
+            let current = self.layouts.store.current_chat(&root).cloned();
+            let Some(si) = current.and_then(|chat| self.session_of_chat(wi, &chat)) else {
+                continue;
+            };
+            if si == self.conv.workspaces[wi].active {
+                continue;
+            }
+            if wi == self.conv.active_workspace {
+                self.select_session_in_workspace(wi, si);
+            } else {
+                self.conv.workspaces[wi].active = si;
+            }
+        }
+        let active = self.conv.active_workspace;
+        let root = self.layout_root(active);
+        if self.layouts.is_loaded(&root) && self.layouts.store.active_worktree() != Some(&root) {
+            self.layouts.store.set_active_worktree(root.clone());
+            self.layouts
+                .meta
+                .last_visited
+                .insert(root, unix_secs(SystemTime::now()));
+            self.layouts.changed();
+        }
+        self.watch_front_tab();
+    }
+
+    /// Tells back / forward which worktree is in front, and so which tab.
+    pub(crate) fn watch_front_tab(&mut self) {
+        let root = self.layout_root(self.conv.active_workspace);
+        let loaded = self.layouts.is_loaded(&root);
+        self.layouts
+            .store
+            .watch_front(loaded.then_some(root.as_path()));
+    }
+
+    /// Upgrades new chats' tabs whose session file now exists, and drops the tabs of new chats
+    /// that are gone (discarded, or replaced by a remote worktree's list).
+    fn tidy_chat_tabs(&mut self, wi: usize, root: &Path) {
+        let Some(layout) = self.layouts.store.layout(root) else {
+            return;
+        };
+        let in_memory: Vec<u64> = layout
+            .groups()
+            .into_iter()
+            .filter_map(|g| layout.group(g))
+            .flat_map(|g| g.tabs().iter().copied())
+            .filter_map(|tab| match layout.tab(tab)?.key().chat()? {
+                ChatRef::InMemory(id) => Some(*id),
+                ChatRef::SessionFile(_) => None,
+            })
+            .collect();
+        for id in in_memory {
+            let chat = ChatRef::InMemory(id);
+            match self.session_of_chat(wi, &chat) {
+                Some(si) => {
+                    if let Some(file) = self.conv.workspaces[wi].sessions[si].session_file.clone() {
+                        self.layouts.store.upgrade_chat(id, PathBuf::from(file));
+                        self.layouts.changed();
+                    }
+                }
+                None => {
+                    self.apply_layout(wi, Command::DeleteChat(chat));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

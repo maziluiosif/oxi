@@ -90,6 +90,8 @@ impl AppSettings {
         } else {
             (Self::default(), Vec::new(), false)
         };
+        // The tabbed layout's settings migration runs inside `normalize`.
+        let layout_migrating = !settings.layout_v1_migrated;
         settings.normalize();
         settings.remember_fallbacks();
         settings.migrate_secrets_to_keychain();
@@ -109,7 +111,9 @@ impl AppSettings {
         }
         if migrated {
             Self::migrate_ssh_credentials(&ssh_renames);
-            // Rewrite settings.json in the new shape right away so the migration runs
+        }
+        if migrated || layout_migrating {
+            // Rewrite settings.json in the new shape right away so each migration runs
             // exactly once; from here on the file parses via the `providers` branch.
             let _ = settings.save();
         }
@@ -283,6 +287,11 @@ impl AppSettings {
             Ok(settings) => (settings, None),
             Err(e) => (Self::from_value_lenient(value.clone()), Some(e)),
         };
+        // A file without the flag was written before the tabbed layout, however it parsed
+        // (the lenient parse starts from the defaults, which count as migrated).
+        if value.get(LAYOUT_V1_MIGRATED).is_none() {
+            settings.layout_v1_migrated = false;
+        }
         // Fields left out of the file while empty are missing from the defaults, but not from
         // what was just read. Taken for unknown, their old value would come back on the next
         // save after the user cleared them.
@@ -380,10 +389,18 @@ impl AppSettings {
 }
 
 const PROVIDERS: &str = "providers";
+const LAYOUT_V1_MIGRATED: &str = "layout_v1_migrated";
 
-/// Fields this version reads but deliberately never writes (legacy or secret): dropping them
-/// on save is intended, so they are not "unknown".
-const NOT_SAVED: [&str; 2] = ["require_approval", "github_token"];
+/// Fields this version deliberately never writes (legacy or secret): dropping them on save is
+/// intended, so they are not "unknown". The `terminal_` ones were the bottom terminal panel's.
+const NOT_SAVED: [&str; 6] = [
+    "require_approval",
+    "github_token",
+    "git_open",
+    "git_width",
+    "terminal_open",
+    "terminal_height",
+];
 
 /// Parts of `settings.json` that did not parse in this version, with what they fell back to.
 #[derive(Debug, Clone, Default, PartialEq)]

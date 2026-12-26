@@ -114,7 +114,7 @@ pub fn chat_diff_natural_height(ui: &Ui, text: &str, available_width: f32) -> f3
         unified_rows(&rows).len()
     };
     let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(FS_CODE)));
-    count as f32 * row_h + 4.0
+    count as f32 * row_h + 4.0 + f32::from(BAR_BELOW.bottom)
 }
 
 /// Show a diff inside the transcript, choosing the layout that fits: aligned old/new columns
@@ -134,6 +134,11 @@ pub fn show_chat_diff(ui: &mut Ui, text: &str, max_rows: Option<usize>, id: Id, 
 }
 
 const SPLIT_GAP: f32 = 16.0;
+/// Room under the rows for their sideways scroll bar.
+const BAR_BELOW: egui::Margin = egui::Margin {
+    bottom: crate::ui::scrollbar::LANE as i8,
+    ..egui::Margin::ZERO
+};
 
 /// One row of the single-column (unified) chat diff.
 struct UnifiedRow {
@@ -258,6 +263,7 @@ fn show_unified_rows(
     }
     egui::ScrollArea::horizontal()
         .id_salt(id.with("unified"))
+        .content_margin(BAR_BELOW)
         .auto_shrink([false, true])
         .scroll_source(egui::containers::scroll_area::ScrollSource {
             drag: egui::containers::scroll_area::DragScroll::Never,
@@ -329,6 +335,7 @@ fn show_split_rows(ui: &mut Ui, rows: Vec<ChatDiffRow>, id: Id, selectable: bool
             }
             egui::ScrollArea::horizontal()
                 .id_salt(id.with(left))
+                .content_margin(BAR_BELOW)
                 .auto_shrink([false, true])
                 .scroll_source(egui::containers::scroll_area::ScrollSource {
                     drag: egui::containers::scroll_area::DragScroll::Never,

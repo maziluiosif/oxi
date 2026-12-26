@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
@@ -78,11 +79,23 @@ fn build_change_tree(entries: &[GitEntry]) -> ChangeTree<'_> {
 }
 
 impl OxiApp {
-    /// Right-aligned actions for the shared right sidebar header while in Git mode.
-    pub(crate) fn render_git_header_actions(&mut self, ui: &mut Ui) {
+    /// The git operation in flight, for the right sidebar's tab bar.
+    pub(crate) fn git_progress(&self) -> Option<&str> {
+        let git = &self.conv.git;
+        git.busy
+            .then(|| git.last_op.as_deref().unwrap_or("working"))
+    }
+
+    /// Source Control's Refresh, at the end of the right sidebar's tab bar.
+    pub(crate) fn render_git_refresh(&mut self, ui: &mut Ui) {
         let busy = self.conv.git.busy;
-        let refresh =
-            crate::ui::chrome::icon_button_plain_enabled(ui, ICON_REFRESH, 22.0, false, !busy);
+        let refresh = crate::ui::chrome::icon_button_plain_enabled(
+            ui,
+            ICON_REFRESH,
+            crate::app::right_sidebar::BUTTON,
+            false,
+            !busy,
+        );
         if busy {
             refresh.on_hover_text("Git operation in progress…");
         } else if refresh
@@ -94,8 +107,9 @@ impl OxiApp {
         }
     }
 
-    /// Compact branch + inline Pull/Push/Fetch row (reclaims vertical height for file list).
-    pub(super) fn render_git_branch_bar(&mut self, ui: &mut Ui) {
+    /// The branch with Pull, Push and Fetch, above Source Control's tabs.
+    pub(super) fn render_git_header(&mut self, ui: &mut Ui) {
+        // Compact branch + inline Pull/Push/Fetch row (reclaims vertical height for file list).
         if self.conv.git.repo {
             let branch = self.conv.git.branch.clone();
             let (ahead, behind) = (self.conv.git.ahead, self.conv.git.behind);
@@ -105,13 +119,13 @@ impl OxiApp {
                 // Sync buttons laid out first from the right edge so long branch names truncate
                 // cleanly without pushing sync controls off-panel.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = crate::app::right_sidebar::BUTTON_GAP;
                     // Its own glyph: the header's Refresh only rereads the local repo, this
                     // one asks the remote, and two identical arrows read as the same button.
                     let fetch_resp = crate::ui::chrome::icon_button_plain_enabled(
                         ui,
                         ICON_CLOUD_DOWNLOAD,
-                        20.0,
+                        crate::app::right_sidebar::BUTTON,
                         false,
                         !busy,
                     );
@@ -199,7 +213,7 @@ impl OxiApp {
                 self.conv.git.staged.len() + self.conv.git.unstaged.len(),
             ),
             (GitTab::Branches, "Branches", 0),
-            (GitTab::History, "History", 0),
+            (GitTab::History, "Git History", 0),
             (
                 GitTab::Compare,
                 "Compare",
@@ -394,7 +408,7 @@ impl OxiApp {
 
         ui.add_space(8.0);
         crate::ui::chrome::hairline(ui);
-        ui.add_space(6.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         // The diff is now shown as an overlay over the chat window instead of
         // inline in the sidebar; nothing to render here.
@@ -406,7 +420,7 @@ impl OxiApp {
             .max_height(available_h)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if !staged.is_empty() {
                     self.render_section(ui, "Staged changes", &staged, true);
                     ui.add_space(6.0);
@@ -601,23 +615,15 @@ impl OxiApp {
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| rect.contains(p));
 
-        // Selection highlight if this is the currently-viewed diff.
-        let selected = match self.active_diff_target() {
-            Some((path, source)) => {
-                path == entry.path
-                    && matches!(
-                        (source, staged),
-                        (crate::app::file_explorer::DiffSource::Staged, true)
-                            | (crate::app::file_explorer::DiffSource::WorkTree, false)
-                    )
-            }
-            None => {
-                self.conv.diff_view.open
-                    && self.conv.editor.diff_tab_active
-                    && self.conv.git.current_diff_path.as_deref() == Some(entry.path.as_str())
-                    && self.conv.git.current_diff_staged.unwrap_or(false) == staged
-            }
-        };
+        // Selection highlight if this is the diff in front.
+        let selected = self.active_diff_target().is_some_and(|(path, source)| {
+            path == entry.path
+                && matches!(
+                    (source, staged),
+                    (crate::app::file_explorer::DiffSource::Staged, true)
+                        | (crate::app::file_explorer::DiffSource::WorkTree, false)
+                )
+        });
 
         let fill = if selected {
             c_row_active()
@@ -753,8 +759,9 @@ impl OxiApp {
             },
         );
 
-        // Like VS Code: a click shows the change as a diff in the file's editor tab (editable
-        // for working tree changes); the hover action opens the plain file.
+        // Like VS Code: a click shows the change in a diff tab (a preview until double-clicked;
+        // editable for working tree changes), an ⌥-click in the other group; the hover action
+        // opens the plain file.
         if open_file {
             self.open_changed_file(&entry.path);
         } else if response.clicked() {
@@ -763,14 +770,12 @@ impl OxiApp {
             } else {
                 crate::app::file_explorer::DiffSource::WorkTree
             };
-            // A deleted or binary file has no editable text: show its patch instead.
-            if !self.open_diff_editor(&entry.path, source, None) {
-                self.request(GitOp::ShowDiff {
-                    path: entry.path.clone(),
-                    staged,
-                });
-                self.conv.diff_view.open = true;
-                self.conv.editor.diff_tab_active = true;
+            if response.double_clicked() {
+                self.open_diff_tab(&entry.path, source, None, false);
+            } else if ui.input(|i| i.modifiers.alt) {
+                self.preview_diff_beside(&entry.path, source);
+            } else {
+                self.open_diff_tab(&entry.path, source, None, true);
             }
         }
         if hovered {
@@ -787,7 +792,6 @@ impl OxiApp {
         let first_changed_line = self
             .git_gutter_line_changes(relative)
             .and_then(|changes| changes.iter().map(|change| change.line).min());
-        self.close_editor_git_diff();
         self.apply_diff_action(crate::ui::diff_view::DiffAction::OpenFile {
             path: relative.to_owned(),
             line: first_changed_line.map(|line| line + 1),

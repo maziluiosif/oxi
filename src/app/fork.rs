@@ -6,10 +6,12 @@
 use eframe::egui::{self, RichText};
 
 use super::OxiApp;
+use super::state::SessionKey;
 use crate::model::{MsgRole, UserAttachment};
 use crate::theme::*;
 
-/// The open message menu: which transcript unit and where it was opened.
+/// The open message menu: which transcript unit and where it was opened. It is kept with the
+/// view state of the chat it was opened in, and acts on that chat.
 #[derive(Clone)]
 pub(crate) struct MessageMenu {
     pub workspace_idx: usize,
@@ -19,19 +21,25 @@ pub(crate) struct MessageMenu {
     pub end: usize,
     pub pos: egui::Pos2,
     pub opened_pass: u64,
+    /// The last pass the menu was drawn in. A menu whose chat went out of view closes.
+    pub shown_pass: u64,
 }
 
 impl OxiApp {
-    /// Open the message menu when the transcript unit `start..end` (drawn in `rect`) is
-    /// right-clicked.
+    /// Open the message menu of the chat at `key` when its transcript unit `start..end` (just
+    /// drawn in `rect`) is right-clicked, unless that opened the menu of a command in it.
     pub(crate) fn detect_message_menu(
         &mut self,
         ui: &egui::Ui,
         rect: egui::Rect,
-        (wi, si): (usize, usize),
+        key: SessionKey,
         (start, end): (usize, usize),
     ) {
-        let Some(pos) = self.conv.transcript.secondary_click.or_else(|| {
+        if crate::ui::messages::command_menu_opened(ui.ctx()) {
+            return;
+        }
+        let transcript = self.transcript_mut(key);
+        let Some(pos) = transcript.secondary_click.or_else(|| {
             ui.input(|i| {
                 i.pointer
                     .secondary_clicked()
@@ -42,13 +50,15 @@ impl OxiApp {
             return;
         };
         if rect.contains(pos) && ui.clip_rect().contains(pos) {
-            self.conv.transcript.message_menu = Some(MessageMenu {
-                workspace_idx: wi,
-                session_idx: si,
+            let pass = ui.ctx().cumulative_pass_nr();
+            transcript.message_menu = Some(MessageMenu {
+                workspace_idx: key.workspace_idx,
+                session_idx: key.session_idx,
                 start,
                 end,
                 pos,
-                opened_pass: ui.ctx().cumulative_pass_nr(),
+                opened_pass: pass,
+                shown_pass: pass,
             });
         }
     }
@@ -56,13 +66,13 @@ impl OxiApp {
     /// Keep a right-click over a selected transcript away from egui. Its labels treat any press
     /// as the start of a new selection, so the part from the pointer down vanished until the
     /// held selection was put back a frame later. The click is handed to `detect_message_menu`
-    /// on release instead.
+    /// on release instead. This is the active chat's transcript: the one taking pointer input.
     pub(crate) fn route_transcript_right_click(
         &mut self,
         ctx: &egui::Context,
         raw_input: &mut egui::RawInput,
     ) {
-        let transcript = &mut self.conv.transcript;
+        let transcript = self.transcript_mut(self.active_session_key());
         transcript.secondary_click = None;
         let viewport = transcript.viewport;
         let mut swallowing = transcript.swallowing_secondary;
@@ -97,14 +107,18 @@ impl OxiApp {
         transcript.secondary_click = click;
     }
 
-    /// Keep the transcript's text selection through a right-click and the message menu that
-    /// follows (egui collapses a label selection on any press). Call before the transcript's
-    /// labels are drawn; returns true when this frame injected a Copy event for "Copy selection",
-    /// which the caller removes once the labels have seen it.
-    pub(crate) fn hold_selection_for_message_menu(&mut self, ctx: &egui::Context) -> bool {
+    /// Keep the text selection in the transcript of the chat at `key` through a right-click and
+    /// the message menu that follows (egui collapses a label selection on any press). Call
+    /// before the transcript's labels are drawn; returns true when this frame injected a Copy
+    /// event for "Copy selection", which the caller removes once the labels have seen it.
+    pub(crate) fn hold_selection_for_message_menu(
+        &mut self,
+        ctx: &egui::Context,
+        key: SessionKey,
+    ) -> bool {
         use egui::PointerButton::{Primary, Secondary};
         let plugin = ctx.plugin::<egui::text_selection::LabelSelectionState>();
-        let transcript = &mut self.conv.transcript;
+        let transcript = self.transcript_mut(key);
         if std::mem::take(&mut transcript.copy_held_selection) {
             let Some(held) = transcript.held_selection.take() else {
                 return false;
@@ -137,27 +151,35 @@ impl OxiApp {
         false
     }
 
-    pub(crate) fn render_message_menu(&mut self, ctx: &egui::Context) {
-        let Some(menu) = self.conv.transcript.message_menu.clone() else {
+    /// The message menu of the chat at `key`, drawn with that chat's transcript.
+    pub(crate) fn render_message_menu(&mut self, ctx: &egui::Context, key: SessionKey) {
+        let pass = ctx.cumulative_pass_nr();
+        let transcript = self.transcript_mut(key);
+        let Some(menu) = transcript.message_menu.as_mut() else {
             return;
         };
-        let key = self.active_session_key();
-        if (menu.workspace_idx, menu.session_idx) != (key.workspace_idx, key.session_idx)
-            || menu.end > self.active_session().messages.len()
+        // Another chat was shown in its place meanwhile: the menu went away with the chat.
+        let stayed_in_view = menu.shown_pass + 1 >= pass;
+        menu.shown_pass = pass;
+        let menu = menu.clone();
+        if !stayed_in_view
+            || (menu.workspace_idx, menu.session_idx) != (key.workspace_idx, key.session_idx)
+            || menu.end > self.session_by_key(key).messages.len()
         {
-            self.conv.transcript.message_menu = None;
+            self.transcript_mut(key).message_menu = None;
             return;
         }
-        let msg = &self.active_session().messages[menu.start];
+        let msg = &self.session_by_key(key).messages[menu.start];
         let is_user = msg.role == MsgRole::User && !msg.is_summary && !msg.is_system_report();
         let rewindable = is_user;
-        let busy = self.active_waiting_response();
+        let busy = self.waiting_response(key);
         let mut fork = false;
         let mut rewind = false;
         let mut copy = false;
         let mut copy_selection = false;
-        let has_selection = self.conv.transcript.held_selection.is_some();
-        let area = egui::Area::new(egui::Id::new("transcript_message_menu"))
+        let transcript = self.transcript_mut(key);
+        let has_selection = transcript.held_selection.is_some();
+        let area = egui::Area::new(transcript.scroll_id.with("message_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(menu.pos)
             .show(ctx, |ui| {
@@ -211,21 +233,22 @@ impl OxiApp {
             || escape
             || (!just_opened && area.response.clicked_elsewhere())
         {
-            self.conv.transcript.message_menu = None;
+            let transcript = self.transcript_mut(key);
+            transcript.message_menu = None;
             if copy_selection {
-                self.conv.transcript.copy_held_selection = true;
+                transcript.copy_held_selection = true;
                 ctx.request_repaint();
             } else {
-                self.conv.transcript.held_selection = None;
+                transcript.held_selection = None;
             }
         }
         if copy {
-            let text = message_text(&self.active_session().messages[menu.start..menu.end]);
+            let text = message_text(&self.session_by_key(key).messages[menu.start..menu.end]);
             ctx.copy_text(text);
             crate::ui::chrome::show_toast(ctx, "Copied message");
         }
         if fork {
-            self.fork_active_chat(menu.start, menu.end, is_user);
+            self.fork_chat(key, menu.start, menu.end, is_user);
         }
         if rewind {
             self.request_confirm(super::state::ConfirmAction::Rewind {
@@ -237,10 +260,17 @@ impl OxiApp {
         }
     }
 
-    /// Fork the active chat: keep `messages[..end]` (or `[..start]` with that user message put
-    /// in the composer when `edit_user` is set).
-    pub(crate) fn fork_active_chat(&mut self, start: usize, end: usize, edit_user: bool) {
-        let source = self.active_session();
+    /// Fork the chat at `key`: keep `messages[..end]` (or `[..start]` with that user message put
+    /// in the composer when `edit_user` is set). The fork opens in that chat's project.
+    pub(crate) fn fork_chat(&mut self, key: SessionKey, start: usize, end: usize, edit_user: bool) {
+        if key != self.active_session_key() {
+            // `new_chat` adds to the active project and draft; start from the chat forked.
+            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+            if self.active_session_key() != key {
+                return;
+            }
+        }
+        let source = self.session_by_key(key);
         let keep = if edit_user { start } else { end };
         let mut messages = source.messages[..keep].to_vec();
         // Reverting the original turns from the fork would touch the same files twice.
@@ -253,10 +283,15 @@ impl OxiApp {
         // The copied transcript fixes the context at this point. A native session copied
         // later could already contain further turns from the original chat.
 
-        self.new_chat();
-        let key = self.active_session_key();
+        // The fork's tab goes right after its source's.
+        let place = match self.chat_tab_of(key.workspace_idx, key.session_idx) {
+            Some(source) => super::layout::Place::After(source),
+            None => super::layout::Place::Active,
+        };
+        self.new_chat_at(place);
+        let fork = self.active_session_key();
         {
-            let session = self.session_mut_by_key(key);
+            let session = self.session_mut_by_key(fork);
             session.messages = messages;
             session.messages_loaded = true;
             session.title = title;
@@ -264,31 +299,33 @@ impl OxiApp {
                 session.config = config;
             }
         }
-        if !self.session_by_key(key).messages.is_empty() {
-            let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
+        if !self.session_by_key(fork).messages.is_empty() {
+            let root = self.conv.workspaces[fork.workspace_idx].root_path.clone();
             if let Err(e) =
-                crate::session_store::save_session_messages(&root, self.session_mut_by_key(key))
+                crate::session_store::save_session_messages(&root, self.session_mut_by_key(fork))
             {
-                self.run_state_mut(key).stream_error = Some(format!("Save session: {e}"));
+                self.run_state_mut(fork).stream_error = Some(format!("Save session: {e}"));
             }
             self.persist_active_session_selection();
         }
         if let Some(user) = prefill {
-            self.conv.composer.input =
+            self.current_composer_mut().input =
                 crate::app::mentions::strip_mention_context(&user.text).to_string();
             for attachment in user.attachments {
                 match attachment {
                     UserAttachment::Image { mime, data } => {
-                        self.conv.composer.pending_images.push((mime, data));
+                        self.current_composer_mut()
+                            .pending_images
+                            .push((mime, data));
                     }
                     text @ UserAttachment::Text { .. } => {
-                        self.conv.composer.pending_texts.push(text)
+                        self.current_composer_mut().pending_texts.push(text)
                     }
                 }
             }
         }
-        self.conv.transcript.scroll_to_bottom_once = true;
-        self.conv.composer.focus_next_frame = true;
+        self.transcript_mut(fork).scroll_to_bottom_once = true;
+        self.conv.composers.focus_next_frame = true;
     }
 }
 
@@ -352,7 +389,7 @@ mod tests {
         let source = app.acp_session_key(app.active_session_key());
         crate::agent::acp::bind_session(&source, "test-acp", &dir, "mutable-parent");
 
-        app.fork_active_chat(1, 2, false);
+        app.fork_chat(app.active_session_key(), 1, 2, false);
         let fork = app.acp_session_key(app.active_session_key());
         app.conv.workspaces[0].sessions[1]
             .messages

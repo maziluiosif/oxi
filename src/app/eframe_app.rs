@@ -4,14 +4,20 @@ use crate::model::MsgRole;
 use crate::theme::*;
 
 use super::OxiApp;
+use super::tab_strip::TabStep;
 
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        // Unsaved buffers and scrollback first: `layout.json` records them.
+        self.save_file_drafts();
+        self.save_terminal_scrollback();
+        self.save_terminal_titles();
+        self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
         }
-        crate::browser::BrowserManager::shared().shutdown();
+        self.browser_tabs.engine().quit();
         crate::browser::ipc::cleanup_endpoint_file();
     }
 
@@ -19,13 +25,12 @@ impl eframe::App for OxiApp {
         #[cfg(target_os = "macos")]
         self.take_menu_actions();
         self.replay_queued_actions(ctx, raw_input);
+        self.take_keys_kept_from_page(raw_input);
         if self.conv.shortcuts_query.is_some() {
             return;
         }
         self.route_transcript_right_click(ctx, raw_input);
-        if self.conv.settings_page.open
-            || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
-        {
+        if self.conv.settings_page.open || !self.composer_focused(ctx) {
             return;
         }
 
@@ -61,12 +66,19 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Restored tabs whose chat, file or directory the probe found missing go.
+        self.apply_layout_probes(ctx);
+        // The current chat and the shown document follow the active tab.
+        self.follow_layout();
+        self.follow_file_tabs(ctx.input(|i| i.focused));
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
+        #[cfg(target_os = "macos")]
+        super::macos_title_bar::keep_title_bar_drags(frame);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.bind_git_ctx(ctx);
-        self.poll_browser_panel(ctx);
+        self.sync_browser_tabs(ctx);
         self.guard_editor_exit(ctx);
         self.poll_windows_clipboard_image_paste(ctx);
         self.handle_hold_space_dictation(ctx);
@@ -75,17 +87,20 @@ impl eframe::App for OxiApp {
         self.consume_dropped_files(ctx);
         self.drain_remote(ctx);
         self.drain_agent(ctx);
+        self.send_due_notices(ctx);
+        // Chats that finished, failed or need you while nobody looked turn unseen; the ones
+        // looked at are seen.
+        self.watch_unseen(ctx);
         self.drain_models(ctx);
         self.drain_worktree_ops(ctx);
         self.drain_worktree_setups(ctx);
         self.poll_delegations(ctx);
         self.prune_vanished_worktrees();
+        self.poll_trash_when_stopped(ctx);
         self.drain_turn_changes();
         self.drain_rewind_jobs();
         self.drain_chores(ctx);
-        if let Some(command) = crate::ui::messages::take_terminal_command(ctx) {
-            self.open_command_in_terminal(ctx, &command);
-        }
+        self.sync_terminal_tabs(ctx);
         if let Some(path) = crate::ui::messages::take_open_tool_output(ctx) {
             self.open_tool_output_file(ctx, &path);
         }
@@ -122,21 +137,13 @@ impl eframe::App for OxiApp {
         self.keep_awake
             .set(self.conv.settings.keep_awake_while_working && self.agent_is_working());
         self.persist_drafts(ctx);
+        self.poll_layout_json(ctx);
         self.poll_content_search(ctx);
         self.poll_pull_requests(ctx);
 
         // A focus event runs these checks again when returning to an idle background window.
         if ctx.input(|i| i.focused) && !self.conv.editor.documents.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
-
-        // Returning to the actual chat transcript acknowledges a background completion. Tool
-        // approvals remain attention-worthy until the user explicitly responds to them.
-        if self.active_chat_is_visible(ctx) {
-            let active_key = self.active_session_key();
-            if let Some(run) = self.flow.sessions.get_mut(&active_key) {
-                run.completion_unseen = false;
-            }
         }
 
         let any_assistant_streaming = self.conv.workspaces.iter().any(|w| {
@@ -169,8 +176,10 @@ impl eframe::App for OxiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.conv.browser_ui.native_viewport_rect = None;
-        self.conv.composer.last_card_rect = None;
+        self.browser_tabs.begin_frame();
+        for composer in self.conv.composers.iter_mut() {
+            composer.last_card_rect = None;
+        }
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.
         let viewport_size = ui.ctx().content_rect().size();
@@ -192,17 +201,11 @@ impl eframe::App for OxiApp {
         );
         crate::ui::window_chrome::title_bar_drag_strip(ui);
 
-        // Persistent status bar (sidebar/git/terminal/settings toggles + branch) — claims the very
-        // bottom strip of the window, below the terminal panel. It stays visible on Settings too;
-        // clicking any non-settings toggle leaves Settings and returns to the normal chat layout.
+        // Persistent status bar (Settings button, branch) — claims the very
+        // bottom strip of the window. It stays visible on Settings too; its other buttons leave
+        // Settings and return to the normal chat layout.
         if !self.distraction_free() {
             self.render_status_bar(ui);
-        }
-
-        // Bottom terminal panel (added before the CentralPanel so it claims the bottom strip and
-        // the chat area fills what's left). Hidden while the settings page is open.
-        if self.conv.terminal_panel.open && !self.conv.settings_page.open {
-            self.render_terminal_panel(ui);
         }
 
         // Composer lives in the chat column (see `render_main_area`) so the sidebar can span the
@@ -218,12 +221,13 @@ impl eframe::App for OxiApp {
             });
 
         if crate::ui::window_chrome::sidebar_toggle(ui, self.conv.sidebar.open) {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebarVisibility);
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
-        let right_shown = self.conv.git_ui.open && !self.conv.settings_page.open;
-        if crate::ui::window_chrome::git_panel_toggle(ui, right_shown) {
+        self.render_history_buttons(ui);
+        let right_shown = self.conv.right_sidebar.open && !self.conv.settings_page.open;
+        if crate::ui::window_chrome::right_sidebar_toggle(ui, right_shown) {
             // Settings covers an open right sidebar: leaving Settings is what reveals it.
-            let action = if self.conv.git_ui.open && self.conv.settings_page.open {
+            let action = if self.conv.right_sidebar.open && self.conv.settings_page.open {
                 super::state::SettingsExitAction::BackToChat
             } else {
                 super::state::SettingsExitAction::ToggleRightSidebar
@@ -244,10 +248,11 @@ impl eframe::App for OxiApp {
         self.render_editor_prompt(ui.ctx());
         self.render_shortcuts_sheet(ui.ctx());
         crate::ui::image_viewer::show(ui.ctx());
+        let current = self.active_session_key();
         crate::ui::text_attachment::show(
             ui.ctx(),
-            self.text_attachment_scope(),
-            &mut self.conv.composer.pending_texts,
+            self.text_attachment_scope(current),
+            &mut self.current_composer_mut().pending_texts,
         );
         self.render_activity_window(ui.ctx());
         self.render_session_import(ui.ctx());
@@ -270,7 +275,7 @@ impl OxiApp {
     fn handle_hold_space_dictation(&mut self, ctx: &egui::Context) {
         const HOLD_SECS: f32 = 0.28;
 
-        let composer_has_focus = ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")));
+        let composer_has_focus = self.composer_focused(ctx);
         let eligible = self.conv.settings.dictation.enabled
             && !self.conv.settings_page.open
             && self.conv.shortcuts_query.is_none()
@@ -308,7 +313,7 @@ impl OxiApp {
 
         if pressed && self.conv.voice_ui.hold_space_pressed_at.is_none() {
             self.conv.voice_ui.hold_space_pressed_at = Some(std::time::Instant::now());
-            self.conv.voice_ui.hold_space_draft = Some(self.conv.composer.input.clone());
+            self.conv.voice_ui.hold_space_draft = Some(self.current_composer().input.clone());
         }
         if down
             && !self.conv.voice_ui.hold_space_active
@@ -320,8 +325,8 @@ impl OxiApp {
         {
             // Remove the initial/key-repeat spaces inserted by TextEdit during the threshold
             // frames, preserving whatever draft existed before Space was pressed.
-            if let Some(draft) = self.conv.voice_ui.hold_space_draft.as_ref() {
-                self.conv.composer.input.clone_from(draft);
+            if let Some(draft) = self.conv.voice_ui.hold_space_draft.clone() {
+                self.current_composer_mut().input = draft;
             }
             self.toggle_dictation();
             self.conv.voice_ui.hold_space_active = self.conv.voice_ui.recording;
@@ -353,9 +358,7 @@ impl OxiApp {
     fn poll_windows_clipboard_image_paste(&mut self, ctx: &egui::Context) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 
-        if self.conv.shortcuts_query.is_some()
-            || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
-        {
+        if self.conv.shortcuts_query.is_some() || !self.composer_focused(ctx) {
             self.clipboard_image_paste_key_down = false;
             return;
         }
@@ -379,7 +382,9 @@ impl OxiApp {
     #[cfg(not(windows))]
     fn poll_windows_clipboard_image_paste(&mut self, _ctx: &egui::Context) {}
 
-    fn handle_app_keys(&mut self, ctx: &egui::Context) {
+    pub(super) fn handle_app_keys(&mut self, ctx: &egui::Context) {
+        crate::ui::find_bar::undo_copy_for_case(ctx);
+        self.send_keys_to_page(ctx);
         let sheet_was_open = self.conv.shortcuts_query.is_some();
         if sheet_was_open {
             // Some macOS menu shortcuts arrive as actions, without a key event.
@@ -396,43 +401,49 @@ impl OxiApp {
             return;
         }
         self.handle_font_size_keys(ctx);
-        self.handle_editor_tab_keys(ctx);
+        self.handle_jump_keys(ctx);
         self.handle_global_shortcuts(ctx);
     }
 
     /// Global shortcuts that work outside the composer TextEdit.
-    /// Cmd/Ctrl+N new chat, Cmd/Ctrl+` (and Ctrl+` on macOS) terminal, Cmd/Ctrl+B chats sidebar,
-    /// Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens the scratchpad,
-    /// Cmd/Ctrl+Shift+B git panel, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
+    /// Cmd/Ctrl+N new chat, Ctrl+` goes to the last-used terminal tab, Cmd/Ctrl+B chats sidebar,
+    /// Cmd/Ctrl+Alt+B the right sidebar, Cmd/Ctrl+Shift+B shows Source Control in it,
+    /// Cmd/Ctrl+Alt+Shift+B a new browser tab, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
+    /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
     /// command palette, Cmd/Ctrl+, settings,
-    /// Cmd/Ctrl+S saves, Cmd/Ctrl+W closes the editor tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
+    /// Cmd/Ctrl+S saves, Cmd/Ctrl+T opens a terminal tab, Cmd/Ctrl+W closes the editor or terminal
+    /// tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
-    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        self.handle_add_to_chat_key(ctx);
         if self.any_modal_open(ctx) {
             return;
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
-        // and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
-        // The panel is not drawn while Settings is open, so its focus flag is stale there.
-        let terminal_focused = self.conv.terminal_panel.open
-            && !self.conv.settings_page.open
-            && self.terminal_ui.had_focus_last_frame;
+        // A focused terminal tab, or its find bar, owns Escape, Find Next/Previous, Ctrl+\ (off
+        // macOS) and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
+        // Terminals are not drawn while Settings is open, so their focus flags are stale there.
+        let terminal_focused = self.key_focus(ctx) == super::terminal_tabs::KeyFocus::TerminalTab;
+        // ⌘T, Ctrl+`, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
+        self.handle_tab_command_keys(ctx);
+        // ⌘F, ⌘G and ⌘⇧G in a terminal tab, and Escape in its find bar.
+        self.handle_terminal_tab_find_keys(ctx);
         let (
             new_chat,
-            toggle_term,
             toggle_sidebar,
-            toggle_explorer,
-            toggle_git,
-            toggle_browser,
+            show_explorer,
+            show_source_control,
+            show_history,
+            toggle_right_sidebar,
+            new_browser_tab,
             open_file,
             command_palette,
             open_settings,
             open_scratchpad,
             save_file,
-            close_tab,
+            reopen_tab,
             find_file,
             find_replace,
             find_next,
@@ -445,24 +456,21 @@ impl OxiApp {
             goto_line,
             stop,
             escape,
-            selection_to_chat,
         ) = ctx.input(|i| {
             (
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::N),
-                // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) works there.
-                (i.modifiers.matches_exact(cmd)
-                    || (cfg!(target_os = "macos") && i.modifiers.matches_exact(Modifiers::CTRL)))
-                    && i.key_pressed(Key::Backtick),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::H),
                 i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd_shift.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::N),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::S),
-                i.modifiers.matches_exact(cmd) && i.key_pressed(Key::W),
+                i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::T),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::F),
                 // Sublime's Replace: Cmd+Alt+F on macOS (Cmd+H hides the app), Ctrl+H elsewhere.
                 if cfg!(target_os = "macos") {
@@ -485,15 +493,14 @@ impl OxiApp {
                     && i.key_pressed(Key::G),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Period),
                 i.key_pressed(Key::Escape),
-                i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::L),
             )
         });
         let find_next = find_next && !terminal_focused;
         let find_previous = find_previous && !terminal_focused;
         let escape = escape && !terminal_focused;
 
-        // Sublime's Ctrl+Tab cycles tabs; here it walks the chats. The Tab presses are taken out
-        // of the input so a focused composer or editor never sees them.
+        // Ctrl+Tab (and ⌘⇧] / [ on macOS) steps through the tabs, in strip order. The presses are
+        // taken out of the input so a focused composer or editor never sees them.
         let chat_step = ctx.input_mut(|i| {
             let ctrl_tab = i.modifiers.ctrl
                 && !i.modifiers.alt
@@ -504,11 +511,25 @@ impl OxiApp {
             }
             i.events
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
-            Some(i.modifiers.shift)
+            Some(if i.modifiers.shift {
+                TabStep::Previous
+            } else {
+                TabStep::Next
+            })
         });
+        let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
+        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip.
+        // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
+        let tab_digit = if self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || super::file_explorer::chord_pending(ctx)
+        {
+            None
+        } else {
+            ctx.input_mut(super::tab_strip::take_tab_digit)
+        };
         // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
-        // to show more or less of the open chat's project). While a document shows,
-        // `handle_editor_tab_keys` has already taken ← / → for its tabs.
+        // to show more or less of the open chat's project).
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
         // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts while
         // the transcript shows (kept off ⌥⌘↑ / ↓, which fold/unfold the sidebar project, and
@@ -516,8 +537,7 @@ impl OxiApp {
         let prompt_step = if terminal_focused
             || self.conv.settings_page.open
             || self.conv.editor.file_picker_open
-            || self.conv.editor.active_document().is_some()
-            || (self.conv.diff_view.open && self.conv.git.diff.is_some())
+            || self.editor_in_front()
         {
             None
         } else {
@@ -535,16 +555,19 @@ impl OxiApp {
         if let Some(back) = prompt_step {
             self.request_user_prompt_step(ctx, back);
         }
-        // Cmd/Ctrl+\ moves focus to the other chat of a split view. The press is taken out of
-        // the input so it never reaches a text field (or a PTY, as 0x1c) later this frame.
-        if !terminal_focused
+        // Cmd/Ctrl+\ moves focus to the next group. The press is taken out of the input so it never
+        // reaches a text field (or a PTY, as 0x1c) later this frame. On macOS it leaves a focused
+        // terminal too: no shell knows ⌘\, and the menu bar takes it before the terminal does.
+        if (!terminal_focused || cfg!(target_os = "macos"))
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.split.is_some()
+            && self
+                .active_layout()
+                .is_some_and(super::layout::Layout::is_split)
             && ctx
                 .input_mut(|i| i.modifiers.matches_exact(cmd) && i.consume_key(cmd, Key::Backslash))
         {
-            self.focus_split_partner();
+            self.focus_next_group();
         }
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
@@ -580,15 +603,19 @@ impl OxiApp {
         // egui's exact match lets an extra Ctrl through, so ⌃⇧⌘F also reads as ⇧⌘F.
         let find_in_files = find_in_files && !distraction_free;
         let pickers_free = !self.conv.settings_page.open && !self.conv.editor.file_picker_open;
-        if let Some(back) = chat_step
+        if let Some(step) = chat_step
             && pickers_free
         {
-            // In the editor it walks the open files, as in Sublime; over the chat, the chats.
-            if self.conv.editor.active_document().is_some() {
-                self.cycle_editor_tab(back);
-            } else {
-                self.cycle_chat(back);
+            // The strip's tabs, chats and files alike. A worktree without tabs yet walks its
+            // chats.
+            if !self.step_tab(step) {
+                self.cycle_chat(step.back());
             }
+        }
+        if let Some(n) = tab_digit
+            && pickers_free
+        {
+            self.select_tab(n);
         }
         if let Some(step) = sidebar_step
             && pickers_free
@@ -604,11 +631,8 @@ impl OxiApp {
         if goto_chat && pickers_free {
             self.open_file_picker_with("#");
         }
-        if search_chats && pickers_free {
-            self.open_sidebar_search();
-        }
         if open_assistant && pickers_free {
-            self.close_subagent(ctx);
+            self.close_subagent(ctx, self.active_session_key());
             self.open_assistant();
         }
         if let Some(slot) = server_digit {
@@ -624,20 +648,25 @@ impl OxiApp {
         if new_chat {
             self.request_settings_exit(super::state::SettingsExitAction::NewChat);
         }
-        if toggle_term {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleTerminal);
-        }
         if toggle_sidebar {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
-        if toggle_explorer {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
+        if show_explorer {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer);
         }
-        if toggle_git {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleGitPanel);
+        if show_source_control {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowSourceControl);
         }
-        if toggle_browser {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleBrowserPanel);
+        if show_history || search_chats {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowHistory {
+                search: search_chats,
+            });
+        }
+        if toggle_right_sidebar {
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleRightSidebar);
+        }
+        if new_browser_tab && pickers_free {
+            self.request_settings_exit(super::state::SettingsExitAction::NewBrowserTab);
         }
         if open_file && !self.conv.settings_page.open && !self.conv.editor.file_picker_open {
             self.open_file_picker();
@@ -669,35 +698,40 @@ impl OxiApp {
         {
             self.save_editor_file(ctx);
         }
-        if close_tab
+        if reopen_tab
+            && !terminal_focused
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.editor.prompt.is_none()
         {
-            self.close_active_editor_tab();
+            self.reopen_closed_tab();
         }
-        if find_file
-            && !self.conv.settings_page.open
+        if !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.editor.active_document().is_none()
-            && !(self.conv.diff_view.open && self.conv.git.diff.is_some())
+            && self.chat_in_front().is_some()
         {
-            self.open_chat_find();
+            if find_file {
+                self.open_chat_find(ctx);
+            } else if find_next || find_previous {
+                self.step_chat_find(find_next);
+            }
         }
         if (find_file || find_replace)
             && !self.conv.settings_page.open
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
+            && let Some(pane) = self.followed_pane()
+            && self.conv.editor.open_find(ctx, &pane, find_replace)
         {
-            self.conv.editor.open_find(find_replace);
-            ctx.memory_mut(|memory| {
-                memory.request_focus(egui::Id::new(super::file_explorer::FIND_FIELD_ID));
-            });
+            // Before the text is drawn: what is typed next in this frame is for the bar.
+            ctx.memory_mut(|memory| memory.stop_text_input());
         }
         if (find_next || find_previous)
             && !self.conv.settings_page.open
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
+            && let Some(pane) = self.followed_pane()
         {
-            self.conv.editor.find_step(find_next);
+            self.conv.editor.find_step(&pane, find_next);
         }
         if goto_definition
             && !self.conv.settings_page.open
@@ -722,9 +756,7 @@ impl OxiApp {
             self.find_references_at_caret(ctx);
         }
         if find_in_files && !self.conv.editor.file_picker_open {
-            self.request_settings_exit(super::state::SettingsExitAction::ShowSearch {
-                toggle: false,
-            });
+            self.request_settings_exit(super::state::SettingsExitAction::ShowSearch);
         }
         let editing = !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
@@ -733,9 +765,6 @@ impl OxiApp {
                 .editor
                 .active_document()
                 .is_some_and(|document| document.media.is_none());
-        if selection_to_chat && editing {
-            self.add_editor_selection_to_chat();
-        }
         if goto_symbol && editing {
             self.open_file_picker_with("@");
         } else if goto_line && editing {
@@ -750,21 +779,16 @@ impl OxiApp {
         if stop && self.any_waiting_response() {
             self.send_abort();
         }
-        // Escape: leave settings, close the editor find panel, or hand focus back to the
-        // editor/composer. Skip when the terminal panel is showing so Escape stays available to
-        // the PTY (the terminal is hidden while Settings is open, so Escape works there
-        // regardless). Escape for the shared confirm modal is handled by the modal itself.
+        // Escape: leave settings, close the find bar in front, or hand focus back to the
+        // editor/composer. A focused terminal's Escape doesn't get here (`terminal_focused`).
+        // Escape for the shared confirm modal is handled by the modal itself.
         // The closes below take the key, so nothing drawn later this frame (the approval card's
         // Escape = Deny) acts on it a second time.
-        let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let take_escape = || ctx.input_mut(crate::ui::find_bar::take_escape);
         if escape && self.conv.editor.file_picker_open {
-            self.cancel_file_picker();
+            self.dismiss_file_picker(ctx);
             take_escape();
-        } else if escape && self.conv.editor.find_open {
-            self.conv.editor.close_find();
-            take_escape();
-        } else if escape && self.conv.transcript.find.is_some() && !self.conv.settings_page.open {
-            self.close_chat_find();
+        } else if escape && self.escape_find_in_front(ctx) {
             take_escape();
         } else if escape && self.conv.settings_page.open && !egui::Popup::is_any_open(ctx) {
             if !self.conv.settings_page.search.is_empty() {
@@ -782,25 +806,27 @@ impl OxiApp {
             }
             take_escape();
         } else if escape
-            && !self.conv.terminal_panel.open
             && !self.confirm_prompt_open()
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
         {
             // Escape in the editor closes the completion list, then drops the extra selections
-            // and keeps the primary one, like Sublime. Focus stays in (or returns to) the
-            // editing surface.
-            if let Some(document) = self.conv.editor.active_document_mut()
-                && document.view.completion.take().is_none()
-            {
-                document.view.extra.clear();
+            // and keeps the primary one, like Sublime, then a search without room for its bar.
+            // Focus stays in (or returns to) the editing surface.
+            let document = self.conv.editor.active_document_mut();
+            let used = document.is_some_and(|document| {
+                document.tab.completion.take().is_some()
+                    || !std::mem::take(&mut document.tab.extra).is_empty()
+            });
+            if used || !self.leave_escape_to_find(ctx) {
+                self.conv.editor.focus_editor_next_frame = true;
             }
-            self.conv.editor.focus_editor_next_frame = true;
-        } else if escape
-            && !self.conv.terminal_panel.open
-            && !self.confirm_prompt_open()
-            && self.active_pending_approval().is_none()
+        } else if escape && !self.confirm_prompt_open() && self.active_pending_approval().is_none()
         {
-            self.focus_active_view_next_frame();
+            // A terminal that gets the keys now would get this Escape too.
+            if !self.leave_escape_to_find(ctx) {
+                self.focus_active_view_next_frame();
+            }
         }
     }
 }
@@ -894,6 +920,85 @@ mod tests {
         assert_eq!(app.conv.settings_page.search, "models");
         press(&mut app, Modifiers::COMMAND, Key::F);
         assert!(app.conv.settings_page.focus_search);
+    }
+
+    /// Feeds one key press to the app's key handling.
+    fn press(ctx: &egui::Context, app: &mut OxiApp, modifiers: Modifiers, key: Key) {
+        ctx.input_mut(|input| {
+            input.modifiers = modifiers;
+            input.events = vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }];
+        });
+        app.handle_app_keys(ctx);
+    }
+
+    #[test]
+    fn cmd_e_shows_explorer_and_cmd_shift_f_shows_search() {
+        crate::app_dirs::isolate_config_dir("cmd-e");
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let ctx = egui::Context::default();
+        let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(app.explorer_shown());
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(app.explorer_shown(), "a second press keeps Explorer shown");
+
+        app.conv.project_search.focus_query = false;
+        press(&ctx, &mut app, cmd_shift, Key::F);
+        assert!(app.search_shown());
+        assert!(app.conv.project_search.focus_query, "the query takes focus");
+        press(&ctx, &mut app, cmd_shift, Key::F);
+        assert!(app.search_shown());
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(app.explorer_shown());
+        assert_eq!(
+            app.conv.settings.right_sidebar_tab,
+            crate::settings::RightSidebarTab::Explorer,
+            "the tab is remembered"
+        );
+    }
+
+    #[test]
+    fn cmd_b_only_shows_and_hides_the_left_sidebar() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let ctx = egui::Context::default();
+        let right = app.conv.right_sidebar;
+        let left_open = app.conv.sidebar.open;
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::B);
+        assert_eq!(app.conv.sidebar.open, !left_open);
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::B);
+        assert_eq!(app.conv.sidebar.open, left_open);
+        assert_eq!(
+            app.conv.right_sidebar, right,
+            "the right sidebar is left alone"
+        );
+    }
+
+    #[test]
+    fn escape_puts_the_keys_back_in_the_composer_or_the_editor_in_front() {
+        use crate::app::add_to_chat::tests::{Folder, app};
+        let folder = Folder::new();
+        let mut app = app(&folder);
+        let ctx = egui::Context::default();
+
+        app.conv.composers.focus_next_frame = false;
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(app.conv.composers.focus_next_frame);
+
+        app.open_editor_file(folder.0.join("a.rs"));
+        app.conv.editor.focus_editor_next_frame = false;
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(app.conv.editor.focus_editor_next_frame);
     }
 
     #[test]

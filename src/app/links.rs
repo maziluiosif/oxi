@@ -1,7 +1,7 @@
 //! Where a clicked link goes.
 //!
 //! - Standard web links (`http`, `https`, `mailto`) go to the browser, except direct `.pdf` web
-//!   URLs which open right inside Oxi's integrated Browser panel.
+//!   URLs which open in an oxi browser tab.
 //! - Links to files in the active workspace (`src/main.rs`, `src/main.rs#L42`, `src/main.rs:42:7`,
 //!   `file:///…/src/main.rs`) open in an Oxi editor or preview tab at that line.
 //! - Explicit local file links outside the workspace (`file:///…`, `~/…`, or absolute paths)
@@ -17,6 +17,7 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::file_explorer::MediaKind;
+use super::layout::TabId;
 
 enum RemoteOpenOutcome {
     Image {
@@ -25,6 +26,10 @@ enum RemoteOpenOutcome {
     File {
         cached_path: PathBuf,
         line: Option<usize>,
+        /// The worktree the link was clicked in, which another can have replaced on screen.
+        worktree: PathBuf,
+        /// The chat tab it was clicked in: the file opens beside it while split.
+        from: Option<TabId>,
     },
 }
 
@@ -78,8 +83,19 @@ impl OxiApp {
                 Ok(RemoteOpenOutcome::Image { bytes }) => {
                     crate::ui::image_viewer::open(ctx, &bytes);
                 }
-                Ok(RemoteOpenOutcome::File { cached_path, line }) => {
-                    self.open_external_preview_file(cached_path, line);
+                Ok(RemoteOpenOutcome::File {
+                    cached_path,
+                    line,
+                    worktree,
+                    from,
+                }) => {
+                    if worktree == self.layout_root(self.conv.active_workspace) {
+                        self.routed_from(from, |app| {
+                            app.open_external_preview_file(cached_path, line);
+                        });
+                    } else {
+                        self.open_file_out_of_sight(cached_path, &worktree, from);
+                    }
                 }
                 Err(msg) => {
                     crate::ui::chrome::show_error_toast(ctx, msg.clone());
@@ -89,6 +105,7 @@ impl OxiApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fetch_and_open_remote_link(
         &mut self,
         ctx: &egui::Context,
@@ -97,9 +114,11 @@ impl OxiApp {
         remote_chat: Option<String>,
         remote_path: String,
         line: Option<usize>,
+        from: Option<TabId>,
     ) {
         let queue = remote_open_queue(ctx);
         let repaint = ctx.clone();
+        let worktree = self.layout_root(self.conv.active_workspace);
         let file_name = Path::new(&remote_path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -118,7 +137,12 @@ impl OxiApp {
                     if is_image {
                         RemoteOpenOutcome::Image { bytes }
                     } else {
-                        RemoteOpenOutcome::File { cached_path, line }
+                        RemoteOpenOutcome::File {
+                            cached_path,
+                            line,
+                            worktree,
+                            from,
+                        }
                     }
                 });
                 queue.lock().unwrap_or_else(|e| e.into_inner()).push(res);
@@ -151,20 +175,31 @@ impl OxiApp {
             });
         });
 
+        // What a chat links to opens beside it while split.
+        let chat_links = std::mem::take(&mut self.layouts.groups.chat_links);
+        let source = |url: &str| {
+            let mut links = chat_links.iter();
+            links
+                .find(|(link, _)| link == url)
+                .and_then(|(_, tab)| *tab)
+        };
         for url in in_app_web_docs {
-            self.open_browser_url(&url);
+            self.routed_from(source(&url), |app| app.open_browser_url(&url));
         }
 
         let remote_target = self.active_remote_chat_target();
         let root = PathBuf::from(&self.active_workspace().root_path);
         for link in files {
+            let from = source(&link);
             if let Some((ref host, ref remote_root, ref remote_chat)) = remote_target
                 && let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link)
             {
                 let in_ws = crate::chat_files::is_within_remote_root(&local_ref.path, remote_root);
                 if in_ws && !crate::chat_files::is_image_path(Path::new(&local_ref.path)) {
                     let remote_uri = PathBuf::from(crate::remote::location(host, &local_ref.path));
-                    self.open_file_at_line(remote_uri, local_ref.line);
+                    self.routed_from(from, |app| {
+                        app.open_file_at_line(remote_uri, local_ref.line);
+                    });
                 } else {
                     self.fetch_and_open_remote_link(
                         ctx,
@@ -173,6 +208,7 @@ impl OxiApp {
                         remote_chat.clone(),
                         local_ref.path,
                         local_ref.line,
+                        from,
                     );
                 }
                 continue;
@@ -183,7 +219,9 @@ impl OxiApp {
                 {
                     crate::ui::image_viewer::open(ctx, &bytes);
                 } else {
-                    self.open_file_at_line(path, line);
+                    self.routed_from(from, |app| {
+                        app.open_file_at_line(path, line);
+                    });
                 }
             } else if let Some((path, line)) = external_preview_file_link(&link) {
                 if crate::chat_files::is_image_path(&path)
@@ -191,7 +229,7 @@ impl OxiApp {
                 {
                     crate::ui::image_viewer::open(ctx, &bytes);
                 } else {
-                    self.open_external_preview_file(path, line);
+                    self.routed_from(from, |app| app.open_external_preview_file(path, line));
                 }
             } else if let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link) {
                 let p = crate::chat_files::expand_tilde_with_home(
@@ -227,7 +265,10 @@ impl OxiApp {
         const MAX_VIEW_BYTES: usize = 512 * 1024;
         let root = PathBuf::from(&self.active_workspace().root_path);
         if let Some((path, line)) = workspace_file_link(raw_path, &root) {
-            self.open_file_at_line(path, line);
+            // The chat's link: beside it while split.
+            self.routed_from_chat(|app| {
+                app.open_file_at_line(path, line);
+            });
             return;
         }
         let path = Path::new(raw_path);
@@ -267,8 +308,8 @@ fn is_web_link(link: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme))
 }
 
-/// Direct web PDF links (`https://.../paper.pdf`) open in Oxi's built-in Browser panel so the
-/// user can read them directly inside Oxi without leaving the app.
+/// Direct web PDF links (`https://.../paper.pdf`) open in a browser tab, so the user can
+/// read them without leaving oxi.
 fn is_in_app_web_pdf_link(link: &str) -> bool {
     let trimmed = link.trim();
     let lower = trimmed.to_ascii_lowercase();

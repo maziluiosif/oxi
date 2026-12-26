@@ -26,8 +26,8 @@ const THINKING_HEADER_H: f32 = 22.0;
 
 /// Stable id (independent of the live/done state) for a thinking group's wall-clock timer,
 /// so the start instant recorded while live can be read back after the group goes done.
-fn thinking_timer_id(msg_idx: usize, salt: usize) -> Id {
-    Id::new(("thinking_timer", msg_idx, salt))
+fn thinking_timer_id(ui: &Ui, msg_idx: usize, salt: usize) -> Id {
+    super::item_id(ui.ctx(), ("thinking_timer", msg_idx, salt))
 }
 
 /// Read/refresh the per-group thinking timer. While `live`, returns the running elapsed
@@ -36,9 +36,9 @@ fn thinking_timer_id(msg_idx: usize, salt: usize) -> Id {
 /// `Instant` isn't serializable and, like the turn-level `started_at`, the timer only
 /// matters for the live session that produced it.
 ///
-/// The id is per message position, so every chat shares it: a live group that finds a frozen
-/// entry is a new group (another chat's) and restarts, and a frozen time is only shown for the
-/// text it was measured on.
+/// The id is per message position in the chat, which a rewound chat uses again: a live group that
+/// finds a frozen entry is a new group and restarts, and a frozen time is only shown for the text
+/// it was measured on.
 fn thinking_elapsed(
     ui: &Ui,
     msg_idx: usize,
@@ -47,7 +47,7 @@ fn thinking_elapsed(
     live: bool,
 ) -> Option<Duration> {
     type Timer = (Option<Instant>, Option<(Duration, u64)>);
-    let id = thinking_timer_id(msg_idx, salt);
+    let id = thinking_timer_id(ui, msg_idx, salt);
     let (start, frozen): Timer = ui
         .ctx()
         .data_mut(|d| d.get_temp(id).unwrap_or((None, None)));
@@ -174,7 +174,8 @@ fn render_thinking_body(ui: &mut Ui, scroll_id: Id, text: &str, live: bool) {
     let frame = Frame::new()
         .inner_margin(Margin {
             left: 12,
-            right: 4,
+            // The body's scroll bar sits here.
+            right: crate::ui::scrollbar::LANE as i8,
             top: 2,
             bottom: 2,
         })
@@ -264,15 +265,18 @@ pub(super) fn render_thinking_group_block(
 
     // Separate live vs done persistence keys so active reasoning can show a brief live peek
     // while streaming and then settle cleanly into a compact folded row once finished.
-    let persist_id = expand_persist_id(Id::new((
-        msg_idx,
-        salt,
-        if live {
-            "thinking_live_open"
-        } else {
-            "thinking_done_open"
-        },
-    )));
+    let persist_id = expand_persist_id(super::item_id(
+        ui.ctx(),
+        (
+            msg_idx,
+            salt,
+            if live {
+                "thinking_live_open"
+            } else {
+                "thinking_done_open"
+            },
+        ),
+    ));
     // Keep one expansion snapshot for the entire frame so clicking never invalidates layout
     // mid-frame.
     let expanded = if live {
@@ -380,15 +384,18 @@ pub(super) fn render_thinking_group_block(
         ui.add_space(2.0);
         render_thinking_body(
             ui,
-            Id::new((
-                msg_idx,
-                salt,
-                if live {
-                    "thinking_tail"
-                } else {
-                    "thinking_scroll"
-                },
-            )),
+            super::item_id(
+                ui.ctx(),
+                (
+                    msg_idx,
+                    salt,
+                    if live {
+                        "thinking_tail"
+                    } else {
+                        "thinking_scroll"
+                    },
+                ),
+            ),
             combined.as_str(),
             live,
         );

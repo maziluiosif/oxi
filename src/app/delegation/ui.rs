@@ -4,7 +4,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use super::team::one_line;
-use crate::app::OxiApp;
+use crate::app::{OxiApp, SessionKey};
 use crate::delegation::TaskState;
 use crate::orchestrator::Access;
 use crate::theme::*;
@@ -12,8 +12,7 @@ use crate::theme::*;
 impl OxiApp {
     /// Compact bar above the composer when viewing an orchestrator worker chat, with a quick
     /// button to jump back to its lead chat.
-    pub(in crate::app) fn render_worker_lead_bar(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(in crate::app) fn render_worker_lead_bar(&mut self, ui: &mut Ui, key: SessionKey) {
         let (lead_acp_key, access, session_file) = {
             let session = self.session_by_key(key);
             let Some(cfg) = session.config.as_ref() else {
@@ -97,8 +96,7 @@ impl OxiApp {
 
     /// The active chat's delegated tasks and workers, above its composer: state, what each is
     /// doing, a way to open each one's chat, and to stop one still running.
-    pub(in crate::app) fn render_delegations(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(in crate::app) fn render_delegations(&mut self, ui: &mut Ui, key: SessionKey) {
         let parent = self.acp_session_key(key);
         let daemon_host = self
             .daemon_host_of_workspace(key.workspace_idx)
@@ -236,7 +234,7 @@ impl OxiApp {
         if rows.is_empty() {
             return;
         }
-        let fold_id = egui::Id::new(("composer_agents_folded", key.workspace_idx, key.session_idx));
+        let fold_id = self.composer_input_id(key).with("agents_folded");
         let mut folded = ui
             .ctx()
             .data(|d| d.get_temp::<bool>(fold_id))

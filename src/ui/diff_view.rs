@@ -11,6 +11,7 @@
 mod paint;
 mod parse;
 mod rows;
+mod ruler;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -27,12 +28,14 @@ use eframe::egui::{
 };
 
 use crate::theme::*;
+use crate::ui::scrollbar::{Axis, Bar, LANE};
 
 use paint::{commit_height, fits_unwrapped, line_galley, line_job};
 pub(crate) use paint::{path_title_job, segment, toolbar_icon, toolbar_title};
 use parse::parse;
 pub(crate) use parse::word_diff;
 use rows::{build_rows, row_file};
+pub(crate) use ruler::{RULER_W, Ruler, RulerMark};
 
 /// Unchanged lines kept visible around each change while unchanged regions are collapsed.
 const CONTEXT: usize = 3;
@@ -43,7 +46,6 @@ const MIN_SPLIT_WIDTH: f32 = 640.0;
 const TOOLBAR_H: f32 = 32.0;
 const FILE_HEADER_H: f32 = 30.0;
 const BAND_H: f32 = 24.0;
-const RULER_W: f32 = 12.0;
 const SIGN_W: f32 = 16.0;
 const GUTTER_PAD: f32 = 10.0;
 /// Space kept right of wrapped text.
@@ -410,6 +412,14 @@ impl DiffView {
         }
     }
 
+    /// F7 / Shift+F7: the next or previous change. For the diff that has the keys.
+    pub fn take_keys(&mut self, ui: &Ui) {
+        let (f7, shift) = ui.input(|i| (i.key_pressed(egui::Key::F7), i.modifiers.shift));
+        if f7 {
+            self.jump(!shift);
+        }
+    }
+
     /// Render toolbar + body into the remaining space. `source` labels where the diff comes
     /// from ("Working Tree", "Staged", …); `can_open` says whether a patch path exists on disk;
     /// `wrap` soft-wraps long lines to the panes' width.
@@ -457,8 +467,11 @@ impl DiffView {
         );
 
         let body = Rect::from_min_max(pos2(full.left(), toolbar_rect.bottom()), full.max);
-        let content = Rect::from_min_max(body.min, pos2(body.right() - RULER_W, body.bottom()));
-        let ruler = Rect::from_min_max(pos2(content.right(), body.top()), body.max);
+        // Without soft wrap, a lane under the text holds its sideways scroll bar.
+        let bottom = body.bottom() - if wrap { 0.0 } else { LANE };
+        let content =
+            Rect::from_min_max(body.min, pos2(body.right() - RULER_W, bottom).max(body.min));
+        let ruler = Rect::from_min_max(content.right_top(), pos2(body.right(), content.bottom()));
         ui.allocate_rect(full, Sense::hover());
 
         if std::mem::take(&mut self.reveal_first_change)
@@ -466,11 +479,6 @@ impl DiffView {
             && first.y + first.h > content.height() * 0.8
         {
             self.pending_scroll = Some((first.y - content.height() / 3.0).max(0.0));
-        }
-
-        let (f7, shift) = ui.input(|i| (i.key_pressed(egui::Key::F7), i.modifiers.shift));
-        if f7 {
-            self.jump(!shift);
         }
 
         // Horizontal scrolling is shared by both panes so aligned rows stay aligned.
@@ -508,6 +516,8 @@ impl DiffView {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("diff_scroll")
             .auto_shrink([false, false])
+            // The ruler has the bar.
+            .content_margin(egui::Margin::ZERO)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if let Some(y) = self.pending_scroll.take() {
             scroll = scroll.vertical_scroll_offset(y);
@@ -523,7 +533,22 @@ impl DiffView {
         self.scroll_y = output.state.offset.y;
         self.viewport_h = output.inner_rect.height();
 
-        self.ruler(ui, ruler);
+        self.ruler(ui, ruler, body);
+        let bar = Bar {
+            axis: Axis::X,
+            lane: Rect::from_min_max(content.left_bottom(), pos2(content.right(), body.bottom())),
+            area: body,
+            content: pane_text_w + max_x,
+            viewport: pane_text_w,
+            offset: self.scroll_x,
+        };
+        if let Some(x) = bar
+            .show(ui, ui.id().with("diff_bar_x"))
+            .or_else(|| bar.wheel_over(ui, bar.lane))
+        {
+            self.scroll_x = x;
+            ui.ctx().request_repaint();
+        }
         action
     }
 

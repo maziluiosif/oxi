@@ -1,10 +1,50 @@
 //! Desktop notifications for chats that need the user while oxi is in the background: a
 //! finished response or an approval prompt. Notification Center on macOS, `notify-send` on
 //! Linux, plus egui's dock/taskbar attention request everywhere.
+//!
+//! A finished response is announced [`FINISHED_DELAY`] later, and not at all if its chat is
+//! working again by then. Owned chats (orchestrator workers, delegated tasks) never notify:
+//! their lead shows them.
+
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use super::layout::ChatStatus;
 use super::{OxiApp, SessionKey};
+use crate::model::ChatId;
+
+/// How long a Finished notification waits, so a turn that goes on at once (a queued message,
+/// a follow-up) is not announced.
+pub(crate) const FINISHED_DELAY: Duration = Duration::from_millis(1500);
+
+/// Finished notifications waiting out [`FINISHED_DELAY`], by chat.
+#[derive(Default)]
+pub(crate) struct FinishedNotices(Vec<(ChatId, Instant)>);
+
+impl FinishedNotices {
+    fn schedule(&mut self, chat: ChatId, now: Instant) {
+        self.0.retain(|(c, _)| *c != chat);
+        self.0.push((chat, now + FINISHED_DELAY));
+    }
+
+    /// Takes the notices due at `now`.
+    fn take_due(&mut self, now: Instant) -> Vec<ChatId> {
+        let mut due = Vec::new();
+        self.0.retain(|&(chat, at)| {
+            let keep = at > now;
+            if !keep {
+                due.push(chat);
+            }
+            keep
+        });
+        due
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.0.iter().map(|&(_, at)| at).min()
+    }
+}
 
 /// Why a chat wants the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,9 +55,73 @@ pub(crate) enum Attention {
 }
 
 impl OxiApp {
-    /// Notify about `key` if oxi is not the focused window and the user opted in.
+    /// Whether chat `key` may notify: the user opted in, oxi is not the focused window, and the
+    /// chat is not owned.
+    pub(crate) fn notifies(&self, key: SessionKey, focused: bool) -> bool {
+        self.conv.settings.notify_in_background
+            && !focused
+            && self
+                .conv
+                .workspaces
+                .get(key.workspace_idx)
+                .is_some_and(|w| key.session_idx < w.sessions.len())
+            && self
+                .chat_owner(key.workspace_idx, key.session_idx)
+                .is_none()
+    }
+
+    /// Announces chat `key`'s finished response after [`FINISHED_DELAY`] (see
+    /// [`Self::send_due_notices`]).
+    pub(crate) fn notify_finished_later(&mut self, ctx: &egui::Context, key: SessionKey) {
+        let Some(session) = self
+            .conv
+            .workspaces
+            .get(key.workspace_idx)
+            .and_then(|w| w.sessions.get(key.session_idx))
+        else {
+            return;
+        };
+        self.finished_notices
+            .schedule(session.chat_id, Instant::now());
+        ctx.request_repaint_after(FINISHED_DELAY);
+    }
+
+    /// Every frame: sends the Finished notifications that are due.
+    pub(crate) fn send_due_notices(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        for key in self.due_finished_notices(now) {
+            self.notify_attention(ctx, key, Attention::Finished);
+        }
+        if let Some(at) = self.finished_notices.next_due() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
+    }
+
+    /// The chats whose Finished notification is due at `now`, leaving out those working again
+    /// (or gone).
+    pub(crate) fn due_finished_notices(&mut self, now: Instant) -> Vec<SessionKey> {
+        let due = self.finished_notices.take_due(now);
+        due.into_iter()
+            .filter_map(|chat| self.session_key_of(chat))
+            .filter(|key| {
+                !matches!(
+                    self.chat_status(key.workspace_idx, key.session_idx),
+                    ChatStatus::NeedsYou | ChatStatus::Working | ChatStatus::Monitoring
+                )
+            })
+            .collect()
+    }
+
+    fn session_key_of(&self, chat: ChatId) -> Option<SessionKey> {
+        self.conv.workspaces.iter().enumerate().find_map(|(wi, w)| {
+            let si = w.sessions.iter().position(|s| s.chat_id == chat)?;
+            Some(self.session_key(wi, si))
+        })
+    }
+
+    /// Notify about `key` if [`Self::notifies`] says it may.
     pub(crate) fn notify_attention(&self, ctx: &egui::Context, key: SessionKey, kind: Attention) {
-        if !self.conv.settings.notify_in_background || ctx.input(|i| i.focused) {
+        if !self.notifies(key, ctx.input(|i| i.focused)) {
             return;
         }
         let chat = self

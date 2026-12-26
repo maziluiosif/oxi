@@ -1,17 +1,18 @@
 //! Workspace explorer tree rendering, Git decorations, and context menus.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome;
 
-use super::super::{OxiApp, state::FileOperation};
+use super::super::{OxiApp, add_to_chat::add_to_chat_label, right_sidebar, state::FileOperation};
 use super::support::{GitIgnore, file_icon, is_gitignored};
 
 const ALWAYS_SKIPPED_DIRS: &[&str] = &[".git"];
@@ -22,10 +23,6 @@ const EXPLORER_CACHE_TTL: Duration = Duration::from_secs(2);
 const REMOTE_CACHE_TTL: Duration = Duration::from_secs(5);
 /// A remote `.gitignore` costs a round trip on the UI thread; it rarely changes.
 const REMOTE_GITIGNORE_TTL: Duration = Duration::from_secs(60);
-const MAX_FILTER_DEPTH: usize = 12;
-const MAX_FILTER_ENTRIES: usize = 8_000;
-const MAX_FILTER_LOCAL_DIRS: usize = 512;
-const MAX_FILTER_REMOTE_DIRS: usize = 32;
 const MAX_COMPACT_FOLDERS: usize = 32;
 const MAX_REMOTE_LISTINGS: usize = 4;
 
@@ -42,7 +39,6 @@ pub(crate) struct ExplorerCache {
     /// Deepest row drawn in the current / previous frame, to size the indentation.
     deepest: usize,
     deepest_previous: usize,
-    filter_scan: Option<FilterScan>,
 }
 
 /// Indentation per tree level. The full 14 px until a deep path (Java packages, monorepos)
@@ -76,163 +72,6 @@ struct ExplorerEntry {
     name: String,
     is_dir: bool,
     git_ignored: bool,
-}
-
-struct FilterIndex {
-    entries: Vec<ExplorerEntry>,
-    truncated: bool,
-}
-
-#[derive(Default)]
-struct FilteredTree {
-    children: HashMap<PathBuf, Vec<ExplorerEntry>>,
-    truncated: bool,
-    error: Option<String>,
-}
-
-struct FilterScan {
-    root: PathBuf,
-    result: Receiver<Result<FilterIndex, String>>,
-    // Dropping the sender stops a superseded scan between directory reads.
-    _cancel: Sender<()>,
-    index: Option<Result<FilterIndex, String>>,
-    tree: Option<(String, Rc<FilteredTree>)>,
-}
-
-impl FilterScan {
-    fn start(root: &Path, ctx: &egui::Context) -> Self {
-        let (send_result, result) = std::sync::mpsc::channel();
-        let (cancel, canceled) = std::sync::mpsc::channel();
-        let scan_root = root.to_path_buf();
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("oxi-explorer-filter".into())
-            .spawn(move || {
-                let index = scan_filter_index(&scan_root, &canceled);
-                let _ = send_result.send(index);
-                ctx.request_repaint();
-            });
-        Self {
-            root: root.to_path_buf(),
-            result,
-            _cancel: cancel,
-            index: spawned.err().map(|error| Err(error.to_string())),
-            tree: None,
-        }
-    }
-
-    fn tree(&mut self, query: &str) -> Option<Rc<FilteredTree>> {
-        if self.index.is_none() {
-            self.index = match self.result.try_recv() {
-                Ok(index) => Some(index),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("File filter stopped unexpectedly.".into()))
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            };
-        }
-        let index = self.index.as_ref()?;
-        if let Some((previous, tree)) = &self.tree
-            && previous == query
-        {
-            return Some(tree.clone());
-        }
-        let tree = Rc::new(match index {
-            Ok(index) => index.matching_tree(&self.root, query),
-            Err(error) => FilteredTree {
-                error: Some(error.clone()),
-                ..Default::default()
-            },
-        });
-        self.tree = Some((query.to_owned(), tree.clone()));
-        Some(tree)
-    }
-}
-
-impl FilterIndex {
-    fn matching_tree(&self, root: &Path, query: &str) -> FilteredTree {
-        let mut visible = HashSet::new();
-        // The breadth-first index puts parents before their children. Walking it backwards
-        // lets each match mark its parent in the same pass.
-        for entry in self.entries.iter().rev() {
-            let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
-            if visible.contains(entry.path.as_path())
-                || relative
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/")
-                    .to_lowercase()
-                    .contains(query)
-                || entry.name.to_lowercase().contains(query)
-            {
-                visible.insert(entry.path.as_path());
-                if let Some(parent) = entry.path.parent() {
-                    visible.insert(parent);
-                }
-            }
-        }
-        let mut tree = FilteredTree {
-            truncated: self.truncated,
-            ..Default::default()
-        };
-        for entry in &self.entries {
-            if visible.contains(entry.path.as_path())
-                && let Some(parent) = entry.path.parent()
-            {
-                tree.children
-                    .entry(parent.to_path_buf())
-                    .or_default()
-                    .push(entry.clone());
-            }
-        }
-        tree
-    }
-}
-
-fn scan_filter_index(root: &Path, canceled: &Receiver<()>) -> Result<FilterIndex, String> {
-    let ignored = GitIgnore::load(root);
-    let max_dirs = if crate::vfs::is_remote(root) {
-        MAX_FILTER_REMOTE_DIRS
-    } else {
-        MAX_FILTER_LOCAL_DIRS
-    };
-    let mut pending = VecDeque::from([(root.to_path_buf(), 0)]);
-    let mut index = FilterIndex {
-        entries: Vec::new(),
-        truncated: false,
-    };
-    for _ in 0..max_dirs {
-        let Some((directory, depth)) = pending.pop_front() else {
-            return Ok(index);
-        };
-        if matches!(
-            canceled.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Disconnected)
-        ) {
-            return Ok(index);
-        }
-        let entries = match crate::vfs::read_dir(&directory) {
-            Ok(entries) => explorer_entries(root, entries, &ignored),
-            Err(error) if depth == 0 => return Err(format!("Cannot read folder: {error}")),
-            Err(_) => continue,
-        };
-        let remaining = MAX_FILTER_ENTRIES - index.entries.len();
-        index.truncated |= entries.len() > remaining;
-        for entry in entries.into_iter().take(remaining) {
-            if entry.is_dir {
-                if depth < MAX_FILTER_DEPTH {
-                    pending.push_back((entry.path.clone(), depth + 1));
-                } else {
-                    index.truncated = true;
-                }
-            }
-            index.entries.push(entry);
-        }
-        if index.entries.len() == MAX_FILTER_ENTRIES {
-            break;
-        }
-    }
-    index.truncated |= !pending.is_empty();
-    Ok(index)
 }
 
 fn compact_folder_chain(
@@ -271,13 +110,11 @@ struct ExplorerTree<'a> {
     root: &'a Path,
     ignored: &'a GitIgnore,
     indent_step: f32,
-    filtered: Option<&'a FilteredTree>,
 }
 
 impl ExplorerCache {
     /// Forget everything, so the next frame reads the tree from disk.
     pub(crate) fn invalidate(&mut self) {
-        self.filter_scan = None;
         self.remote_results = None;
         self.remote_refreshing.clear();
         // Remote folders stay on screen while they are read again in the background.
@@ -294,26 +131,6 @@ impl ExplorerCache {
         {
             self.gitignore = None;
         }
-    }
-
-    fn filtered_tree(
-        &mut self,
-        root: &Path,
-        query: &str,
-        ctx: &egui::Context,
-    ) -> Option<Rc<FilteredTree>> {
-        if query.is_empty() {
-            self.filter_scan = None;
-            return None;
-        }
-        if self
-            .filter_scan
-            .as_ref()
-            .is_none_or(|scan| scan.root != root)
-        {
-            self.filter_scan = Some(FilterScan::start(root, ctx));
-        }
-        self.filter_scan.as_mut()?.tree(query)
     }
 
     fn gitignore(&mut self, root: &Path) -> Rc<GitIgnore> {
@@ -461,14 +278,7 @@ impl OxiApp {
                 .map(|tx| tx.send(crate::git::GitOp::Refresh));
         }
 
-        self.render_explorer_toolbar(ui, &root);
-        let query = self.conv.explorer.filter.to_lowercase();
-        let filtered = self
-            .conv
-            .explorer
-            .cache
-            .filtered_tree(&root, &query, ui.ctx());
-        ui.add_space(9.0);
+        ui.add_space(right_sidebar::CONTENT_GAP);
 
         // Settings moved to the status bar; only a little bottom breathing room is left.
         const FOOTER_H: f32 = 4.0;
@@ -477,11 +287,9 @@ impl OxiApp {
             egui::vec2(ui.available_width(), content_height),
             Layout::top_down(Align::Min),
             |ui| {
-                let filtering = !query.is_empty();
-                let root_expanded =
-                    filtering || !self.conv.explorer.collapsed_roots.contains(&root);
-                self.render_explorer_root(ui, &root, root_expanded, filtering);
-                ui.add_space(4.0);
+                let root_expanded = !self.conv.explorer.collapsed_roots.contains(&root);
+                self.render_explorer_root(ui, &root, root_expanded);
+                ui.add_space(right_sidebar::LIST_GAP);
 
                 if let Some(
                     operation @ (FileOperation::Delete(_) | FileOperation::DeleteFolder(_)),
@@ -497,11 +305,10 @@ impl OxiApp {
                 }
 
                 if root_expanded {
-                    let empty_tree = FilteredTree::default();
                     ScrollArea::vertical()
-                        .id_salt(("workspace_file_explorer", filtering))
+                        .id_salt("workspace_file_explorer")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_in_padding(ui, right_sidebar::PADDING, |ui| {
                             let tree = ExplorerTree {
                                 root: &root,
                                 ignored: &ignored,
@@ -509,42 +316,8 @@ impl OxiApp {
                                     ui.available_width(),
                                     self.conv.explorer.cache.deepest_previous,
                                 ),
-                                filtered: filtering
-                                    .then(|| filtered.as_deref().unwrap_or(&empty_tree)),
                             };
                             self.render_explorer_directory(ui, &tree, &root, 1);
-                            if filtering {
-                                match filtered.as_deref() {
-                                    None => {
-                                        ui.horizontal(|ui| {
-                                            small_spinner(ui);
-                                            ui.label(
-                                                RichText::new("Filtering files…")
-                                                    .size(FS_TINY)
-                                                    .color(c_text_muted()),
-                                            );
-                                        });
-                                    }
-                                    Some(results) => {
-                                        let notice = results.error.as_deref().or({
-                                            if results.truncated {
-                                                Some("Search limits reached. Some matches may be missing.")
-                                            } else if results.children.is_empty() {
-                                                Some("No matching files or folders.")
-                                            } else {
-                                                None
-                                            }
-                                        });
-                                        if let Some(notice) = notice {
-                                            ui.label(
-                                                RichText::new(notice)
-                                                    .size(FS_TINY)
-                                                    .color(c_text_muted()),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
                         });
                     if self.conv.explorer.cache.deepest != self.conv.explorer.cache.deepest_previous
                     {
@@ -555,111 +328,28 @@ impl OxiApp {
         );
     }
 
-    fn render_explorer_toolbar(&mut self, ui: &mut Ui, root: &Path) {
-        let explorer = &mut self.conv.explorer;
-        if explorer.filter_open || !explorer.filter.is_empty() {
-            chrome::toolbar_search_field(
-                ui,
-                &mut explorer.filter,
-                "Filter files…",
-                &mut explorer.filter_open,
-                &mut explorer.focus_filter,
-            );
-            return;
-        }
-
-        ui.horizontal(|ui| {
-            const CONTROL: f32 = 24.0;
-            const ICON_REVEAL_FILE: &str = "\u{f05b}"; // Font Awesome crosshairs.
-            const ICON_COLLAPSE_ALL: &str = "\u{f102}"; // Font Awesome angle double up.
-            ui.set_height(CONTROL);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chrome::icon_button_plain(ui, ICON_REFRESH, CONTROL, false)
-                    .on_hover_text("Refresh and check files on disk")
-                    .clicked()
-                {
-                    self.check_external_file_changes(ui.ctx());
-                    self.conv.explorer.cache.invalidate();
-                    let _ = self
-                        .conv
-                        .git_ui
-                        .tx
-                        .as_ref()
-                        .map(|tx| tx.send(crate::git::GitOp::Refresh));
-                    ui.ctx().request_repaint();
-                }
-                if chrome::icon_button_plain(ui, ICON_COLLAPSE_ALL, CONTROL, false)
-                    .on_hover_text("Collapse all")
-                    .clicked()
-                {
-                    self.conv.explorer.expanded.clear();
-                }
-                let editor = &self.conv.editor;
-                let active = editor
-                    .active
-                    .or(editor.hidden_active)
-                    .and_then(|index| editor.documents.get(index))
-                    .filter(|doc| !doc.is_scratchpad);
-                if chrome::icon_button_plain_enabled(
-                    ui,
-                    ICON_REVEAL_FILE,
-                    CONTROL,
-                    false,
-                    active.is_some(),
-                )
-                .on_hover_text("Reveal active file")
-                .on_disabled_hover_text("Open a file in this workspace to reveal it")
-                .clicked()
-                    && let Some(path) = active.map(|doc| doc.path.clone())
-                {
-                    self.reveal_editor_file_in_explorer(&path);
-                }
-                if chrome::icon_button_plain(ui, ICON_FOLDER_PLUS, CONTROL, false)
-                    .on_hover_text("New folder")
-                    .clicked()
-                {
-                    self.start_file_operation(FileOperation::NewFolder(root.to_path_buf()));
-                }
-                if chrome::icon_button_plain(ui, ICON_FILE, CONTROL, false)
-                    .on_hover_text("New file")
-                    .clicked()
-                {
-                    self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
-                }
-                if chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL, false)
-                    .on_hover_text("Filter files")
-                    .clicked()
-                {
-                    self.conv.explorer.filter_open = true;
-                    self.conv.explorer.focus_filter = true;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(strong_rich("Explorer", FS_SMALL, c_text_strong()))
-                            .truncate(),
-                    );
-                });
-            });
-        });
-    }
-
-    fn render_explorer_root(&mut self, ui: &mut Ui, root: &Path, expanded: bool, filtering: bool) {
+    /// The root folder, and at the end of its row what acts on the whole tree.
+    fn render_explorer_root(&mut self, ui: &mut Ui, root: &Path, expanded: bool) {
         let label = root
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_else(|| root.to_str().unwrap_or("workspace"));
-        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), SIDEBAR_ROW_H));
+        let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), SIDEBAR_ROW_H));
         let (chevron, icon) = explorer_folder_icons(expanded);
         if self.explorer_is_renaming(root) {
-            self.render_inline_explorer_field(ui, rect, 0.0, Some(chevron), (icon, c_text_muted()));
+            self.render_inline_explorer_field(ui, row, 0.0, Some(chevron), (icon, c_text_muted()));
             return;
         }
+        let buttons = self.render_explorer_actions(ui, row, root);
+        let rect = row.with_max_x(buttons.left() - right_sidebar::BUTTON_GAP);
         let response = ui.interact(
             rect,
             ui.id().with(("explorer_root", root)),
             egui::Sense::click(),
         );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, label)
+        });
         paint_explorer_row(ui, rect, response.hovered(), false);
         paint_explorer_entry(
             ui,
@@ -672,7 +362,7 @@ impl OxiApp {
             None,
         );
         let response = response.on_hover_text(root.display().to_string());
-        if response.clicked() && !filtering {
+        if response.clicked() {
             if expanded {
                 self.conv
                     .explorer
@@ -683,6 +373,54 @@ impl OxiApp {
             }
         }
         crate::ui::chrome::context_menu(&response, |ui| self.render_root_context_menu(ui, root));
+    }
+
+    /// The buttons at the right end of the root's `row`. Returns where they are.
+    fn render_explorer_actions(&mut self, ui: &mut Ui, row: egui::Rect, root: &Path) -> egui::Rect {
+        const ACTIONS: [(&str, &str, &str); 4] = [
+            (ICON_FILE, "New file", "New file"),
+            (ICON_FOLDER_PLUS, "New folder", "New folder"),
+            (ICON_COLLAPSE_ALL, "Collapse all", "Collapse all"),
+            (ICON_REFRESH, "Refresh", "Refresh and check files on disk"),
+        ];
+        let count = ACTIONS.len() as f32;
+        let width = count * right_sidebar::BUTTON + (count - 1.0) * right_sidebar::BUTTON_GAP;
+        let rect = row.with_min_x(row.right() - width);
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center));
+        let clicked = ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = right_sidebar::BUTTON_GAP;
+            ACTIONS.map(|(icon, name, hover)| {
+                let button = chrome::icon_button_plain(ui, icon, right_sidebar::BUTTON, false);
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+                });
+                button.on_hover_text(hover).clicked()
+            })
+        });
+        let [new_file, new_folder, collapse, refresh] = clicked.inner;
+        if new_file {
+            self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
+        }
+        if new_folder {
+            self.start_file_operation(FileOperation::NewFolder(root.to_path_buf()));
+        }
+        if collapse {
+            self.conv.explorer.expanded.clear();
+        }
+        if refresh {
+            self.check_external_file_changes(ui.ctx());
+            self.conv.explorer.cache.invalidate();
+            let _ = self
+                .conv
+                .git_ui
+                .tx
+                .as_ref()
+                .map(|tx| tx.send(crate::git::GitOp::Refresh));
+            ui.ctx().request_repaint();
+        }
+        rect
     }
 
     fn render_explorer_directory(
@@ -703,46 +441,37 @@ impl OxiApp {
             self.render_inline_explorer_field(ui, rect, indent, None, (icon, c_text_muted()));
         }
 
-        let unfiltered;
-        let entries = if let Some(filtered) = tree.filtered {
-            filtered
-                .children
-                .get(directory)
-                .map_or(&[][..], Vec::as_slice)
-        } else {
-            unfiltered =
-                match self
-                    .conv
-                    .explorer
-                    .cache
-                    .listing(tree.root, directory, tree.ignored, ui.ctx())
-                {
-                    Some(Ok(entries)) => entries,
-                    Some(Err(error)) => {
+        let entries =
+            match self
+                .conv
+                .explorer
+                .cache
+                .listing(tree.root, directory, tree.ignored, ui.ctx())
+            {
+                Some(Ok(entries)) => entries,
+                Some(Err(error)) => {
+                    ui.label(
+                        RichText::new(format!("Cannot read folder: {error}"))
+                            .size(FS_TINY)
+                            .color(c_error_fg()),
+                    );
+                    return;
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        crate::theme::small_spinner(ui);
                         ui.label(
-                            RichText::new(format!("Cannot read folder: {error}"))
+                            RichText::new("Loading folder…")
                                 .size(FS_TINY)
-                                .color(c_error_fg()),
+                                .color(c_text_muted()),
                         );
-                        return;
-                    }
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            crate::theme::small_spinner(ui);
-                            ui.label(
-                                RichText::new("Loading folder…")
-                                    .size(FS_TINY)
-                                    .color(c_text_muted()),
-                            );
-                        });
-                        return;
-                    }
-                };
-            unfiltered.as_ref()
-        };
+                    });
+                    return;
+                }
+            };
 
-        for entry in entries {
+        for entry in entries.iter() {
             self.conv.explorer.cache.deepest = self.conv.explorer.cache.deepest.max(depth);
             let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), SIDEBAR_ROW_H));
             if entry.is_dir {
@@ -764,9 +493,7 @@ impl OxiApp {
         indent: f32,
         rect: egui::Rect,
     ) -> Option<PathBuf> {
-        let chain = if tree.filtered.is_some() {
-            vec![entry.path.clone()]
-        } else {
+        let chain = {
             let target = match self.conv.editor.file_operation.as_ref() {
                 Some(
                     FileOperation::NewFile(path)
@@ -796,16 +523,7 @@ impl OxiApp {
             )
         };
         let path = chain.last().expect("folder chain starts with the entry");
-        let expanded = if let Some(filtered) = tree.filtered {
-            filtered.children.contains_key(path)
-                || matches!(
-                    self.conv.editor.file_operation.as_ref(),
-                    Some(FileOperation::NewFile(parent) | FileOperation::NewFolder(parent))
-                        if parent == path
-                )
-        } else {
-            self.conv.explorer.expanded.contains(path)
-        };
+        let expanded = self.conv.explorer.expanded.contains(path);
         let (chevron, icon) = explorer_folder_icons(expanded);
         let color = explorer_entry_color(c_text(), entry.git_ignored);
         if self.explorer_is_renaming(path) {
@@ -835,7 +553,7 @@ impl OxiApp {
                     self.git_status_for_directory(tree.root, path),
                 );
             }
-            if response.clicked() && tree.filtered.is_none() {
+            if response.clicked() {
                 if expanded {
                     // Retain nested expansion so opening this row restores its compact chain.
                     self.conv.explorer.expanded.remove(&entry.path);
@@ -881,6 +599,14 @@ impl OxiApp {
         let selected = selected_index
             .and_then(|index| self.conv.editor.documents.get(index))
             .is_some_and(|document| document.path == *path);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                selected,
+                &entry.name,
+            )
+        });
         if ui.is_rect_visible(rect) {
             let (icon, color) = file_icon(path);
             paint_explorer_row(ui, rect, response.hovered(), selected);
@@ -907,8 +633,17 @@ impl OxiApp {
         let response = response.on_hover_ui(|ui| {
             ui.label(super::support::display_path(root, path));
         });
-        if response.clicked() {
+        // A single click opens a preview tab, which the next single click replaces; a double
+        // click keeps it; an ⌥-click previews it in the other group.
+        if response.double_clicked() {
             self.open_editor_file(path.clone());
+            self.conv.editor.focus_editor_next_frame = true;
+        } else if response.clicked() {
+            if ui.input(|i| i.modifiers.alt) {
+                self.preview_editor_file_beside(path.clone());
+            } else {
+                self.preview_editor_file(path.clone());
+            }
             self.conv.editor.focus_editor_next_frame = true;
         }
         crate::ui::chrome::context_menu(&response, |ui| {
@@ -1030,6 +765,10 @@ impl OxiApp {
         } else {
             copy_path_item(ui, path);
         }
+        if ui.button(add_to_chat_label(false)).clicked() {
+            self.add_to_chat(ui.ctx(), self.file_content(path));
+            ui.close();
+        }
         if ui.button(crate::os_open::reveal_label()).clicked() {
             crate::os_open::reveal_path(path);
             ui.close();
@@ -1109,8 +848,6 @@ fn paint_explorer_entry(
     name: &str,
     git_status: Option<char>,
 ) {
-    // Keep the status letter clear of the floating scrollbar painted over the right edge.
-    const SCROLLBAR_GAP: f32 = 10.0;
     let painter = ui.painter_at(rect);
     let center_y = rect.center().y;
     let x = paint_explorer_entry_icons(&painter, rect, indent, chevron, icon, color);
@@ -1118,7 +855,7 @@ fn paint_explorer_entry(
     let mut name_right = rect.right() - 4.0;
     if let Some(status) = git_status {
         let status_rect = painter.text(
-            egui::pos2(rect.right() - SCROLLBAR_GAP - 4.0, center_y),
+            egui::pos2(rect.right() - 4.0, center_y),
             egui::Align2::RIGHT_CENTER,
             status,
             egui::FontId::monospace(FS_TINY),
@@ -1284,7 +1021,6 @@ mod tests {
             root: &root.0,
             ignored: &ignored,
             indent_step: 14.0,
-            filtered: None,
         };
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.render_explorer_directory(ui, &tree, &root.0, 1);
@@ -1297,45 +1033,23 @@ mod tests {
     }
 
     #[test]
-    fn filter_keeps_ancestors_and_matches_relative_paths_case_insensitively() {
-        let index = FilterIndex {
-            entries: vec![
-                entry("workspace/Src", true),
-                entry("workspace/Tests", true),
-                entry("workspace/Src/App", true),
-                entry("workspace/Tests/Main.rs", false),
-                entry("workspace/Src/App/Main.rs", false),
-                entry("workspace/Src/App/notes.md", false),
-            ],
-            truncated: false,
-        };
-        let root = Path::new("workspace");
-        let tree = index.matching_tree(root, "main.rs");
-        assert_eq!(tree.children[root].len(), 2);
-        assert_eq!(tree.children[Path::new("workspace/Src")][0].name, "App");
-        assert_eq!(tree.children[Path::new("workspace/Src/App")].len(), 1);
-        let tree = index.matching_tree(root, "app/main");
-        assert_eq!(tree.children[root].len(), 1);
-        assert_eq!(tree.children[root][0].name, "Src");
-        assert!(index.matching_tree(root, "no match").children.is_empty());
-    }
-
-    #[test]
     fn explorer_inline_create_and_rename_commit_with_enter_and_cancel_with_escape() {
         let root = TestRoot::new();
         let folder = root.0.join("a/b/c");
         std::fs::create_dir_all(&folder).unwrap();
+        crate::app_dirs::isolate_config_dir("explorer-operations");
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.0.display().to_string();
-        app.conv.explorer.filter = "no match".into();
-        app.conv.explorer.filter_open = true;
+        app.conv.right_sidebar.tab = crate::settings::RightSidebarTab::Search;
         app.start_file_operation(FileOperation::NewFile(folder.clone()));
-        assert!(app.conv.explorer.filter.is_empty());
-        assert!(!app.conv.explorer.filter_open);
+        assert!(
+            app.explorer_shown(),
+            "the inline field shows in the right sidebar's Explorer"
+        );
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(220.0, 400.0))
+            .with_size(egui::vec2(300.0, 400.0))
             .build_ui_state(
                 |ui, app| {
                     if !theme_ready {
@@ -1343,7 +1057,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_file_explorer(ui);
+                    app.render_right_sidebar(ui);
                 },
                 app,
             );

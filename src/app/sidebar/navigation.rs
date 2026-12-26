@@ -1,4 +1,4 @@
-//! Daily chat visibility, history filters and asynchronous checkout labels.
+//! Daily chat visibility and asynchronous checkout labels.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -379,14 +379,14 @@ impl OxiApp {
     ) -> bool {
         let key = self.session_key(wi, si);
         key == self.active_session_key()
-            || self.split_partner_peek() == Some(key)
+            || self.shown_chats().contains(&key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
             || self.session_row_is_running(wi, si)
             || self.session_row_has_error(wi, si)
+            || self.chat_unseen(wi, si)
             || self.run_state(key).is_some_and(|run| {
-                run.completion_unseen
-                    || (run.pending_approval.is_some()
-                        && (key != self.active_session_key() || !self.active_chat_is_visible(ctx)))
+                run.pending_approval.is_some()
+                    && (key != self.active_session_key() || !self.active_chat_is_visible(ctx))
             })
     }
 
@@ -396,7 +396,7 @@ impl OxiApp {
     pub(super) fn sidebar_session_kept_when_folded(&self, wi: usize, si: usize) -> bool {
         let key = self.session_key(wi, si);
         key == self.active_session_key()
-            || self.split_partner_peek() == Some(key)
+            || self.shown_chats().contains(&key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
     }
 
@@ -407,100 +407,11 @@ impl OxiApp {
 
     /// Whether workspace `wi`'s chat list is drawn unfolded in the sidebar: neither its project
     /// nor its own row (a work tree, or the main checkout beside work trees) is folded, and it
-    /// has a row at all. Search and History unfold everything, but this answers for the daily
-    /// list.
+    /// has a row at all.
     pub(super) fn sidebar_chats_expanded(&self, wi: usize) -> bool {
         let (top, checkout_row) = self.sidebar_row_place(wi);
         !self.conv.workspaces[top].sidebar_folded
             && !self.sidebar_row_own_folded(wi, checkout_row)
             && !self.sidebar_hides_worktree(wi)
-    }
-
-    pub(super) fn sidebar_session_in_history_period(&self, wi: usize, si: usize) -> bool {
-        let day =
-            chrono::DateTime::<chrono::Local>::from(self.conv.workspaces[wi].sessions[si].modified)
-                .date_naive();
-        self.conv
-            .sidebar
-            .history_days
-            .is_none_or(|days| (chrono::Local::now().date_naive() - day).num_days() < days)
-    }
-
-    pub(super) fn render_sidebar_history_filters(&mut self, ui: &mut Ui) {
-        ui.label(strong_rich("History", FS_SMALL, c_text_strong()));
-        ui.add_space(4.0);
-        let projects: Vec<_> = self
-            .sidebar_projects()
-            .into_iter()
-            .map(|wi| {
-                let root = self.conv.workspaces[wi].root_path.clone();
-                (root, self.sidebar_project_label(wi))
-            })
-            .collect();
-        let selected = match &self.conv.sidebar.history_project {
-            Some(picked) => projects
-                .iter()
-                .find(|(root, _)| root == picked)
-                // Removed since it was picked.
-                .map_or_else(
-                    || workspace_sidebar_label(picked),
-                    |(_, label)| label.clone(),
-                ),
-            None => "All projects".into(),
-        };
-        let menu_w = ui.available_width().max(80.0);
-        let picked = crate::ui::select_menu::SelectMenu::new("sidebar_history_project", &selected)
-            .framed(menu_w)
-            .show(ui, || {
-                let mut opts = Vec::with_capacity(projects.len() + 1);
-                opts.push(crate::ui::select_menu::SelectOption::new(
-                    "All projects",
-                    self.conv.sidebar.history_project.is_none(),
-                ));
-                for (root, label) in &projects {
-                    let is_sel =
-                        self.conv.sidebar.history_project.as_deref() == Some(root.as_str());
-                    opts.push(crate::ui::select_menu::SelectOption::new(
-                        label.as_str(),
-                        is_sel,
-                    ));
-                }
-                opts
-            });
-        if let Some(idx) = picked {
-            self.conv.sidebar.history_project = if idx == 0 {
-                None
-            } else {
-                projects.get(idx - 1).map(|(root, _)| root.clone())
-            };
-        }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for (days, label) in [
-                (None, "All"),
-                (Some(1), "Today"),
-                (Some(7), "7d"),
-                (Some(30), "30d"),
-            ] {
-                let active = self.conv.sidebar.history_days == days;
-                let (bg, border, fg) = if active {
-                    (c_pill_selected_bg(), c_pill_selected_border(), c_accent())
-                } else {
-                    (c_bg_input(), c_border_subtle(), c_text_muted())
-                };
-                let btn = egui::Button::new(RichText::new(label).size(FS_TINY).color(fg))
-                    .fill(bg)
-                    .stroke(Stroke::new(1.0, border))
-                    .corner_radius(CornerRadius::same(RADIUS_CHIP))
-                    .min_size(egui::vec2(0.0, COMPACT_HEIGHT));
-                let resp = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
-                crate::ui::chrome::keyboard_focus_ring(ui, &resp, CornerRadius::same(RADIUS_CHIP));
-                if resp.clicked() {
-                    self.conv.sidebar.history_days = days;
-                }
-            }
-        });
-        ui.add_space(SPACE_SM);
     }
 }

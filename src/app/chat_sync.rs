@@ -257,6 +257,16 @@ impl OxiApp {
             .filter(|&si| si != active && !self.chat_is_busy(self.session_key(wi, si)))
             .collect();
         if removed.is_empty() && diff.added.is_empty() {
+            // An archived chat continued by another client gets its tab back.
+            let ws = &self.conv.workspaces[wi];
+            if diff.changed.iter().any(|&si| {
+                ws.sessions[si]
+                    .session_file
+                    .as_ref()
+                    .is_some_and(|file| ws.archived.contains(file))
+            }) {
+                self.layout_chats_changed(wi);
+            }
             return true;
         }
         // Rows are addressed by index in dialogs and menus; wait until none is open.
@@ -276,6 +286,8 @@ impl OxiApp {
                 self.insert_session_row(wi, session);
             }
         }
+        // Chats another client made get tabs (reconcile, step 9).
+        self.layout_chats_changed(wi);
         // A workspace left with only blank placeholders still shows a chat to type into.
         true
     }
@@ -291,8 +303,7 @@ impl OxiApp {
                 .messages
                 .last()
                 .is_some_and(|m| m.streaming)
-            || (key == self.active_session_key()
-                && self.conv.composer.editing_last_prompt.is_some())
+            || self.composer(key).editing_last_prompt.is_some()
     }
 
     /// Read `key`'s chat again when its file changed since this app last read or wrote it.
@@ -340,11 +351,13 @@ impl OxiApp {
         // next prompt resumes its session from the agent's own store, which did.
         self.acp.stop(&file);
         let (wi, si) = (key.workspace_idx, key.session_idx);
-        self.conv
-            .transcript
+        // A new transcript: measure it again, and show its end when it is drawn.
+        let transcript = self.transcript_mut(key);
+        transcript
             .heights
             .retain(|&(w, s, _), _| (w, s) != (wi, si));
-        self.conv.sidebar.search_cache.remove(&(wi, si));
+        transcript.scroll_to_bottom_once = true;
+        self.conv.history.search_cache.remove(&(wi, si));
         if let Some(run) = self.flow.sessions.get_mut(&key) {
             run.stream_error = None;
         }
@@ -352,11 +365,11 @@ impl OxiApp {
             // The chat may now use another model; show it, or the next config capture would
             // write the old one back.
             self.restore_active_session_config();
-            self.conv.transcript.scroll_to_bottom_once = true;
         }
     }
 
-    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index.
+    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index. A message
+    /// menu holds its chat's row; one in a chat no longer shown closes when it is drawn again.
     pub(super) fn session_rows_can_shift(&self, wi: usize) -> bool {
         self.conv.confirm_prompt.is_none()
             && self
@@ -365,10 +378,8 @@ impl OxiApp {
                 .renaming_session
                 .is_none_or(|(w, _)| w != wi)
             && self
-                .conv
-                .transcript
-                .message_menu
-                .as_ref()
+                .transcript(self.active_session_key())
+                .and_then(|transcript| transcript.message_menu.as_ref())
                 .is_none_or(|m| m.workspace_idx != wi)
     }
 
@@ -425,8 +436,13 @@ impl OxiApp {
                 None => self.conv.compaction = None,
             }
         }
-        self.conv.transcript.heights.retain(|&(w, _, _), _| w != wi);
-        self.conv.sidebar.search_cache.retain(|&(w, _), _| w != wi);
+        // Each chat's state stays with it (it is keyed by chat); only caches keyed by row are
+        // dropped, from every chat's state.
+        for transcript in self.conv.transcripts.iter_mut() {
+            transcript.heights.retain(|&(w, _, _), _| w != wi);
+        }
+        self.forget_gone_chats();
+        self.conv.history.search_cache.retain(|&(w, _), _| w != wi);
     }
 }
 

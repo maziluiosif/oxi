@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 
 use crate::agent::activity_log::{self, ActivityEntry, ActivityKind};
 use crate::theme::*;
+use crate::ui::scrollbar::ScrollAreaExt as _;
 
 use super::OxiApp;
 
@@ -235,7 +236,7 @@ impl OxiApp {
                     ScrollArea::both()
                         .id_salt(("activity_detail", entry.id))
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_both_ways(ui, |ui, _| {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(if entry.body.is_empty() {

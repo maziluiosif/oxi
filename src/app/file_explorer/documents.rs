@@ -11,33 +11,34 @@ pub(super) const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 impl OxiApp {
     pub(crate) fn open_scratchpad(&mut self) {
-        let path = crate::scratchpad::path();
-        let _guard = crate::scratchpad::lock(&path);
-        if let Some(index) = self
-            .conv
-            .editor
-            .documents
-            .iter()
-            .position(|document| document.is_scratchpad)
-        {
-            self.conv.editor.active = Some(index);
-            self.conv.editor.hidden_active = None;
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
-            self.conv.editor.focus_editor_next_frame = true;
+        if !self.ensure_files_can_open() {
             return;
         }
+        let documents = &self.conv.editor.documents;
+        let open = documents.iter().position(|d| d.is_scratchpad);
+        let index = open.unwrap_or_else(|| {
+            self.push_scratchpad();
+            self.conv.editor.error = None;
+            self.conv.editor.documents.len() - 1
+        });
+        self.show_document(index);
+        self.conv.editor.focus_editor_next_frame = true;
+    }
 
+    /// Opens the scratchpad's document, for its tab to show.
+    pub(super) fn push_scratchpad(&mut self) {
+        let path = crate::scratchpad::path();
+        let _guard = crate::scratchpad::lock(&path);
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let disk_modified = std::fs::metadata(&path)
             .and_then(|metadata| metadata.modified())
             .ok();
         self.conv.editor.documents.push(EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path,
             is_scratchpad: true,
+            untitled: None,
             saved_content: content.clone(),
             content,
             disk_modified,
@@ -45,20 +46,10 @@ impl OxiApp {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         });
-        self.conv.editor.active = Some(self.conv.editor.documents.len() - 1);
-        self.conv.editor.hidden_active = None;
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
-        self.conv.editor.error = None;
-        self.conv.editor.focus_editor_next_frame = true;
     }
 
     pub(super) fn autosave_scratchpad(&mut self, index: usize) {
@@ -111,13 +102,17 @@ impl OxiApp {
         self.conv.editor.explorer_reveal_pending = Some(explorer_path);
     }
 
+    /// Open a document and reveal it in Explorer's tree. The right sidebar stays as it is:
+    /// the tree follows the file the next time Files shows.
     pub(crate) fn open_editor_file(&mut self, path: PathBuf) {
         self.conv.editor.git_full_highlight_path = None;
+        self.cancel_preview_open();
         self.open_editor_file_impl(path, true);
     }
 
-    /// Open a document without changing or revealing the Explorer sidebar.
+    /// Open a document without revealing it in Explorer's tree.
     pub(crate) fn open_editor_file_only(&mut self, path: PathBuf) {
+        self.cancel_preview_open();
         self.open_editor_file_impl(path, false);
     }
 
@@ -125,6 +120,9 @@ impl OxiApp {
     /// (for example a PDF, Word doc, spreadsheet, GIF, or readable document linked from chat or
     /// dropped onto the editor pane). Files inside the workspace delegate to the standard path.
     pub(crate) fn open_external_preview_file(&mut self, path: PathBuf, line: Option<usize>) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let root = PathBuf::from(&self.active_workspace().root_path);
         let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let Ok(safe_path) = crate::vfs::canonicalize(&path) else {
@@ -146,9 +144,7 @@ impl OxiApp {
             .iter()
             .position(|document| document.path == safe_path)
         {
-            self.conv.editor.active = Some(index);
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
+            self.show_document(index);
             if let Some(line) = line {
                 let doc = &self.conv.editor.documents[index];
                 if doc.media.is_none() {
@@ -186,6 +182,9 @@ impl OxiApp {
     }
 
     pub(super) fn open_editor_file_impl(&mut self, path: PathBuf, reveal_in_explorer: bool) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let root = PathBuf::from(&self.active_workspace().root_path);
         let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let safe_path = match crate::vfs::canonicalize(&path) {
@@ -195,10 +194,6 @@ impl OxiApp {
                 return;
             }
         };
-        if reveal_in_explorer {
-            self.conv.sidebar.mode = super::super::state::SidebarMode::Explorer;
-            self.conv.sidebar.open = true;
-        }
         self.conv.editor.hidden_active = None;
         if let Some(index) = self
             .conv
@@ -207,9 +202,7 @@ impl OxiApp {
             .iter()
             .position(|document| document.path == safe_path)
         {
-            self.conv.editor.active = Some(index);
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
+            self.show_document(index);
             if reveal_in_explorer {
                 self.reveal_editor_file_in_explorer(&safe_path);
             }
@@ -217,10 +210,10 @@ impl OxiApp {
         }
         if crate::vfs::is_remote(&safe_path) {
             // Two round trips to the host: wait for them off the UI thread.
-            self.conv
-                .editor
-                .remote_io
-                .open(safe_path, reveal_in_explorer);
+            let from = self.route_source();
+            let worktree = self.layout_root(self.conv.active_workspace);
+            let io = &mut self.conv.editor.remote_io;
+            io.open(safe_path, worktree, reveal_in_explorer, from);
             self.conv.editor.error = None;
             return;
         }
@@ -234,15 +227,30 @@ impl OxiApp {
     pub(super) fn push_loaded_document(
         &mut self,
         safe_path: PathBuf,
-        (content, media, modified): LoadedDocument,
+        loaded: LoadedDocument,
         reveal_in_explorer: bool,
     ) {
+        let index = self.insert_loaded_document(safe_path.clone(), loaded);
+        self.show_document(index);
+        self.conv.editor.error = None;
+        if reveal_in_explorer {
+            self.reveal_editor_file_in_explorer(&safe_path);
+        }
+    }
+
+    /// Adds a file read by [`load_document`] to the open documents, without showing it (a diff
+    /// tab shows it in diff mode). Returns its index.
+    pub(super) fn insert_loaded_document(
+        &mut self,
+        safe_path: PathBuf,
+        (content, media, modified): LoadedDocument,
+    ) -> usize {
         self.conv.editor.documents.push(EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
-            path: safe_path.clone(),
+            path: safe_path,
             is_scratchpad: false,
+            untitled: None,
             saved_content: content.clone(),
             content,
             disk_modified: modified,
@@ -250,22 +258,11 @@ impl OxiApp {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media,
-            diff: None,
         });
-        self.conv.editor.active = Some(self.conv.editor.documents.len() - 1);
-        self.conv.editor.error = None;
-        // An open git diff stays reachable as an editor tab; just show the file.
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
-        if reveal_in_explorer {
-            self.reveal_editor_file_in_explorer(&safe_path);
-        }
+        self.conv.editor.documents.len() - 1
     }
 
     pub(crate) fn save_editor_file(&mut self, ctx: &egui::Context) {
@@ -275,6 +272,10 @@ impl OxiApp {
         if self.conv.editor.documents[index].is_scratchpad {
             self.autosave_scratchpad(index);
             self.save_scratchpad_as(index);
+            return;
+        }
+        if let Some(n) = self.conv.editor.documents[index].untitled {
+            self.save_untitled(self.conv.active_workspace, n);
             return;
         }
         if self.conv.editor.documents[index].media.is_some() {
@@ -381,10 +382,11 @@ impl OxiApp {
             .collect();
         let waker = ctx.clone();
         crate::vfs::refresh_stats(remote, move || waker.request_repaint());
+        let root = super::worktree_files::agent_root(&self.active_workspace().root_path).to_owned();
         for index in 0..self.conv.editor.documents.len() {
             let document = &mut self.conv.editor.documents[index];
             // Its new text arrives through `apply_agent_writes`, as an undoable edit.
-            if crate::open_buffers::has_agent_write(&document.path) {
+            if crate::open_buffers::has_agent_write(&root, &document.path) {
                 continue;
             }
             // The save in flight changes the disk under it; its result updates the tab.
@@ -394,44 +396,75 @@ impl OxiApp {
             // A tab without unsaved changes follows the disk; the old text stays one undo away,
             // so an agent's edit to an open file can be taken back from the editor.
             if let Some(old) = document.sync_from_disk_keeping_old() {
-                let new = document.content.clone();
-                self.record_replacement_undo(ctx, index, old, new);
+                record_replacement_undo(ctx, document, old);
             }
         }
     }
 
-    /// Tell ACP agents what the editor shows (see [`crate::open_buffers`]).
+    /// Tell ACP agents what the editor has open in every worktree (see [`crate::open_buffers`]).
     fn publish_open_buffers(&self) {
-        let root = PathBuf::from(&self.active_workspace().root_path);
-        let safe_root = crate::vfs::canonicalize(&root).unwrap_or(root);
-        crate::open_buffers::publish(
-            self.conv
-                .editor
-                .documents
+        let editor = &self.conv.editor;
+        let shown = (
+            self.active_workspace().root_path.as_str(),
+            editor.documents.as_slice(),
+        );
+        let parked = editor
+            .parked_documents
+            .iter()
+            .map(|(root, parked)| (root.as_str(), parked.documents.as_slice()));
+        let worktrees: Vec<_> = std::iter::once(shown)
+            .chain(parked)
+            .map(|(root_path, documents)| {
+                let root = super::worktree_files::agent_root(root_path);
+                let safe_root = crate::vfs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+                (root, safe_root, documents)
+            })
+            .collect();
+        crate::open_buffers::publish(worktrees.iter().flat_map(|(root, safe_root, documents)| {
+            documents
                 .iter()
-                .filter(|d| d.media.is_none() && !d.is_scratchpad && d.path.starts_with(&safe_root))
-                .map(|d| crate::open_buffers::OpenTab {
+                .filter(move |d| {
+                    d.media.is_none() && !d.is_scratchpad && d.path.starts_with(safe_root)
+                })
+                .map(move |d| crate::open_buffers::OpenTab {
+                    root,
                     path: &d.path,
                     revision: d.content_revision,
                     unsaved: d.is_dirty().then_some(d.content.as_str()),
-                }),
-        );
+                })
+        }));
     }
 
-    /// Put what agents wrote to open files into their tabs as one undoable edit each. The
-    /// agent wrote the tab's text plus its change, so the tab matches the disk afterwards.
+    /// Put what agents wrote to open files into their tabs as one undoable edit each, in
+    /// whichever worktree the tab is. The agent wrote the tab's text plus its change, so the tab
+    /// matches the disk afterwards.
     fn apply_agent_writes(&mut self, ctx: &egui::Context) {
-        for (path, content) in crate::open_buffers::take_agent_writes() {
-            let Some(index) = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .position(|d| d.path == path && d.media.is_none())
+        let shown =
+            super::worktree_files::agent_root(&self.active_workspace().root_path).to_owned();
+        for crate::open_buffers::AgentWrite {
+            root,
+            path,
+            content,
+        } in crate::open_buffers::take_agent_writes()
+        {
+            let editor = &mut self.conv.editor;
+            let documents =
+                if root == shown {
+                    &mut editor.documents
+                } else {
+                    match editor.parked_documents.iter_mut().find(|(parked_root, _)| {
+                        super::worktree_files::agent_root(parked_root) == root
+                    }) {
+                        Some((_, parked)) => &mut parked.documents,
+                        None => continue,
+                    }
+                };
+            let Some(document) = documents
+                .iter_mut()
+                .find(|d| d.path == path && d.media.is_none())
             else {
                 continue;
             };
-            let document = &mut self.conv.editor.documents[index];
             document.saved_content.clone_from(&content);
             document.disk_modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             document.externally_modified = false;
@@ -439,42 +472,16 @@ impl OxiApp {
                 document.dirty = false;
                 continue;
             }
-            let old = std::mem::replace(&mut document.content, content.clone());
+            let old = std::mem::replace(&mut document.content, content);
             document.syntax_state = None;
             let _ = super::editor_body::mark_document_edited(document);
-            self.record_replacement_undo(ctx, index, old, content);
+            record_replacement_undo(ctx, document, old);
             ctx.request_repaint();
         }
     }
 
-    /// Make a whole-text replacement of tab `index` one undo step in its editor.
-    pub(super) fn record_replacement_undo(
-        &self,
-        ctx: &egui::Context,
-        index: usize,
-        old: String,
-        new: String,
-    ) {
-        let path = &self.conv.editor.documents[index].path;
-        let Some(id) = self.conv.editor.text_edit_ids.get(path).copied() else {
-            return;
-        };
-        let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
-            return;
-        };
-        let mut undoer = state.undoer();
-        let before = state.cursor.char_range().unwrap_or_default();
-        let caret = caret_after_replacement(&old, &new, before.primary.index.0);
-        undoer.add_undo(&(before, old));
-        let after = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
-        undoer.add_undo(&(after, new));
-        state.set_undoer(undoer);
-        state.cursor.set_char_range(Some(after));
-        state.store(ctx, id);
-    }
-
-    pub(super) fn reload_active_editor_file(&mut self) {
-        let Some(document) = self.conv.editor.active_document_mut() else {
+    pub(super) fn reload_editor_file(&mut self, index: usize) {
+        let Some(document) = self.conv.editor.documents.get_mut(index) else {
             return;
         };
         match document.reload_from_disk() {
@@ -482,6 +489,37 @@ impl OxiApp {
             Err(error) => self.conv.editor.error = Some(format!("Could not reload file: {error}")),
         }
     }
+}
+
+/// Make the replacement of `document`'s whole text `old`, already made, one undo step in the
+/// editor it was last drawn in. Its other tabs find out when they are drawn next.
+pub(super) fn record_replacement_undo(ctx: &egui::Context, document: &EditorDocument, old: String) {
+    // With a change this tab has not seen yet, the replacement joins it.
+    if document.tab.unseen.is_none()
+        && let Some(id) = document.tab.text_edit
+    {
+        record_replacement(ctx, id, old, &document.content);
+    }
+}
+
+/// Make the change from `old` to `new` one undo step of the `TextEdit` `id`, its caret staying
+/// where it was in the text.
+pub(super) fn record_replacement(ctx: &egui::Context, id: egui::Id, old: String, new: &str) {
+    if old == new {
+        return;
+    }
+    let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
+        return;
+    };
+    let mut undoer = state.undoer();
+    let before = state.cursor.char_range().unwrap_or_default();
+    let caret = caret_after_replacement(&old, new, before.primary.index.0);
+    undoer.add_undo(&(before, old));
+    let after = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
+    undoer.add_undo(&(after, new.to_owned()));
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(after));
+    state.store(ctx, id);
 }
 
 /// Where a caret at char `caret` of `old` belongs once the text became `new`: it stays before
@@ -524,6 +562,10 @@ impl EditorDocument {
 
     /// Like [`Self::sync_from_disk`]; returns the text a reload replaced, if any.
     pub(super) fn sync_from_disk_keeping_old(&mut self) -> Option<String> {
+        // An untitled buffer has no file to follow.
+        if self.untitled.is_some() {
+            return None;
+        }
         if self.is_scratchpad {
             let disk = match crate::scratchpad::read_locked(&self.path) {
                 Ok(disk) => disk,
@@ -610,8 +652,8 @@ impl EditorDocument {
     pub(super) fn replace_content(&mut self, content: String) -> String {
         if self.content != content {
             self.content_revision = self.content_revision.wrapping_add(1);
-            self.layout_cache = EditorLayoutCache::default();
-            self.minimap_cache = None;
+            self.tab.layout_cache = EditorLayoutCache::default();
+            self.tab.minimap_cache = None;
             self.syntax_state = None;
         }
         std::mem::replace(&mut self.content, content)
@@ -629,6 +671,9 @@ impl EditorDocument {
     }
 
     pub(super) fn reload_from_disk(&mut self) -> Result<(), String> {
+        if self.untitled.is_some() {
+            return Err("An untitled buffer has no file to reload.".into());
+        }
         let (content, modified) = self.read_disk_text()?;
         self.replace_content(content.clone());
         self.saved_content = content;
@@ -640,6 +685,10 @@ impl EditorDocument {
 
     /// Compare actual bytes, not only mtimes: another tool can preserve the timestamp.
     pub(super) fn save_to_disk(&mut self, overwrite: bool) -> Result<(), String> {
+        // Its `path` is only its name: it saves through a save dialog.
+        if self.untitled.is_some() {
+            return Err("An untitled buffer needs a path: use Save.".into());
+        }
         if !overwrite && !self.is_scratchpad {
             match crate::vfs::read(&self.path) {
                 Ok(bytes) if bytes == self.saved_content.as_bytes() => {}

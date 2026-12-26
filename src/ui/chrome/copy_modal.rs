@@ -5,6 +5,9 @@ use eframe::egui::{self, Align, Frame, Layout, Margin, Response, RichText, Strok
 use super::{flat_button_icon, ghost_button, icon_label_job};
 use crate::theme::*;
 
+/// Around a modal's content. A list as wide as the modal has its scroll bar in it.
+pub const MODAL_PADDING: f32 = 16.0;
+
 /// How long the "Copied" confirmation lingers on copy controls.
 const COPY_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -138,7 +141,7 @@ pub fn modal_frame(ui: &Ui) -> Frame {
         .stroke(Stroke::new(1.0, c_border()))
         .corner_radius(RADIUS_CARD)
         .shadow(ui.visuals().popup_shadow)
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::same(MODAL_PADDING as i8))
 }
 
 /// Consistent bold title for modal dialogs.

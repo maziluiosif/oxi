@@ -2,6 +2,7 @@
 //! indentation (Spaces: 4 / Tab Size: 4, with Sublime's indentation menu) and the syntax, which
 //! can be changed for the tab.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, RichText};
 
 use crate::theme::*;
@@ -109,9 +110,9 @@ impl OxiApp {
         }
         let label = caret_status(
             &document.content,
-            self.conv.editor.navigation_cursor_char,
-            self.conv.editor.editor_selection_chars,
-            1 + document.view.extra.len(),
+            self.conv.editor.followed.navigation_cursor_char,
+            self.conv.editor.followed.editor_selection_chars,
+            1 + document.tab.extra.len(),
         );
         let dirty = if !document.is_scratchpad && document.is_dirty() {
             " \u{2022}"
@@ -212,7 +213,7 @@ impl OxiApp {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
-                    .show(ui, |ui| {
+                    .show_in_padding(ui, 4.0, |ui| {
                         for (name, id) in SYNTAXES {
                             if crate::ui::chrome::menu_item_row(
                                 ui,
@@ -329,8 +330,8 @@ impl OxiApp {
             let natural = super::support::language_for_path(&document.path);
             document.view.syntax_override = (id != natural).then_some(id);
             document.syntax_state = None;
-            document.layout_cache = Default::default();
-            document.minimap_cache = None;
+            document.tab.layout_cache = Default::default();
+            document.tab.minimap_cache = None;
         }
         let Some(choice) = pick_indent else {
             return;
@@ -361,10 +362,9 @@ impl OxiApp {
                 });
                 if converted != document.content {
                     let old = std::mem::replace(&mut document.content, converted);
-                    let new = document.content.clone();
                     let is_scratchpad = document.is_scratchpad;
                     super::editor_body::mark_document_edited(document);
-                    self.record_replacement_undo(ui.ctx(), index, old, new);
+                    super::documents::record_replacement_undo(ui.ctx(), document, old);
                     if is_scratchpad {
                         self.autosave_scratchpad(index);
                     }

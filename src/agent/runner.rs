@@ -330,6 +330,10 @@ fn spawn_agent_attempt(
                 && crate::orchestrator::Role::of_session_key(&acp_session_key)
                     != Some(crate::orchestrator::Role::Worker))
             .then(|| crate::delegation::dir_for(&acp_session_key)),
+            browser_chat: Some(crate::browser::chat_identity::ChatIdentity::new(
+                &acp_session_key,
+                &cwd,
+            )),
             image_gen: settings.image_gen.enabled.then(|| {
                 Arc::new(crate::image_gen::ImageGenContext::new(
                     settings.image_gen.clone(),

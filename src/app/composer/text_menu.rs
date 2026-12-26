@@ -1,24 +1,23 @@
 //! Right-click editing menu and Linux middle-click paste for the chat input.
 //!
 //! egui's `TextEdit` handles keyboard shortcuts but has no context menu, and it does not
-//! read the X11/Wayland primary selection. Both operate on `conv.composer.input` directly using the
+//! read the X11/Wayland primary selection. Both change the composer's text directly using the
 //! TextEdit's char-based cursor state.
 
 use super::*;
 
 impl OxiApp {
-    pub(super) fn attach_large_paste(&mut self, text: &str) -> bool {
+    pub(super) fn attach_large_paste(&mut self, key: SessionKey, text: &str) -> bool {
         if !is_large_paste(text) {
             return false;
         }
         let mut index = 1;
         let name = loop {
             let candidate = format!("pasted-{index}.txt");
-            if !self.conv.composer.pending_texts.iter().any(|a| matches!(a, crate::model::UserAttachment::Text { name, .. } if name == &candidate)) { break candidate; }
+            if !self.composer(key).pending_texts.iter().any(|a| matches!(a, crate::model::UserAttachment::Text { name, .. } if name == &candidate)) { break candidate; }
             index += 1;
         };
-        self.conv
-            .composer
+        self.composer_mut(key)
             .pending_texts
             .push(crate::model::UserAttachment::Text {
                 name,
@@ -27,7 +26,7 @@ impl OxiApp {
         true
     }
 
-    pub(super) fn intercept_large_pastes(&mut self, ui: &Ui, input_id: Id) {
+    pub(super) fn intercept_large_pastes(&mut self, ui: &Ui, key: SessionKey, input_id: Id) {
         if !ui.ctx().memory(|m| m.has_focus(input_id)) {
             return;
         }
@@ -45,13 +44,14 @@ impl OxiApp {
             pastes
         });
         for text in pastes {
-            self.attach_large_paste(&text);
+            self.attach_large_paste(key, &text);
         }
     }
 
     pub(super) fn composer_text_menu(
         &mut self,
         ui: &Ui,
+        key: SessionKey,
         input_id: Id,
         response: &egui::Response,
         #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] galley: &egui::Galley,
@@ -62,11 +62,11 @@ impl OxiApp {
             && let Some(pos) = response.interact_pointer_pos()
             && let Some(text) = read_primary_selection()
         {
-            if self.attach_large_paste(&text) {
+            if self.attach_large_paste(key, &text) {
                 return;
             }
             let at = galley.cursor_from_pos(pos - galley_pos).index.0;
-            let caret = replace_char_range(&mut self.conv.composer.input, at..at, &text);
+            let caret = replace_char_range(&mut self.composer_mut(key).input, at..at, &text);
             set_char_range(ui.ctx(), input_id, caret..caret);
         }
 
@@ -78,7 +78,7 @@ impl OxiApp {
             })
             .filter(|r| !r.is_empty());
         let caret = cursor.map(|r| r.primary.index.0);
-        let has_text = !self.conv.composer.input.is_empty();
+        let has_text = !self.composer(key).input.is_empty();
 
         crate::ui::chrome::context_menu(response, |ui| {
             ui.set_min_width(140.0);
@@ -88,8 +88,8 @@ impl OxiApp {
                 && let Some(range) = selection.clone()
             {
                 ui.ctx()
-                    .copy_text(char_slice(&self.conv.composer.input, range.clone()).to_string());
-                let caret = replace_char_range(&mut self.conv.composer.input, range, "");
+                    .copy_text(char_slice(&self.composer(key).input, range.clone()).to_string());
+                let caret = replace_char_range(&mut self.composer_mut(key).input, range, "");
                 set_char_range(ui.ctx(), input_id, caret..caret);
                 ui.close();
             }
@@ -99,7 +99,7 @@ impl OxiApp {
                 && let Some(range) = selection.clone()
             {
                 ui.ctx()
-                    .copy_text(char_slice(&self.conv.composer.input, range).to_string());
+                    .copy_text(char_slice(&self.composer(key).input, range).to_string());
                 ui.close();
             }
             if ui.button("Paste").clicked() {
@@ -107,13 +107,13 @@ impl OxiApp {
                 if !self.paste_clipboard_image()
                     && let Some(text) = read_clipboard_text()
                 {
-                    if self.attach_large_paste(&text) {
+                    if self.attach_large_paste(key, &text) {
                         ui.close();
                         return;
                     }
-                    let at = caret.unwrap_or_else(|| self.conv.composer.input.chars().count());
+                    let at = caret.unwrap_or_else(|| self.composer(key).input.chars().count());
                     let range = selection.clone().unwrap_or(at..at);
-                    let caret = replace_char_range(&mut self.conv.composer.input, range, &text);
+                    let caret = replace_char_range(&mut self.composer_mut(key).input, range, &text);
                     set_char_range(ui.ctx(), input_id, caret..caret);
                 }
                 ui.close();
@@ -126,7 +126,7 @@ impl OxiApp {
                 set_char_range(
                     ui.ctx(),
                     input_id,
-                    0..self.conv.composer.input.chars().count(),
+                    0..self.composer(key).input.chars().count(),
                 );
                 ui.close();
             }

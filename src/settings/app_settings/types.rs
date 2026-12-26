@@ -267,7 +267,7 @@ pub struct WorkspaceEntry {
 }
 
 /// How the sidebar orders unpinned projects, the work trees under every project, and the
-/// chats under every checkout. Both run newest first; pinned projects keep their drag order
+/// chats under every checkout. Each runs newest first; pinned projects keep their drag order
 /// and pinned chats lead their list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -278,15 +278,56 @@ pub enum SidebarSort {
     /// Most recent chat first (a running chat counts as now).
     #[default]
     LastActivity,
+    /// What needs attention first: needs-you, then unseen failures, then working or
+    /// monitoring, then done-unseen, then last activity. Chats sort by last activity.
+    Smart,
 }
 
 impl SidebarSort {
-    pub const ALL: [Self; 2] = [Self::DateCreated, Self::LastActivity];
+    pub const ALL: [Self; 3] = [Self::DateCreated, Self::LastActivity, Self::Smart];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::DateCreated => "Date created",
             Self::LastActivity => "Last activity",
+            Self::Smart => "Smart",
+        }
+    }
+}
+
+/// The tab the right sidebar shows. The choice is global, not per worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RightSidebarTab {
+    /// The active worktree's files.
+    #[default]
+    Explorer,
+    /// Find in Files and Find References.
+    Search,
+    /// Changes, Branches, Git History and Compare for the active worktree.
+    SourceControl,
+    /// Every chat of the worktrees in oxi, archived ones included.
+    History,
+}
+
+impl RightSidebarTab {
+    /// The tabs in tab-bar order.
+    pub const ALL: [Self; 4] = [
+        Self::Explorer,
+        Self::Search,
+        Self::SourceControl,
+        Self::History,
+    ];
+
+    /// The tab the first launch after the upgrade opens on.
+    pub const FIRST_LAUNCH: Self = Self::Explorer;
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Search => "Search",
+            Self::SourceControl => "Source Control",
+            Self::History => "History",
         }
     }
 }

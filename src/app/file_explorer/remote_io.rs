@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use eframe::egui;
 
 use super::super::OxiApp;
+use super::super::layout::{TabId, TabKey};
 use super::documents::{LoadedDocument, load_document};
 
 enum Done {
@@ -29,11 +30,22 @@ enum SaveOutcome {
     DiskChanged(std::io::Result<Vec<u8>>),
 }
 
+/// A file being read.
+struct Opening {
+    path: PathBuf,
+    /// The worktree it is for, which another can have replaced on screen when it arrives.
+    worktree: PathBuf,
+    /// Whether to show it then: a tab's own file only loads.
+    show: bool,
+    /// The chat tab whose link asked for it last.
+    from: Option<TabId>,
+}
+
 /// Remote opens and saves in flight.
 pub(crate) struct RemoteIo {
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
-    opening: Vec<PathBuf>,
+    opening: Vec<Opening>,
     /// Paths being saved, and whether Save was pressed again meanwhile.
     saving: Vec<(PathBuf, bool)>,
     ctx: Option<egui::Context>,
@@ -57,11 +69,43 @@ impl RemoteIo {
         self.saving.iter().any(|(p, _)| p == path)
     }
 
-    pub(super) fn open(&mut self, path: PathBuf, reveal: bool) {
-        if self.opening.contains(&path) {
+    /// Reads `path` and shows it in `worktree`, as a link of the chat tab `from` if there is one.
+    pub(super) fn open(
+        &mut self,
+        path: PathBuf,
+        worktree: PathBuf,
+        reveal: bool,
+        from: Option<TabId>,
+    ) {
+        let asked = Opening {
+            path,
+            worktree,
+            show: true,
+            from,
+        };
+        self.read(asked, reveal);
+    }
+
+    /// Reads `path` for the tab of `worktree` that has it, which stays where it is.
+    pub(super) fn load_for_tab(&mut self, path: PathBuf, worktree: PathBuf) {
+        let asked = Opening {
+            path,
+            worktree,
+            show: false,
+            from: None,
+        };
+        self.read(asked, false);
+    }
+
+    fn read(&mut self, asked: Opening, reveal: bool) {
+        if let Some(opening) = self.opening.iter_mut().find(|o| o.path == asked.path) {
+            if asked.show {
+                *opening = asked;
+            }
             return;
         }
-        self.opening.push(path.clone());
+        let path = asked.path.clone();
+        self.opening.push(asked);
         let job_path = path.clone();
         if !self.spawn(move || {
             let path = job_path;
@@ -72,7 +116,7 @@ impl RemoteIo {
                 result,
             }
         }) {
-            self.opening.retain(|p| *p != path);
+            self.opening.retain(|o| o.path != path);
         }
     }
 
@@ -138,8 +182,21 @@ impl OxiApp {
                     reveal,
                     result,
                 } => {
-                    self.conv.editor.remote_io.opening.retain(|p| *p != path);
-                    self.finish_remote_open(path, reveal, result);
+                    let opening = &mut self.conv.editor.remote_io.opening;
+                    let Some(at) = opening.iter().position(|o| o.path == path) else {
+                        continue;
+                    };
+                    let asked = opening.remove(at);
+                    let shown = self.layout_root(self.conv.active_workspace);
+                    if !asked.show {
+                        self.finish_tab_load(path, result);
+                    } else if asked.worktree != shown {
+                        self.open_file_out_of_sight(asked.path, &asked.worktree, asked.from);
+                    } else {
+                        self.routed_from(asked.from, |app| {
+                            app.finish_remote_open(path, reveal, result);
+                        });
+                    }
                 }
                 Done::Saved {
                     path,
@@ -158,12 +215,38 @@ impl OxiApp {
         }
     }
 
-    fn finish_remote_open(
+    /// A file arrived after the user went to another worktree: its tab opens in the one it is
+    /// for, and reads it again once that is on screen.
+    pub(crate) fn open_file_out_of_sight(
+        &mut self,
+        path: PathBuf,
+        worktree: &std::path::Path,
+        from: Option<TabId>,
+    ) {
+        if !self.layouts.is_loaded(worktree) {
+            return;
+        }
+        let Some(wi) = self.workspace_at(worktree) else {
+            return;
+        };
+        self.routed_from(from, |app| {
+            let command = app.document_command(TabKey::File(path.clone()), &path);
+            app.apply_layout(wi, command);
+        });
+    }
+
+    pub(super) fn finish_remote_open(
         &mut self,
         path: PathBuf,
         reveal: bool,
         result: Result<super::documents::LoadedDocument, String>,
     ) {
+        // The user went to a worktree without tabs meanwhile: nowhere to show it.
+        if self.active_layout().is_none() {
+            self.cancel_preview_open();
+            self.forget_pending_search_hit();
+            return;
+        }
         if let Some(index) = self
             .conv
             .editor
@@ -171,15 +254,42 @@ impl OxiApp {
             .iter()
             .position(|d| d.path == path)
         {
-            self.conv.editor.active = Some(index);
+            self.show_document(index);
+            return;
+        }
+        match result {
+            Ok(loaded) => self.push_loaded_document(path, loaded, reveal),
+            Err(error) => {
+                // A tab waiting for it shows the error instead of asking again every frame.
+                self.conv.editor.file_tabs.failed(path);
+                self.conv.editor.error = Some(error);
+            }
+        }
+    }
+
+    /// The file of a tab arrived. Another worktree can be shown by now, or the tab closed.
+    pub(super) fn finish_tab_load(
+        &mut self,
+        path: PathBuf,
+        result: Result<super::documents::LoadedDocument, String>,
+    ) {
+        let key = TabKey::File(path.clone());
+        let wanted = self
+            .active_layout()
+            .is_some_and(|layout| layout.find(&key).is_some());
+        if !wanted || self.document_of_tab(&key).is_some() {
             return;
         }
         match result {
             Ok(loaded) => {
-                self.conv.editor.hidden_active = None;
-                self.push_loaded_document(path, loaded, reveal);
+                self.insert_loaded_document(path, loaded);
+                self.tab_loaded(&key, None);
+                self.refollow_file_tabs();
             }
-            Err(error) => self.conv.editor.error = Some(error),
+            Err(error) => {
+                self.conv.editor.file_tabs.failed(path);
+                self.tab_loaded(&key, Some(error));
+            }
         }
     }
 
@@ -230,5 +340,94 @@ impl OxiApp {
         let expected = Some(document.saved_content.clone());
         let content = document.content.clone();
         self.conv.editor.remote_io.save(path, expected, content);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::app::add_to_chat::tests::{Folder, app};
+    use crate::app::chat_tabs::tests::workspace;
+    use crate::app::layout::GroupId;
+
+    /// Opens `path` as if it were on a remote host, on a click in the current chat (`linked`) or
+    /// from elsewhere.
+    fn open(app: &mut OxiApp, path: &Path, linked: bool) {
+        let open = |app: &mut OxiApp| {
+            let from = app.route_source();
+            let worktree = app.layout_root(app.conv.active_workspace);
+            let io = &mut app.conv.editor.remote_io;
+            io.open(path.to_owned(), worktree, false, from);
+        };
+        if linked {
+            app.routed_from_chat(open);
+        } else {
+            open(app);
+        }
+    }
+
+    /// Runs frames until every file asked for has come.
+    fn wait_for_files(app: &mut OxiApp) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.conv.editor.remote_io.opening.is_empty() {
+            assert!(Instant::now() < deadline, "the file never came");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_remote_io(&egui::Context::default());
+        }
+    }
+
+    /// Chat One, which has the focus, beside chat Two. Opens `a.rs` on a click in One (`linked`)
+    /// or from elsewhere. Returns One's group, Two's and the file's.
+    fn open_beside_two(linked: bool) -> [GroupId; 3] {
+        let folder = Folder::new();
+        let mut app = app(&folder);
+        app.open_chat_beside(app.session_key(0, 1));
+        let path = folder.0.join("a.rs");
+        open(&mut app, &path, linked);
+        wait_for_files(&mut app);
+        let layout = app.active_layout().unwrap();
+        let file = layout.find(&TabKey::File(path)).expect("a tab for it");
+        let [one, two] = [0, 1].map(|si| app.chat_tab_of(0, si).unwrap());
+        [one, two, file].map(|tab| layout.group_of(tab).unwrap())
+    }
+
+    #[test]
+    fn a_file_a_chat_links_to_opens_beside_the_chat_when_it_arrives() {
+        let [_, two, file] = open_beside_two(true);
+        assert_eq!(file, two);
+
+        let [one, _, file] = open_beside_two(false);
+        assert_eq!(file, one, "any other opens in the focused group");
+    }
+
+    #[test]
+    fn a_file_that_arrives_in_another_worktree_opens_in_its_own() {
+        let [folder, elsewhere] = [Folder::new(), Folder::new()];
+        let mut app = app(&folder);
+        app.open_chat_beside(app.session_key(0, 1));
+        let chats = Vec::from(["Three", "Four"].map(OxiApp::blank_session));
+        let root = elsewhere.0.to_string_lossy();
+        app.conv.workspaces.push(workspace(&root, chats));
+        app.layout_chats_changed(1);
+        app.select_session_in_workspace(1, 0);
+        app.open_chat_beside(app.session_key(1, 1));
+        let there = app.active_layout().unwrap().clone();
+
+        let path = folder.0.join("a.rs");
+        app.select_session_in_workspace(0, 0);
+        open(&mut app, &path, true);
+        app.select_session_in_workspace(1, 0);
+        wait_for_files(&mut app);
+
+        assert_eq!(app.active_layout(), Some(&there));
+        assert!(app.conv.editor.documents.is_empty());
+        app.select_session_in_workspace(0, 0);
+        let layout = app.active_layout().unwrap();
+        let file = layout.find(&TabKey::File(path)).expect("a tab for it");
+        let two = app.chat_tab_of(0, 1).unwrap();
+        assert_eq!(layout.group_of(file), layout.group_of(two));
     }
 }

@@ -10,6 +10,11 @@ use crate::theme::*;
 use super::inline::{InlineDensity, inline_text_format, selectable_job};
 use super::{ParserPeek, SZ_BODY, allocate_full_width_block, set_job_wrap};
 
+const CELL_PAD_X: f32 = 12.0;
+/// The narrowest text a cell is drawn with.
+const MIN_TEXT_W: f32 = 24.0;
+const MIN_CELL_W: f32 = MIN_TEXT_W + CELL_PAD_X * 2.0;
+
 struct TableCellData {
     text: String,
     images: Vec<(String, String)>,
@@ -137,7 +142,8 @@ fn collect_cell(it: &mut ParserPeek<'_>, is_header: bool) -> TableCellData {
 
 /// Share `table_w` between the columns by how much text each holds, so a column of short
 /// values does not take as much room as one of sentences. The weights are clamped: no column
-/// collapses, and one very long cell cannot starve the rest.
+/// collapses, and one very long cell cannot starve the rest. Only a table with more columns than
+/// fit is wider than `table_w`.
 fn column_widths(rows: &[Vec<TableCellData>], cols: usize, table_w: f32) -> Vec<f32> {
     const MIN_CHARS: usize = 6;
     const MAX_CHARS: usize = 48;
@@ -157,8 +163,28 @@ fn column_widths(rows: &[Vec<TableCellData>], cols: usize, table_w: f32) -> Vec<
             longest.clamp(MIN_CHARS, MAX_CHARS) as f32
         })
         .collect();
-    let total: f32 = weights.iter().sum();
-    weights.iter().map(|w| table_w * w / total).collect()
+    // A column whose share is too small for its cells gets what they need, and the others share
+    // what is left.
+    let mut widths = vec![MIN_CELL_W; cols];
+    let mut sharing: Vec<usize> = (0..cols).collect();
+    loop {
+        let fixed = (cols - sharing.len()) as f32 * MIN_CELL_W;
+        let total: f32 = sharing.iter().map(|&col| weights[col]).sum();
+        let share = |col: usize| (table_w - fixed) * weights[col] / total;
+        let before = sharing.len();
+        let roomy: Vec<usize> = sharing
+            .iter()
+            .copied()
+            .filter(|&col| share(col) >= MIN_CELL_W)
+            .collect();
+        if roomy.len() == before {
+            for &col in &sharing {
+                widths[col] = share(col);
+            }
+            return widths;
+        }
+        sharing = roomy;
+    }
 }
 
 pub(super) fn render_table(
@@ -176,7 +202,6 @@ pub(super) fn render_table(
     let outer = c_md_code_block_border();
     let header_bg = c_md_code_block_header_bg();
     let body_bg = c_md_code_block_bg();
-    const CELL_PAD_X: f32 = 12.0;
     const CELL_PAD_Y: f32 = 8.0;
 
     allocate_full_width_block(ui, wrap_w, |ui| {
@@ -201,7 +226,10 @@ pub(super) fn render_table(
                             let is_header = cell.map(|c| c.is_header).unwrap_or(false);
                             let text = cell.map(|c| c.text.as_str()).unwrap_or("");
                             let mut job = LayoutJob::default();
-                            set_job_wrap(&mut job, (widths[col_idx] - CELL_PAD_X * 2.0).max(24.0));
+                            set_job_wrap(
+                                &mut job,
+                                (widths[col_idx] - CELL_PAD_X * 2.0).max(MIN_TEXT_W),
+                            );
                             let fmt = if is_header {
                                 inline_text_format(SZ_BODY, 1, false, InlineDensity::Normal)
                             } else {
@@ -235,7 +263,8 @@ pub(super) fn render_table(
                                             CELL_PAD_Y as i8,
                                         ))
                                         .show(ui, |ui| {
-                                            let inner_w = (cell_w - CELL_PAD_X * 2.0).max(24.0);
+                                            let inner_w =
+                                                (cell_w - CELL_PAD_X * 2.0).max(MIN_TEXT_W);
                                             ui.set_width(inner_w);
                                             if !job.text.is_empty() {
                                                 selectable_job(ui, job);
@@ -316,6 +345,28 @@ mod tests {
         // Similar columns stay close to an even split, and a missing cell is not a panic.
         let even = column_widths(&[vec![cell("retries"), cell("value")], vec![]], 2, 500.0);
         assert!(even[0] > 250.0 && even[0] < 300.0, "{even:?}");
+    }
+
+    #[test]
+    fn a_short_column_keeps_room_for_its_cells_without_widening_the_table() {
+        let long = "a long explanation ".repeat(20);
+        let row = vec![
+            cell("1"),
+            cell(&long),
+            cell("Medium"),
+            cell(&long),
+            cell(&long),
+        ];
+        let widths = column_widths(&[row], 5, 400.0);
+        assert!(
+            (widths.iter().sum::<f32>() - 400.0).abs() < 0.01,
+            "{widths:?}"
+        );
+        assert!(widths.iter().all(|w| *w >= MIN_CELL_W), "{widths:?}");
+        assert!((widths[1] - widths[3]).abs() < 0.01, "{widths:?}");
+        // Too many columns to fit: none is narrower than its cells are drawn.
+        let many = (0..20).map(|_| cell("1")).collect();
+        assert_eq!(column_widths(&[many], 20, 400.0), vec![MIN_CELL_W; 20]);
     }
 
     #[test]

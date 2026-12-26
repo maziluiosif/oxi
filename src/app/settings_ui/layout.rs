@@ -1,6 +1,7 @@
 //! Settings page scaffolding: the sidebar/header/body layout, tab dispatch, and the
 //! small pill/chip widgets shared across the other settings submodules.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
 };
@@ -363,58 +364,34 @@ impl OxiApp {
     fn continue_after_settings_exit(&mut self, action: SettingsExitAction) {
         match action {
             SettingsExitAction::NewChat => self.new_chat(),
+            SettingsExitAction::NewTerminal => self.open_terminal_tab(),
+            SettingsExitAction::NewFile => self.new_untitled_file(),
+            SettingsExitAction::NewBrowserTab => self.new_browser_tab(),
             SettingsExitAction::BackToChat => {
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleSidebarVisibility => {
+            SettingsExitAction::ToggleSidebar => {
                 self.conv.sidebar.open = !self.conv.sidebar.open;
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleSidebar => {
-                let chats_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Chats;
-                let chat_covered = self.conv.editor.active.is_some() || self.conv.diff_view.open;
-                if chats_on && chat_covered {
-                    // The chat list is already showing but an editor/diff tab covers the chat:
-                    // bring the chat forward instead of hiding the list.
-                    self.reveal_chat_view();
-                } else {
-                    self.conv.sidebar.open = !chats_on;
-                }
-                if !chats_on {
-                    self.conv.sidebar.mode = crate::app::state::SidebarMode::Chats;
-                    self.reveal_chat_view();
-                }
+            SettingsExitAction::ShowExplorer => {
+                self.show_explorer();
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleExplorer => {
-                let explorer_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Explorer;
-                self.conv.sidebar.open = !explorer_on;
-                if !explorer_on {
-                    self.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
-                    if self.conv.editor.active.is_none() {
-                        self.conv.editor.active = self.conv.editor.hidden_active.take();
-                    }
-                }
-                self.focus_active_view_next_frame();
-            }
-            SettingsExitAction::ShowSearch { toggle } => {
-                let search_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Search;
-                if toggle && search_on {
-                    self.conv.sidebar.open = false;
-                    self.focus_active_view_next_frame();
-                } else {
-                    self.show_project_search();
-                }
-            }
-            SettingsExitAction::ToggleTerminal => self.toggle_terminal(),
-            SettingsExitAction::ToggleGitPanel => self.toggle_git_panel_tab(None),
-            SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
+            SettingsExitAction::ShowSearch => self.show_project_search(),
+            SettingsExitAction::GoToTerminal { back } => self.go_to_terminal(back),
             SettingsExitAction::ToggleRightSidebar => self.toggle_right_sidebar(),
+            SettingsExitAction::ShowSourceControl => {
+                self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
+                self.focus_active_view_next_frame();
+            }
+            SettingsExitAction::ShowHistory { search: true } => self.search_history(),
+            SettingsExitAction::ShowHistory { search: false } => {
+                self.show_history();
+                self.focus_active_view_next_frame();
+            }
             SettingsExitAction::ToggleGitBranches => {
-                self.toggle_git_panel_tab(Some(crate::app::git_panel::GitTab::Branches))
+                self.toggle_source_control_tab(crate::app::git_panel::GitTab::Branches)
             }
         }
     }
@@ -733,9 +710,8 @@ impl OxiApp {
                                 Frame::new()
                                     .inner_margin(Margin {
                                         left: 32,
-                                        // The reserved 10px scroll gutter adds to this;
-                                        // 22 + 10 keeps optical symmetry with the left.
-                                        right: 22,
+                                        // With the scroll bar's lane, as much as on the left.
+                                        right: 32 - crate::ui::scrollbar::LANE as i8,
                                         top: 20,
                                         bottom: 48,
                                     })
@@ -922,7 +898,7 @@ impl OxiApp {
         ui.set_min_width(ui.max_rect().width());
 
         // Same spot and look as the chat sidebar's "New chat": the way out comes first.
-        let back_label = if self.conv.editor.active.is_some() || self.conv.diff_view.open {
+        let back_label = if self.editor_in_front() {
             "Back to editor"
         } else {
             "Back to chat"
@@ -1047,7 +1023,7 @@ impl OxiApp {
             ScrollArea::vertical()
                 .id_salt("settings_nav_scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_in_padding(ui, 10.0, |ui| {
                     if let Some(s) = self.render_settings_nav(ui) {
                         switch_scope = Some(s);
                     }
@@ -1091,7 +1067,7 @@ impl OxiApp {
             ScrollArea::vertical()
                 .id_salt("settings_search_scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_in_padding(ui, 10.0, |ui| {
                     if hits.is_empty() {
                         ui.add_space(6.0);
                         ui.label(

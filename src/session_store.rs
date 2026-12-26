@@ -16,9 +16,8 @@ pub use dedupe::chat_messages_equal;
 #[cfg(test)]
 pub use io::load_session_messages;
 pub use io::{load_session_messages_with_wire, save_session_messages};
-use paths::{
-    agent_dir, configured_session_dir, default_session_dir, legacy_unshortened_session_dir,
-};
+pub(crate) use paths::default_session_dir;
+use paths::{agent_dir, configured_session_dir, legacy_unshortened_session_dir};
 
 /// `path` without trailing separators, so `/a/b/` and `/a/b` name the same workspace. The
 /// filesystem root and a remote host's root keep theirs.
@@ -186,15 +185,13 @@ pub fn load_session_summary(path: &str) -> Option<Session> {
 
 fn unloaded_session(session: LoadedSession) -> Session {
     Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: Default::default(),
         title: session.title,
         messages: Vec::new(),
         config: session.config,
         session_file: Some(session.path),
         messages_loaded: false,
-        input_text: String::new(),
-        pending_images: Vec::new(),
-        pending_texts: Vec::new(),
         modified: session.modified,
         chars_per_token: None,
         agent_context: None,
@@ -209,15 +206,13 @@ pub fn load_session(path: &str) -> Option<Session> {
     let summary = parse_session_file(Path::new(path))?;
     let (loaded, wire_cache) = load_session_messages_with_wire(path)?;
     Some(Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: loaded.delegated,
         title: summary.title,
         messages: loaded.messages,
         config: loaded.config.or(summary.config),
         session_file: Some(summary.path),
         messages_loaded: true,
-        input_text: String::new(),
-        pending_images: Vec::new(),
-        pending_texts: Vec::new(),
         modified: summary.modified,
         chars_per_token: None,
         agent_context: None,
@@ -344,15 +339,13 @@ mod tests {
         let legacy = paths::default_session_dir(Path::new(&slashed), &agent);
         fs::create_dir_all(&legacy).unwrap();
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Before the fix".into(),
             messages: vec![ChatMessage::user("hello", &[])],
             config: None,
             session_file: Some(legacy.join("old.jsonl").to_string_lossy().into_owned()),
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -558,15 +551,13 @@ mod tests {
     fn save_and_reload_preserves_wire_cache() {
         let root = temp_root("wire-cache-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             messages: vec![],
             config: None,
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: Some(WireCache {
@@ -601,15 +592,13 @@ mod tests {
             worker_access: crate::orchestrator::Access::ReadOnly,
         };
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             messages: vec![],
             config: Some(config.clone()),
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -629,6 +618,7 @@ mod tests {
     fn save_session_messages_dedupes_duplicate_full_history_before_writing() {
         let root = temp_root("save-dedupe");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -642,9 +632,6 @@ mod tests {
             })),
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -667,6 +654,7 @@ mod tests {
     fn stale_save_keeps_the_newer_copy() {
         let root = temp_root("stale-save");
         let session_with = |turns: &[&str]| Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -678,9 +666,6 @@ mod tests {
             })),
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -715,6 +700,7 @@ mod tests {
     fn concurrent_saves_of_one_chat_never_mix() {
         let root = temp_root("concurrent-saves");
         let session_for = |text: &str| Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -723,9 +709,6 @@ mod tests {
             })),
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -775,6 +758,7 @@ mod tests {
     fn save_and_reload_preserves_assistant_block_formatting() {
         let root = temp_root("formatting-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -829,9 +813,6 @@ mod tests {
             ],
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,
@@ -854,6 +835,7 @@ mod tests {
         // a save/reload round-trip (the live `started_at` Instant cannot be persisted).
         let root = temp_root("worked-duration-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -891,9 +873,6 @@ mod tests {
             ],
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             chars_per_token: None,
             agent_context: None,
             wire_cache: None,

@@ -7,6 +7,7 @@
 //! room around the button, and the popup opens upwards first since the pickers sit at the
 //! bottom of the window.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Color32, CornerRadius, Frame, Id, Margin, PopupCloseBehavior, RectAlign, Response,
     RichText, Sense, Stroke, TextEdit, Ui,
@@ -441,7 +442,7 @@ fn list(
         .max_height(list_h)
         .min_scrolled_height(list_h)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_in_padding(ui, 4.0, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if matches.is_empty() {
                 let (rect, _) =

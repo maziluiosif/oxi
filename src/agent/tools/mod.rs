@@ -112,6 +112,8 @@ pub struct ToolEnv {
     /// Image generation settings for `generate_image`; `None` where it is unavailable
     /// (sub-agents, helpers) or turned off in Settings.
     pub image_gen: Option<Arc<crate::image_gen::ImageGenContext>>,
+    /// The chat whose page the browser tools act on.
+    pub browser_chat: Option<crate::browser::chat_identity::ChatIdentity>,
 }
 
 pub fn run_tool(cwd: &Path, name: &str, args: &Value, env: &ToolEnv) -> ToolResult {
@@ -290,7 +292,7 @@ fn run_tool_inner(
                     crate::delegation::call(env.delegation.as_deref(), name, args)
                 }
                 n if crate::browser::tools::NAMES.contains(&n) => {
-                    crate::browser::tools::call(n, args)
+                    crate::browser::tools::call(env.browser_chat.as_ref(), n, args)
                 }
                 "generate_image" => image_gen::tool_generate_image(cwd, args, env),
                 _ => Err(paths::err("unknown tool")),

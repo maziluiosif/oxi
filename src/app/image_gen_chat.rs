@@ -148,13 +148,13 @@ impl OxiApp {
         };
         let clear_input = |app: &mut OxiApp| {
             app.push_input_history(text);
-            app.conv.composer.history_index = None;
-            app.conv.composer.history_draft.clear();
-            app.conv.composer.input.clear();
+            app.composer_mut(key).leave_history();
+            app.composer_mut(key).input.clear();
         };
         if !self.conv.settings.image_gen.enabled {
             clear_input(self);
-            self.notify_composer(
+            self.notify_chat(
+                key,
                 "Image generation is off. Turn it on in Settings \u{2192} Image generation.",
             );
             self.open_settings_page();
@@ -162,17 +162,18 @@ impl OxiApp {
             return;
         }
         let Some(arg) = arg else {
-            self.notify_composer(USAGE);
-            self.conv.composer.input = "/image ".to_string();
+            self.notify_chat(key, USAGE);
+            self.composer_mut(key).input = "/image ".to_string();
             return;
         };
         let args = parse_image_args(&arg);
         if args.prompt.trim().is_empty() {
-            self.notify_composer(USAGE);
+            self.notify_chat(key, USAGE);
             return;
         }
         if self.is_remote_key(key) {
-            self.notify_composer(
+            self.notify_chat(
+                key,
                 "/image runs on this machine, so it isn't available in a remote workspace.",
             );
             return;
@@ -187,7 +188,7 @@ impl OxiApp {
             self.session_mut_by_key(key).title = crate::model::make_session_title(&args.prompt);
         }
         self.materialize_prompt(key, text.trim(), &[]);
-        self.conv.transcript.scroll_to_bottom_once = true;
+        self.transcript_mut(key).scroll_to_bottom_once = true;
 
         let settings = self.conv.settings.image_gen.clone();
         let provider = self.ensure_session_config(key).provider;
@@ -444,7 +445,7 @@ impl OxiApp {
         } else if self.is_daemon_key(key) {
             self.remote_save_session(key);
         }
-        self.conv.transcript.scroll_to_bottom_once = key == self.active_session_key();
+        self.transcript_mut(key).scroll_to_bottom_once = true;
         if let Err(e) = result {
             log::warn!("image_gen: {e}");
         }
@@ -463,6 +464,63 @@ fn is_image_placeholder(m: &ChatMessage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_landing_in_another_chat_leaves_the_chat_on_screen_alone() {
+        crate::secrets::use_mock_store();
+        let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-image-chat", "d");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = OxiApp::new();
+        let sessions = ["Shown", "Drawing"]
+            .map(|name| {
+                let mut chat = OxiApp::blank_session(name);
+                let file = root.join(format!("{name}.jsonl"));
+                chat.session_file = Some(file.to_string_lossy().into_owned());
+                chat
+            })
+            .into();
+        app.conv.workspaces = vec![crate::app::Workspace {
+            root_path: root.to_string_lossy().into_owned(),
+            sessions,
+            active: 0,
+            sidebar_folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: Vec::new(),
+            worktree: None,
+            added_at: None,
+        }];
+        app.conv.active_workspace = 0;
+        app.conv.no_workspace = false;
+        app.flow.sessions.clear();
+        let (shown, drawing) = (app.session_key(0, 0), app.session_key(0, 1));
+        app.materialize_prompt(drawing, "/image a red fox", &[]);
+        // "Drawing" was shown earlier; "Shown" is about to jump to its newest message.
+        app.transcript_mut(drawing).scroll_to_bottom_once = false;
+        app.transcript_mut(shown).scroll_to_bottom_once = true;
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let job = ImageJob {
+            chat: app.acp_session_key(drawing),
+            key: drawing,
+            message_idx: 1,
+            prompt: "a red fox".into(),
+            workspace: None,
+            paused: None,
+            rx,
+        };
+        app.finish_image_job(&egui::Context::default(), job, Err("no model".into()));
+
+        assert!(
+            app.transcript_mut(shown).scroll_to_bottom_once,
+            "still pending"
+        );
+        assert!(
+            app.transcript_mut(drawing).scroll_to_bottom_once,
+            "the image shows when Drawing is opened"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn flags_are_pulled_out_of_the_prompt() {

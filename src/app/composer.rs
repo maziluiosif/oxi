@@ -7,6 +7,8 @@ mod plan_tasks;
 pub(in crate::app) use plan_tasks::tray_fold_header;
 #[path = "composer/selectors.rs"]
 mod selectors;
+#[cfg(test)]
+pub(in crate::app) use selectors::selectors_id;
 #[path = "composer/slash_menu.rs"]
 mod slash_menu;
 #[path = "composer/text_menu.rs"]
@@ -17,6 +19,7 @@ mod voice_context;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Button, Color32, CornerRadius, Frame, Id, Image, Margin, Order, RichText, Sense, Stroke,
     TextEdit, TextureHandle, Ui, text::CCursor, text::CCursorRange,
@@ -25,7 +28,8 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::composer_helpers::estimate_message_chars;
-use super::{OxiApp, SessionKey};
+use super::groups::send_to_all::{toggle_hint, toggle_label, toggle_labels};
+use super::{OxiApp, SessionKey, composers, state::SendButton};
 
 /// Diameter of the round send button.
 const SEND_DIAM: f32 = 28.0;
@@ -33,6 +37,8 @@ const SEND_DIAM: f32 = 28.0;
 const ATTACH_DIAM: f32 = CONTROL_HEIGHT;
 /// Diameter of the round mic (dictation) button.
 const MIC_DIAM: f32 = CONTROL_HEIGHT;
+/// Right of the composer's text and tray, where their scroll bars sit.
+const COMPOSER_PAD_RIGHT: f32 = 14.0;
 const COMPOSER_FRAME_MARGIN: f32 = SPACE_MD;
 const COMPOSER_GAP: f32 = SPACE_SM;
 const COMPOSER_CONTROLS_GAP: f32 = 6.0;
@@ -216,7 +222,7 @@ fn composer_text_edit(
                 .animated(false)
                 .min_scrolled_height(160.0)
                 .max_height(160.0)
-                .show(ui, |ui| {
+                .show_in_padding(ui, COMPOSER_PAD_RIGHT, |ui| {
                     let selection_shape = ui.painter().add(egui::Shape::Noop);
                     // Under the TextEdit: painted on top, the hint's first glyph (the stem of
                     // "M") hid the caret, which sits at the same x on an empty draft.
@@ -296,27 +302,28 @@ fn composer_text_edit(
 }
 
 impl OxiApp {
-    pub(super) fn text_attachment_scope(&self) -> Id {
-        let wi = self.conv.active_workspace;
-        let workspace = &self.conv.workspaces[wi];
-        Id::new((
-            "text_attachment_draft",
-            &workspace.root_path,
-            wi,
-            workspace.active,
-            &workspace.sessions[workspace.active].session_file,
-        ))
+    /// The chat whose draft an attachment opened from `key`'s composer is saved back to.
+    pub(super) fn text_attachment_scope(&self, key: SessionKey) -> Id {
+        self.composer_input_id(key).with("text_attachment")
     }
 
-    fn render_text_attachments(&mut self, ui: &mut Ui) {
-        if self.conv.composer.pending_texts.is_empty() {
+    /// Runs what was picked in `key`'s composer. That works on the current chat, so it makes
+    /// this one current. A press in its pane has done so before; a screen reader's has not.
+    fn act_in(&mut self, key: SessionKey, act: impl FnOnce(&mut Self)) {
+        if key == self.active_session_key() || self.focus_chat(key) {
+            act(self);
+        }
+    }
+
+    fn render_text_attachments(&mut self, ui: &mut Ui, key: SessionKey) {
+        if self.composer(key).pending_texts.is_empty() {
             return;
         }
-        let scope = self.text_attachment_scope();
+        let scope = self.text_attachment_scope(key);
         let mut remove = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-            for (index, attachment) in self.conv.composer.pending_texts.iter().enumerate() {
+            for (index, attachment) in self.composer(key).pending_texts.iter().enumerate() {
                 if let crate::model::UserAttachment::Text { name, text } = attachment {
                     let lines = text.lines().count();
                     Frame::new()
@@ -368,25 +375,33 @@ impl OxiApp {
         });
         ui.add_space(COMPOSER_GAP);
         if let Some(index) = remove {
-            self.conv.composer.pending_texts.remove(index);
+            self.composer_mut(key).pending_texts.remove(index);
         }
     }
 
     /// Raise a short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …). Replaces any previous notice.
     pub(crate) fn notify_composer(&mut self, msg: impl Into<String>) {
-        self.conv.composer.notice = Some((msg.into(), std::time::Instant::now()));
+        self.notify_chat(self.active_session_key(), msg);
+    }
+
+    /// The same under the composer of the chat at `key`, which need not be the current one.
+    pub(crate) fn notify_chat(&mut self, key: SessionKey, msg: impl Into<String>) {
+        self.composer_mut(key).notice = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    /// The notice to show, dropped once it has been up long enough.
+    pub(super) fn composer_notice(&mut self, key: SessionKey) -> Option<String> {
+        let notice = &mut self.composer_mut(key).notice;
+        notice.take_if(|(_, raised_at)| raised_at.elapsed().as_secs_f32() > COMPOSER_NOTICE_SECS);
+        notice.as_ref().map(|(msg, _)| msg.clone())
     }
 
     /// Small warning line inside the composer card; auto-expires.
-    fn render_composer_notice(&mut self, ui: &mut Ui) {
-        let Some((msg, raised_at)) = self.conv.composer.notice.clone() else {
+    fn render_composer_notice(&mut self, ui: &mut Ui, key: SessionKey) {
+        let Some(msg) = self.composer_notice(key) else {
             return;
         };
-        if raised_at.elapsed().as_secs_f32() > COMPOSER_NOTICE_SECS {
-            self.conv.composer.notice = None;
-            return;
-        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.label(
@@ -403,13 +418,13 @@ impl OxiApp {
     }
 
     /// While one agent is still working and another is picked: who gets the next message.
-    fn render_next_agent_hint(&mut self, ui: &mut Ui) {
-        let next = self.conv.settings.active_provider;
+    fn render_next_agent_hint(&mut self, ui: &mut Ui, key: SessionKey) {
+        let next = self.chat_provider_config(key).provider;
         if next == crate::settings::LlmProviderKind::Router {
             return;
         }
         let Some(working) = self
-            .run_state(self.active_session_key())
+            .run_state(key)
             .filter(|run| run.waiting_response || run.agent_rx.is_some())
             .and_then(|run| run.usage_target.as_ref())
             .map(|(kind, _)| *kind)
@@ -431,23 +446,28 @@ impl OxiApp {
 
     /// What waits on the chat above its text field, scrolling past a third of the window, with
     /// a hairline under it when there is anything.
-    fn render_composer_tray(&mut self, ui: &mut Ui) {
-        let server = self.render_remote_notice(ui);
+    fn render_composer_tray(&mut self, ui: &mut Ui, key: SessionKey) {
+        let server = self.render_remote_notice(ui, key);
         let max_h = (ui.ctx().content_rect().height() * 0.33).clamp(120.0, 320.0);
         let out = egui::ScrollArea::vertical()
             .id_salt("composer_tray")
             .max_height(max_h)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                self.render_task_panel(ui, server.as_deref());
-                self.render_plan_ready_bar(ui);
-                self.render_interrupted_notice(ui);
-                self.render_worker_lead_bar(ui);
-                self.render_delegations(ui);
-                self.render_worktree_setup(ui);
-                self.render_review_comments(ui);
-                self.render_queue_panel(ui);
-                self.render_stash(ui);
+            .show_in_padding(ui, COMPOSER_PAD_RIGHT, |ui| {
+                self.render_task_panel(ui, key, server.as_deref());
+                self.render_plan_ready_bar(ui, key);
+                self.render_interrupted_notice(ui, key);
+                self.render_worker_lead_bar(ui, key);
+                self.render_delegations(ui, key);
+                self.render_worktree_setup(ui, key);
+                // These two belong to every chat, so only the current one lists them.
+                if key == self.active_session_key() {
+                    self.render_review_comments(ui);
+                }
+                self.render_queue_panel(ui, key);
+                if key == self.active_session_key() {
+                    self.render_stash(ui);
+                }
             });
         if out.content_size.y > 0.5 {
             let (rect, _) =
@@ -462,9 +482,10 @@ impl OxiApp {
 
     /// Keep actionable notices outside the dismissible progress row. A healthy
     /// server shares that row with the checklist.
-    fn render_remote_notice(&mut self, ui: &mut Ui) -> Option<String> {
+    fn render_remote_notice(&mut self, ui: &mut Ui, key: SessionKey) -> Option<String> {
         use crate::remote::client::ConnState;
-        let Some(host) = crate::remote::host_of(&self.active_workspace().root_path) else {
+        let Some(host) = crate::remote::host_of(&self.conv.workspaces[key.workspace_idx].root_path)
+        else {
             if self.uses_local_daemon()
                 && let Some(ConnState::Failed(error)) =
                     self.remote.state(super::remote::LOCAL_MACHINE)
@@ -508,12 +529,12 @@ impl OxiApp {
         };
         let state = self.remote.state(host);
         let name = self.conv.servers.display_name(host);
-        let running = self.active_waiting_response();
+        let running = self.waiting_response(key);
         let (label, detail, color) = match &state {
             Some(ConnState::Connected) if !running => return None,
             Some(ConnState::Connected) => {
                 let accepted = self
-                    .active_session()
+                    .session_by_key(key)
                     .session_file
                     .as_deref()
                     .and_then(crate::remote::split)
@@ -528,14 +549,17 @@ impl OxiApp {
                         "Wait for the server to accept this task before closing oxi.",
                         c_text_muted(),
                     )
-                } else if self.active_pending_approval().is_some() {
+                } else if self
+                    .run_state(key)
+                    .is_some_and(|run| run.pending_approval.is_some())
+                {
                     (
                         format!("Waiting for approval on {name}"),
                         "You can reconnect later to answer this request.",
                         c_warning_fg(),
                     )
                 } else if self
-                    .active_run_state()
+                    .run_state(key)
                     .is_some_and(|run| !run.queued.is_empty())
                 {
                     (
@@ -584,22 +608,37 @@ impl OxiApp {
             .inner;
         ui.add_space(SPACE_XS);
         if clicked {
-            self.retry_remote(self.conv.active_workspace);
+            self.retry_remote(key.workspace_idx);
         }
         None
     }
 
-    pub(crate) fn render_composer(&mut self, ui: &mut Ui, column_center_w: f32) {
+    /// The composer of the chat at `key`, which need not be the current one, centred in a column
+    /// `column_center_w` wide. Everything in it is that chat's. Only the current chat's takes
+    /// keys, and lists the stashed drafts and review comments all chats share.
+    pub(crate) fn render_composer(&mut self, ui: &mut Ui, key: SessionKey, column_center_w: f32) {
+        // By chat, not by place or focus: the press that makes a chat current is still over the
+        // same widget once it is.
+        let id = self.composer_input_id(key).with("composer");
+        ui.scope_builder(egui::UiBuilder::new().id(id), |ui| {
+            self.render_composer_of(ui, key, column_center_w);
+        });
+    }
+
+    fn render_composer_of(&mut self, ui: &mut Ui, key: SessionKey, column_center_w: f32) {
         let chat_column_max = crate::theme::chat_column_max_width(ui.ctx());
         let pad = ((column_center_w - chat_column_max.min(column_center_w)) * 0.5).max(0.0);
-        let input_id = Id::new("composer_input");
-        self.intercept_large_pastes(ui, input_id);
-        let mut draft_laid_out = !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty();
+        // A send can move the rows on the way (`/new`, or sending and starting another chat), so
+        // the chat is looked up again after what can send.
+        let chat = self.session_by_key(key).chat_id;
+        let input_id = self.composer_input_id(key);
+        let current = key == self.active_session_key();
+        self.intercept_large_pastes(ui, key, input_id);
+        let mut draft_laid_out = self.composer(key).has_attachments();
 
         // Focus state persists in egui memory across frames, so reading it here (before
         // the TextEdit runs) is exact, not one frame late.
-        let composer_focused = ui.ctx().memory(|m| m.has_focus(input_id));
+        let composer_focused = current && ui.ctx().memory(|m| m.has_focus(input_id));
         if composer_focused {
             self.handle_queue_keys(ui);
             self.handle_stash_key(ui);
@@ -610,8 +649,8 @@ impl OxiApp {
         }
         let focus_t =
             ui.ctx()
-                .animate_bool_with_time(Id::new("composer_focus_anim"), composer_focused, 0.12);
-        let plan_mode = self.plan_mode_on();
+                .animate_bool_with_time(input_id.with("focus_anim"), composer_focused, 0.12);
+        let plan_mode = self.plan_mode_on(key);
         let card_border = blend_color(c_border(), c_composer_focus_border(), focus_t);
 
         // Top-align the row so a parent `bottom_up` layout cannot vertically stretch/center the
@@ -623,7 +662,7 @@ impl OxiApp {
             ui.vertical(|ui| {
                 let composer_w = chat_column_max.min(column_center_w);
                 ui.set_width(composer_w);
-                self.render_composer_status(ui);
+                self.render_composer_status(ui, key);
                 let mut controls_rect = egui::Rect::NOTHING;
                 let composer_card = Frame::new()
                     .fill(c_bg_elevated())
@@ -641,7 +680,7 @@ impl OxiApp {
                     })
                     .inner_margin(Margin {
                         left: 16,
-                        right: 14,
+                        right: COMPOSER_PAD_RIGHT as i8,
                         top: 14,
                         bottom: 10,
                     })
@@ -649,13 +688,16 @@ impl OxiApp {
                         // === Tray: checklist, plan hand-off, recovery, delegated tasks, work
                         // tree setup, review comments, queue. Capped in height so the text
                         // field never gets pushed out of reach.
-                        self.render_composer_tray(ui);
+                        self.render_composer_tray(ui, key);
+                        let Some(key) = self.row_of_chat(chat) else {
+                            return egui::Rect::NOTHING;
+                        };
                         // === Transient notice (blocked send, rejected attachment, …) ===
-                        self.render_composer_notice(ui);
-                        self.render_next_agent_hint(ui);
-                        if self.conv.composer.editing_last_prompt.is_some() {
+                        self.render_composer_notice(ui, key);
+                        self.render_next_agent_hint(ui, key);
+                        if self.composer(key).editing_last_prompt.is_some() {
                             let undo_note = self
-                                .run_state(self.active_session_key())
+                                .run_state(key)
                                 .and_then(|run| run.undo_journal.as_ref())
                                 .map(|journal| {
                                     journal
@@ -679,102 +721,122 @@ impl OxiApp {
                                         .color(c_warning_fg()),
                                 );
                                 if crate::ui::chrome::mini_button(ui, "Cancel").clicked() {
-                                    self.cancel_edit_last_prompt();
+                                    self.act_in(key, Self::cancel_edit_last_prompt);
                                 }
                             });
                             ui.add_space(COMPOSER_GAP);
                         }
 
                         // === Attachment thumbnails (above the text, like Cursor) ===
-                        if !self.conv.composer.pending_images.is_empty() {
-                            self.render_attachment_thumbnails(ui);
+                        if !self.composer(key).pending_images.is_empty() {
+                            self.render_attachment_thumbnails(ui, key);
                             ui.add_space(COMPOSER_GAP);
                         }
 
-                        self.render_text_attachments(ui);
-                        self.render_mention_chips(ui);
+                        self.render_text_attachments(ui, key);
+                        self.render_mention_chips(ui, key);
 
                         // === Text area ===
                         // The `/` and `@` menus take their keys first so they don't reach the TextEdit.
-                        let slash_menu_open = self.slash_menu_keys(ui, input_id, composer_focused);
+                        let slash_menu_open = self.slash_menu_keys(ui, key, input_id, composer_focused);
+                        let Some(key) = self.row_of_chat(chat) else {
+                            return egui::Rect::NOTHING;
+                        };
                         let mention_menu_open = if slash_menu_open {
                             false
                         } else {
-                            self.mention_menu_keys(ui, input_id, composer_focused)
+                            self.mention_menu_keys(ui, key, input_id, composer_focused)
                         };
                         // desired_rows(1) keeps it compact; it grows naturally
                         // as the user types (both newlines and soft-wrap).
                         let mut te_output = composer_text_edit(
                             ui,
-                            &mut self.conv.composer.input,
+                            &mut self.composer_mut(key).input,
                             input_id,
                             slash_menu_open || mention_menu_open,
                             plan_mode,
                         );
                         draft_laid_out |= !te_output.galley.job.text.is_empty();
                         self.composer_text_menu(
-                            ui,
+                            ui, key,
                             input_id,
                             &te_output.response,
                             &te_output.galley,
                             te_output.galley_pos,
                         );
                         self.render_slash_menu(
-                            ui,
+                            ui, key,
                             input_id,
                             te_output.response.rect,
                             te_output.response.has_focus(),
                         );
+                        let Some(key) = self.row_of_chat(chat) else {
+                            return egui::Rect::NOTHING;
+                        };
                         if !slash_menu_open {
                             self.render_mention_menu(
-                                ui,
+                                ui, key,
                                 input_id,
                                 te_output.response.rect,
                                 te_output.response.has_focus(),
                             );
                         }
-                        if self.conv.composer.focus_next_frame {
+                        if current && self.conv.composers.focus_next_frame {
                             // Navigation should put the caret at the end of any existing draft,
                             // not at egui's default/start position.
-                            let end = CCursor::new(self.conv.composer.input.chars().count());
-                            te_output
-                                .state
-                                .cursor
-                                .set_char_range(Some(CCursorRange::one(end)));
-                            te_output.state.store(ui.ctx(), input_id);
+                            // A press in the text puts it where it was made.
+                            if !te_output.response.is_pointer_button_down_on() {
+                                let end = self.composer(key).input.chars().count();
+                                let end = CCursorRange::one(CCursor::new(end));
+                                te_output.state.cursor.set_char_range(Some(end));
+                                te_output.state.store(ui.ctx(), input_id);
+                            }
                             te_output.response.request_focus();
-                            self.conv.composer.focus_next_frame = false;
+                            self.conv.composers.focus_next_frame = false;
+                        }
+
+                        // Tab brought the keyboard here, so this chat becomes the current one.
+                        // Not when it was until now: the keyboard is still to follow from it.
+                        if key != self.active_session_key()
+                            && te_output.response.has_focus()
+                            && self.conv.composers.last_current != Some(chat)
+                        {
+                            self.focus_chat(key);
                         }
 
                         let galley_h = te_output.galley.rect.height().min(160.0);
-                        self.conv.composer.measured_text_h = galley_h;
+                        self.composer_mut(key).measured_text_h = galley_h;
 
                         // Enter → send, Shift+Enter → newline; ↑/↓ → input history.
                         // Suppressed while the confirm modal is up: Enter there means
                         // "confirm", not "send".
                         let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let shift_held = ui.input(|i| i.modifiers.shift);
-                        if te_output.response.has_focus()
+                        if composer_focused
+                            && te_output.response.has_focus()
                             && enter_pressed
                             && !shift_held
                             && !self.any_modal_open(ui.ctx())
-                            && (self.composer_has_message() || self.dictation_active_here())
+                            && (self.composer_has_message(key) || self.dictation_active_here())
                         {
                             let (command, alt) =
                                 ui.input(|i| (i.modifiers.command, i.modifiers.alt));
                             // Cmd/Ctrl+Alt+Enter: send, then start another chat right away.
-                            self.conv.composer.alternate_send = command && !alt;
+                            self.conv.composers.alternate_send = command && !alt;
                             self.send_message();
-                            if command && alt && self.conv.composer.input.is_empty() {
+                            if command && alt && self.composer(key).input.is_empty() {
                                 self.new_chat();
                                 self.notify_composer(
                                     "Sent. The previous chat keeps working in the sidebar.",
                                 );
                             }
                         }
-                        if te_output.response.has_focus() {
+                        if key == self.active_session_key() && te_output.response.has_focus() {
                             self.handle_composer_history_keys(ui, &te_output.response);
                         }
+                        let Some(key) = self.row_of_chat(chat) else {
+                            return egui::Rect::NOTHING;
+                        };
 
                         ui.add_space(COMPOSER_CONTROLS_GAP);
 
@@ -782,15 +844,20 @@ impl OxiApp {
                         // text editor's height and the selected provider's label length.
                         // The open completion menu owns Enter.
                         let show_hint = composer_focused && !slash_menu_open && !mention_menu_open;
-                        let controls = ui.scope(|ui| {
+                        let builder = egui::UiBuilder::new().id(input_id.with("controls"));
+                        let controls = ui.scope_builder(builder, |ui| {
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-                            self.render_controls_row(ui, show_hint)
+                            self.render_controls_row(ui, key, show_hint)
                         });
                         controls_rect = controls.response.rect;
                         controls.inner
                     });
-                self.conv.composer.last_card_rect = Some(composer_card.response.rect);
-                self.paint_composer_activity(ui, composer_card.response.rect, composer_card.inner);
+                // In a small pane part of the card is cut off: what is there belongs to something
+                // else.
+                let card = composer_card.response.rect.intersect(ui.clip_rect());
+                self.conv.composers.chat_mut(chat).last_card_rect =
+                    Some(card).filter(egui::Rect::is_positive);
+                self.paint_composer_activity(ui, key, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
                 // clicking a picker can be followed by keyboard navigation or Tab.
@@ -798,7 +865,7 @@ impl OxiApp {
                     i.pointer.primary_clicked()
                         && i.pointer
                             .interact_pos()
-                            .is_some_and(|pos| composer_card.response.rect.contains(pos)
+                            .is_some_and(|pos| card.contains(pos)
                                 && !controls_rect.contains(pos))
                 });
                 if clicked_inside_card {
@@ -810,38 +877,51 @@ impl OxiApp {
             }
         });
         let measured_h = row.response.rect.height();
-        let draft_cleared = draft_laid_out
-            && self.conv.composer.input.is_empty()
-            && self.conv.composer.pending_images.is_empty()
-            && self.conv.composer.pending_texts.is_empty();
+        let composer = self.conv.composers.chat_mut(chat);
+        let draft_cleared =
+            draft_laid_out && composer.input.is_empty() && !composer.has_attachments();
         if draft_cleared {
             // Sending clears content that was already laid out. Deleting the final character
             // does not: TextEdit has already measured the empty field in this pass, so keep
             // its valid height rather than resetting the floating composer's anchor to zero.
-            self.conv.composer.measured_full_h = 0.0;
+            composer.measured_full_h = 0.0;
             ui.ctx().request_discard("composer draft cleared");
-        } else if (measured_h - self.conv.composer.measured_full_h).abs() > 0.5 {
-            self.conv.composer.measured_full_h = measured_h;
+        } else if (measured_h - composer.measured_full_h).abs() > 0.5 {
+            composer.measured_full_h = measured_h;
             // The floating rect was positioned earlier in this pass using the old height.
             // Re-run layout before painting instead of exposing one incorrectly anchored frame.
             ui.ctx().request_discard("composer height changed");
         }
     }
 
+    /// The keyboard stays in the composer when another chat becomes the current one, unless
+    /// something else took it.
+    pub(super) fn follow_current_chat_with_keyboard(&mut self, ctx: &egui::Context) {
+        let chat = self.active_session().chat_id;
+        let before = self.conv.composers.last_current.replace(chat);
+        if let Some(before) = before.filter(|before| *before != chat) {
+            ctx.memory_mut(|memory| {
+                if memory.has_focus(composers::input_id(before)) {
+                    memory.request_focus(composers::input_id(chat));
+                }
+            });
+        }
+    }
+
     /// A fixed-height row whose controls disappear by priority as the column narrows.
-    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) -> egui::Rect {
+    fn render_controls_row(&mut self, ui: &mut Ui, key: SessionKey, show_hint: bool) -> egui::Rect {
         ui.spacing_mut().item_spacing.x = 6.0;
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, SEND_DIAM),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| self.render_action_controls(ui, show_hint, width),
+            |ui| self.render_action_controls(ui, key, show_hint, width),
         )
         .inner
     }
 
     /// Round `+` button that opens the image picker.
-    fn render_attach_button(&mut self, ui: &mut Ui) {
+    fn render_attach_button(&mut self, ui: &mut Ui, key: SessionKey) {
         let attach = crate::ui::chrome::icon_button_core(
             ui,
             ICON_PLUS,
@@ -859,13 +939,12 @@ impl OxiApp {
         )
         .on_hover_text("Attach files or images (or drop them here)");
         if attach.clicked() {
-            self.pick_attachments();
+            self.act_in(key, Self::pick_attachments);
         }
     }
 
     /// Evidence mode: a "verified" glyph while off, an accent "Evidence" chip while on.
-    fn render_evidence_toggle(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    fn render_evidence_toggle(&mut self, ui: &mut Ui, key: SessionKey) {
         let on = self
             .run_state(key)
             .is_some_and(|r| r.evidence_mode.enabled());
@@ -889,33 +968,33 @@ impl OxiApp {
             )
         });
         if button.clicked() {
-            let run = self.run_state_mut(key);
-            run.evidence_mode.toggle();
-            self.conv.composer.focus_next_frame = true;
+            self.act_in(key, |app| {
+                app.run_state_mut(key).evidence_mode.toggle();
+                app.conv.composers.focus_next_frame = true;
+            });
         }
     }
 
-    pub(super) fn composer_has_attachments(&self) -> bool {
-        !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty()
-            // send_message turns these into a text attachment just before sending.
-            || self.has_review_comments()
+    pub(super) fn composer_has_attachments(&self, key: SessionKey) -> bool {
+        // send_message turns review comments into a text attachment just before sending. They go
+        // out with the current chat's messages only.
+        self.composer(key).has_attachments()
+            || (key == self.active_session_key() && self.has_review_comments())
     }
 
-    fn composer_has_message(&self) -> bool {
-        !self.conv.composer.input.trim().is_empty() || self.composer_has_attachments()
+    pub(super) fn composer_has_message(&self, key: SessionKey) -> bool {
+        !self.composer(key).input.trim().is_empty() || self.composer_has_attachments(key)
     }
 
-    fn composer_send_control(&self) -> SendControl {
+    fn composer_send_control(&self, key: SessionKey) -> SendControl {
         use super::compaction::{SlashCommand, composer_browser_command};
 
-        let key = self.active_session_key();
         let offline = self.remote_offline(key);
-        let waiting = self.active_waiting_response();
+        let waiting = self.waiting_response(key);
         let setup = self.setup_holding_agent(key.workspace_idx).is_some();
-        let dictating = self.dictation_active_here();
+        let dictating = key == self.active_session_key() && self.dictation_active_here();
         let send_pending = self.conv.voice_ui.send_when_done && dictating;
-        let can_send = (self.composer_has_message() || dictating) && !send_pending;
+        let can_send = (self.composer_has_message(key) || dictating) && !send_pending;
         let stop = waiting && !can_send && !send_pending;
         let mac = cfg!(target_os = "macos");
         let mut hints: &'static [&'static str] = &[];
@@ -946,22 +1025,22 @@ impl OxiApp {
                 },
             )
         } else if can_send
-            && self.conv.composer.editing_last_prompt.is_none()
+            && self.composer(key).editing_last_prompt.is_none()
             && matches!(
                 composer_browser_command(
-                    &self.conv.composer.input,
-                    self.composer_has_attachments()
+                    &self.composer(key).input,
+                    self.composer_has_attachments(key)
                 ),
                 Some(SlashCommand::Browser(_))
             )
         {
-            ("Open browser", "Open or toggle built-in browser (Enter)")
+            ("Open browser", "Open a browser tab (Enter)")
         } else if can_send && (waiting || setup) {
-            let attached = self.composer_has_attachments();
+            let attached = self.composer_has_attachments(key);
             let steerable = self
-                .active_run_state()
+                .run_state(key)
                 .is_some_and(|run| run.accepts_follow_up(attached));
-            match super::compaction::parse_slash_command(&self.conv.composer.input) {
+            match super::compaction::parse_slash_command(&self.composer(key).input) {
                 Some(SlashCommand::Evidence(None)) if !attached => {
                     ("Toggle evidence mode", "Toggle evidence mode (Enter)")
                 }
@@ -1014,10 +1093,10 @@ impl OxiApp {
                     )
                 }
             }
-        } else if self.conv.composer.editing_last_prompt.is_some() {
+        } else if self.composer(key).editing_last_prompt.is_some() {
             ("Restore changes and send", "Restore changes and send")
         } else {
-            if self.active_session().messages.is_empty() {
+            if self.session_by_key(key).messages.is_empty() {
                 hints = SEND_HINTS;
             }
             (
@@ -1038,25 +1117,59 @@ impl OxiApp {
         }
     }
 
-    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) -> egui::Rect {
+    fn render_action_controls(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        show_hint: bool,
+        width: f32,
+    ) -> egui::Rect {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
-        let mut budget = width - SEND_DIAM - 6.0 - selectors::MIN_SELECTOR_WIDTH;
+        let room = width - SEND_DIAM - 6.0;
+        let mut budget = room - selectors::MIN_SELECTOR_WIDTH;
         // Keep Stop available even if a recording was started with Space in a narrow pane.
-        let recording = self.conv.voice_ui.recording;
-        let show_mic =
+        let current = key == self.active_session_key();
+        let recording = current && self.conv.voice_ui.recording;
+        let mut show_mic =
             recording || (self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0);
         let mic_width = voice_context::mic_width(recording, width, budget);
         if show_mic {
             budget -= mic_width + 6.0;
         }
+        // "Send to both" while another chat is on screen, right of everything but send / mic.
+        // While on, the user has to see it: it gets shorter, and at last takes the place of all
+        // but send and Stop.
+        let mut show_selector = true;
+        let sends_to = self.send_to_all_offered_from(key);
+        let send_to_all = sends_to.and_then(|chats| {
+            let on = self.send_to_all_on();
+            let forms = if on { 3 } else { 1 };
+            let labels = toggle_labels(chats).into_iter().take(forms);
+            let mut toggles: Vec<_> = labels
+                .map(|label| SendToAllToggle::new(ui, chats, on, label))
+                .collect();
+            if let Some(at) = toggles.iter().position(|t| budget >= t.width() + 6.0) {
+                budget -= toggles[at].width() + 6.0;
+                return Some(toggles.swap_remove(at));
+            }
+            let room = room - if recording { mic_width + 6.0 } else { 0.0 };
+            let shortest = toggles.pop().filter(|_| on)?;
+            let left = room - shortest.width() - 6.0;
+            if left < 0.0 {
+                return None;
+            }
+            show_mic = recording;
+            show_selector = left >= selectors::MIN_SELECTOR_WIDTH;
+            Some(shortest)
+        });
         let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
             budget -= ATTACH_DIAM + 6.0;
         }
         // Plan and Evidence: a glyph while off, a labelled accent chip while on.
-        let plan_w = if self.plan_mode_on() {
+        let plan_w = if self.plan_mode_on(key) {
             62.0
         } else {
             ATTACH_DIAM
@@ -1066,13 +1179,29 @@ impl OxiApp {
             budget -= plan_w + 6.0;
         }
         let evidence_on = self
-            .run_state(self.active_session_key())
+            .run_state(key)
             .is_some_and(|r| r.evidence_mode.enabled());
         let evidence_w = if evidence_on { 86.0 } else { ATTACH_DIAM };
         let show_evidence = budget >= evidence_w + 6.0;
         // ── Right: round send / stop button ────────────────────────────────
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let control = self.composer_send_control();
+            let control = self.composer_send_control(key);
+            // The press can have changed what the button is, by making this chat the current one
+            // (review comments then wait to be sent). It does what the user pressed.
+            let button = match (control.stop, control.enabled) {
+                (_, false) => SendButton::Disabled,
+                (true, true) => SendButton::Stop,
+                (false, true) => SendButton::Send,
+            };
+            let composer = self.composer_mut(key);
+            let before = std::mem::replace(&mut composer.send_button, button);
+            if ui.input(|i| i.pointer.primary_pressed()) {
+                composer.send_pressed = Some(before);
+            }
+            let pressed = composer.send_pressed.unwrap_or(button);
+            if !ui.input(|i| i.pointer.primary_down()) {
+                composer.send_pressed = None;
+            }
             let icon = if control.stop { ICON_STOP } else { ICON_SEND };
             let (fill, fg) = if control.enabled {
                 (c_send_bg(), c_send_fg())
@@ -1099,29 +1228,46 @@ impl OxiApp {
                 )
             });
             if send.clicked() {
-                if control.stop {
-                    self.send_abort();
-                } else {
-                    self.send_message();
+                match pressed {
+                    SendButton::Send => self.act_in(key, Self::send_message),
+                    SendButton::Stop if self.waiting_response(key) => {
+                        self.act_in(key, Self::send_abort);
+                    }
+                    SendButton::Stop | SendButton::Disabled => {}
                 }
+            }
+
+            let toggle = send_to_all.map(|toggle| toggle.show(ui));
+            if sends_to.is_some() {
+                let seen = |toggle: &egui::Response| ui.clip_rect().contains_rect(toggle.rect);
+                self.composer_mut(key).send_to_all_hidden = !toggle.as_ref().is_some_and(seen);
+            }
+            if toggle.is_some_and(|toggle| toggle.clicked()) {
+                self.toggle_send_to_all();
             }
 
             // ── Mic (dictation) button, only when configured in Settings ──
             if show_mic {
-                self.render_mic_button(ui, mic_width);
+                self.render_mic_button(ui, key, mic_width);
             }
 
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // With an id of its own, like the row: what comes before it can come and go.
+            let left = egui::UiBuilder::new()
+                .id(self.composer_input_id(key).with("selectors_row"))
+                .layout(egui::Layout::left_to_right(egui::Align::Center));
+            ui.scope_builder(left, |ui| {
                 if show_attach {
-                    self.render_attach_button(ui);
+                    self.render_attach_button(ui, key);
                 }
                 if show_plan {
-                    self.render_plan_toggle(ui);
+                    self.render_plan_toggle(ui, key);
                 }
                 if show_evidence {
-                    self.render_evidence_toggle(ui);
+                    self.render_evidence_toggle(ui, key);
                 }
-                self.render_model_selector(ui);
+                if show_selector {
+                    self.render_model_selector(ui, key);
+                }
                 if show_hint {
                     for &hint in control.hints {
                         if composer_text_fits(ui, hint, 8.0) {
@@ -1139,11 +1285,11 @@ impl OxiApp {
 
     /// Image attachment thumbnails shown at the top of the composer, each with a
     /// corner remove button (Cursor-style).
-    pub(crate) fn render_attachment_thumbnails(&mut self, ui: &mut Ui) {
+    pub(crate) fn render_attachment_thumbnails(&mut self, ui: &mut Ui, key: SessionKey) {
         let mut remove_idx: Option<usize> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for (i, (mime, data)) in self.conv.composer.pending_images.iter().enumerate() {
+            for (i, (mime, data)) in self.composer(key).pending_images.iter().enumerate() {
                 let tex = composer_thumb_texture(ui, data);
                 let size = match &tex {
                     Some(tex) => {
@@ -1184,16 +1330,24 @@ impl OxiApp {
                     egui::StrokeKind::Inside,
                 );
 
-                // Corner remove (×) overlay positioned over the top-right of the thumbnail.
+                // Corner remove (×) overlay positioned over the top-right of the thumbnail. It
+                // floats over everything, so not where a small group cuts the thumbnail off.
                 let x_pos = egui::pos2(rect.right() - 18.0, rect.top() + 4.0);
-                egui::Area::new(Id::new(("composer_thumb_x", i)))
+                let x_size = egui::vec2(15.0, 15.0);
+                if !ui
+                    .clip_rect()
+                    .contains_rect(egui::Rect::from_min_size(x_pos, x_size))
+                {
+                    continue;
+                }
+                egui::Area::new(self.composer_input_id(key).with(("remove_image", i)))
                     .order(Order::Foreground)
                     .fixed_pos(x_pos)
                     .show(ui.ctx(), |ui| {
                         if crate::ui::chrome::icon_button_core(
                             ui,
                             ICON_CLOSE,
-                            egui::vec2(15.0, 15.0),
+                            x_size,
                             12.0,
                             false,
                             &crate::ui::chrome::IconButtonLook {
@@ -1214,8 +1368,65 @@ impl OxiApp {
             }
         });
         if let Some(i) = remove_idx {
-            self.remove_pending_image_at(i);
+            self.composer_mut(key).pending_images.remove(i);
         }
+    }
+}
+
+/// Room around the "Send to both" label.
+const SEND_TO_ALL_PAD: egui::Vec2 = egui::vec2(10.0, 6.0);
+
+/// "Send to both", or "Send to all (3)", beside send while other groups show chats you can send
+/// to: a checkbox-like text toggle, accented while on.
+struct SendToAllToggle {
+    /// The chats it reaches, the current one included.
+    chats: usize,
+    on: bool,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+impl SendToAllToggle {
+    /// It says `label`, which can be short; its accessible name is always the whole one.
+    fn new(ui: &Ui, chats: usize, on: bool, label: String) -> Self {
+        let galley = ui.painter().layout_no_wrap(
+            if on {
+                format!("\u{2713} {label}")
+            } else {
+                label
+            },
+            egui::FontId::proportional(FS_TINY),
+            if on { c_accent() } else { c_text_muted() },
+        );
+        Self { chats, on, galley }
+    }
+
+    fn width(&self) -> f32 {
+        self.galley.size().x + SEND_TO_ALL_PAD.x
+    }
+
+    fn show(self, ui: &mut Ui) -> egui::Response {
+        let Self { chats, on, galley } = self;
+        let (rect, resp) =
+            ui.allocate_exact_size(galley.size() + SEND_TO_ALL_PAD, egui::Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                on,
+                toggle_label(chats),
+            )
+        });
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            egui::Color32::PLACEHOLDER,
+        );
+        resp.on_hover_text(toggle_hint(chats))
     }
 }
 
@@ -1228,16 +1439,16 @@ mod layout_tests {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = "project".into();
-        app.conv.composer = Default::default();
+        app.conv.composers = Default::default();
         app.conv.review_comments.clear();
         let key = app.active_session_key();
         app.run_state_mut(key).begin_waiting_response();
-        assert!(app.composer_send_control().stop);
+        assert!(app.composer_send_control(key).stop);
 
         app.conv.settings.steer_follow_ups = true;
-        app.conv.composer.input = "Include tests".into();
+        app.current_composer_mut().input = "Include tests".into();
         let queue_only = |app: &OxiApp| {
-            let control = app.composer_send_control();
+            let control = app.composer_send_control(key);
             assert!(control.enabled && !control.stop);
             assert_eq!(control.label, "Queue message");
             assert_eq!(control.hints, &["Enter queues"]);
@@ -1250,7 +1461,7 @@ mod layout_tests {
         } else {
             "Ctrl+Enter"
         };
-        let steer = app.composer_send_control();
+        let steer = app.composer_send_control(key);
         assert_eq!(steer.label, "Steer current response");
         assert!(steer.hover.contains(alternate));
         assert_eq!(
@@ -1258,7 +1469,7 @@ mod layout_tests {
             format!("Enter sends now · {alternate} queues")
         );
         app.conv.settings.steer_follow_ups = false;
-        let queue = app.composer_send_control();
+        let queue = app.composer_send_control(key);
         assert_eq!(queue.label, "Queue message");
         assert!(queue.hover.contains(alternate));
         assert_eq!(
@@ -1267,22 +1478,20 @@ mod layout_tests {
         );
 
         app.conv.settings.steer_follow_ups = true;
-        app.conv
-            .composer
+        app.current_composer_mut()
             .pending_images
             .push(("image/png".into(), vec![1]));
         queue_only(&app);
-        app.conv.composer.pending_images.clear();
-        app.conv
-            .composer
+        app.current_composer_mut().pending_images.clear();
+        app.current_composer_mut()
             .pending_texts
             .push(crate::model::UserAttachment::Text {
                 name: "test.rs".into(),
                 text: "fn test() {}".into(),
             });
         queue_only(&app);
-        app.conv.composer.pending_texts.clear();
-        app.conv.composer.input.clear();
+        app.current_composer_mut().pending_texts.clear();
+        app.current_composer_mut().input.clear();
         app.conv
             .review_comments
             .push(crate::app::review_comments::lines_target(
@@ -1296,13 +1505,13 @@ mod layout_tests {
         queue_only(&app);
 
         app.conv.review_comments.clear();
-        app.conv.composer.input = "/evidence".into();
-        assert_eq!(app.composer_send_control().label, "Toggle evidence mode");
-        app.conv.composer.input = "/img a duck".into();
-        assert_eq!(app.composer_send_control().label, "Generate image");
-        app.conv.composer.input = "Add tests".into();
+        app.current_composer_mut().input = "/evidence".into();
+        assert_eq!(app.composer_send_control(key).label, "Toggle evidence mode");
+        app.current_composer_mut().input = "/img a duck".into();
+        assert_eq!(app.composer_send_control(key).label, "Generate image");
+        app.current_composer_mut().input = "Add tests".into();
         app.active_workspace_mut().root_path = "ssh://example/repo".into();
-        let offline = app.composer_send_control();
+        let offline = app.composer_send_control(key);
         assert!(!offline.enabled && offline.hints.is_empty());
         assert!(offline.hover.contains("Reconnect"));
     }

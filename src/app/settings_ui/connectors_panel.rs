@@ -8,6 +8,7 @@
 //! Bitwarden guide the user cleanly without exposing environment variables or CLI flags unless
 //! they open Advanced settings.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -1700,7 +1701,7 @@ impl OxiApp {
                     ScrollArea::vertical()
                         .max_height(max_h - 140.0)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| match &mode {
+                        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| match &mode {
                             ModalMode::Gateway(gw) => {
                                 gateway_form_body(ui, form, gw, gateway_installed);
                             }

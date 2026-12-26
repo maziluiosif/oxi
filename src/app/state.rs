@@ -64,19 +64,33 @@ pub enum SettingsTab {
 pub enum SettingsExitAction {
     BackToChat,
     NewChat,
+    /// A terminal tab (⌘T).
+    NewTerminal,
+    /// An untitled buffer (⌥⌘N).
+    NewFile,
+    /// ⌥⇧⌘B: an empty browser tab.
+    NewBrowserTab,
+    /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
-    /// Hide/show the current sidebar view without switching to Chats.
-    ToggleSidebarVisibility,
-    ToggleExplorer,
-    /// Show the search sidebar (Cmd/Ctrl+Shift+F); `toggle` hides it when it is showing.
-    ShowSearch {
-        toggle: bool,
+    /// Open the right sidebar on Explorer (⌘E).
+    ShowExplorer,
+    /// Open the right sidebar on Search (⌘⇧F).
+    ShowSearch,
+    /// Ctrl+`: the last-used terminal tab, or with `back` (a terminal tab had the focus) the tab
+    /// the user came from.
+    GoToTerminal {
+        back: bool,
     },
-    ToggleTerminal,
-    ToggleGitPanel,
-    ToggleGitBranches,
-    ToggleBrowserPanel,
+    /// Show or hide the right sidebar (⌥⌘B, the top-right corner).
     ToggleRightSidebar,
+    /// Open the right sidebar on Source Control (⌘⇧B).
+    ShowSourceControl,
+    /// Open the right sidebar on History (⌘⇧H); with `search`, its search focused (⌘⇧E).
+    ShowHistory {
+        search: bool,
+    },
+    /// The status bar's branch: Source Control's Branches tab, or hide it.
+    ToggleGitBranches,
 }
 
 /// A destructive action waiting on the shared confirmation modal (see `app::confirm`).
@@ -123,7 +137,7 @@ pub enum ConfirmAction {
     DeleteVoiceModel {
         id: String,
     },
-    /// Replace All in the search sidebar.
+    /// Replace All in Search.
     ReplaceInFiles {
         matches: usize,
         files: usize,
@@ -132,22 +146,38 @@ pub enum ConfirmAction {
     RemoveServer {
         host: String,
     },
+    /// Close tabs of workspace `wi` that would lose something: `confirm` lists what, and holds
+    /// the close to run if the user agrees.
+    CloseTabs {
+        wi: usize,
+        confirm: super::layout::Confirm,
+    },
+    /// Restart the shell of terminal tab `tab` of workspace `wi`, in which a program runs.
+    RestartTerminal {
+        wi: usize,
+        tab: super::layout::TabId,
+    },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum SidebarMode {
-    #[default]
-    Chats,
-    Explorer,
-    /// Find in Files and Find References results.
-    Search,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum RightSidebarMode {
-    #[default]
-    Git,
-    Browser,
+impl ConfirmAction {
+    /// The index of the workspace the action is about, if it is about one.
+    pub(crate) fn workspace_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::DeleteSession { wi, .. }
+            | Self::DeleteWorkspace { wi, .. }
+            | Self::RemoveWorktree { wi }
+            | Self::Rewind { wi, .. }
+            | Self::CloseTabs { wi, .. }
+            | Self::RestartTerminal { wi, .. } => Some(wi),
+            Self::GitDiscard { .. }
+            | Self::GitForceDeleteBranch { .. }
+            | Self::DeleteLocalModel { .. }
+            | Self::DeleteRemoteModel { .. }
+            | Self::DeleteVoiceModel { .. }
+            | Self::ReplaceInFiles { .. }
+            | Self::RemoveServer { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -170,64 +200,38 @@ pub struct EditorState {
     pub last_external_check: Option<Instant>,
     /// Remote workspace files being opened or saved off the UI thread.
     pub remote_io: super::file_explorer::RemoteIo,
+    /// The shown worktree's open files, one per path. Which of them are tabs, and in what
+    /// order, is the worktree's layout's (see `file_explorer::file_tabs`).
     pub documents: Vec<EditorDocument>,
+    /// The file tabs' runtime state: files found gone, loads that failed.
+    pub(crate) file_tabs: super::file_explorer::FileTabState,
+    /// Unsaved buffers kept as drafts across restarts (see `file_explorer::hot_exit`).
+    pub(crate) file_drafts: super::file_explorer::FileDrafts,
+    /// The other worktrees' open files, unsaved buffers included, by workspace root (see
+    /// `file_explorer::worktree_files`).
+    pub parked_documents: std::collections::BTreeMap<String, super::file_explorer::ParkedDocuments>,
+    /// The document of the tab the editor follows, which commands act on. Another group's editor
+    /// can show another document beside it.
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
-    /// The git diff pseudo-tab is the selected editor tab. The diff itself lives in
-    /// `git.diff`; this only tracks which tab the editor shows so files stay editable
-    /// while a diff is open.
-    pub diff_tab_active: bool,
-    /// The preview tab for the active document is selected.
-    pub markdown_preview_active: bool,
-    /// Show the active chat side by side with the editor/diff pane.
-    pub split_with_chat: bool,
-    /// Fraction of the central column given to Chat in Chat+Editor split mode (`0.0` = default 0.46).
-    pub split_ratio: f32,
-    /// True during frames where Chat+Editor split actually fit on screen (chat is on the left,
-    /// editor on the right).
-    pub split_rendered: bool,
-    /// The centre column is wide enough for Chat+Editor split this frame. Without room the
-    /// split button is disabled and says why, instead of lighting up and showing nothing.
-    pub split_fits: bool,
     pub error: Option<String>,
-    pub find_open: bool,
-    /// Whether the bottom search panel also shows replacement controls.
-    pub find_replace_open: bool,
-    pub find_query: String,
-    /// Regex / case-sensitive / whole-word toggles.
-    pub find_options: super::file_explorer::FindOptions,
-    pub replace_query: String,
-    /// Selected occurrence in the active document's current search results.
-    pub find_active_match: usize,
-    pub find_last_query: String,
-    pub find_last_options: super::file_explorer::FindOptions,
-    /// Byte offset the incremental search starts from: the editor selection when Find opened.
-    pub find_origin_byte: usize,
-    /// Matches for the active document, reused until its text, the query or the options change.
-    pub find_cache: Option<super::file_explorer::FindCache>,
-    /// Select the whole Find query on its next render, so typing replaces it.
-    pub find_select_query_next_frame: bool,
-    /// Primary editor selection (sorted char indices) as of the last editor frame.
-    pub editor_selection_chars: Option<(usize, usize)>,
-    /// Whether the current query has already navigated to its first match.
-    pub find_has_navigated: bool,
-    /// Move the editor caret to `find_active_match` on the next render.
-    pub find_select_pending: bool,
-    /// Reveal `find_active_match` without moving the editor caret or taking focus from Find.
-    pub find_reveal_pending: bool,
-    /// Return keyboard focus to the editor after Find is closed, preserving its current match.
-    pub find_focus_editor_pending: bool,
-    /// Move keyboard focus into the Find input on its next render.
-    pub focus_find_next_frame: bool,
+    /// The group whose tab `active` is the document of (see `file_explorer::editor_pane`), kept
+    /// while no group shows a file.
+    pub(crate) group: Option<super::file_explorer::EditorGroup>,
+    /// Find and the caret of `group`.
+    pub followed: super::file_explorer::GroupEditor,
+    /// The same of the other groups.
+    pub(crate) other_groups: super::file_explorer::OtherGroups,
+    /// The `TextEdit`s drawn for each open document, whose carets and undo histories egui keeps
+    /// until the document closes.
+    pub(crate) text_edits:
+        std::collections::HashMap<eframe::egui::Id, super::file_explorer::DocumentId>,
     /// Return keyboard focus to the editor on its next render (definition/history jumps).
     pub focus_editor_next_frame: bool,
     /// Document opened explicitly from GitPanel. Only this document receives full-row Git
     /// highlighting; normal editor/Explorer/file-picker opens retain gutter-only markers.
     pub git_full_highlight_path: Option<PathBuf>,
-    /// The `TextEdit` id each open document was last drawn with, so edits made from outside
-    /// the editor (diff block reverts) join its undo history.
-    pub text_edit_ids: std::collections::HashMap<PathBuf, eframe::egui::Id>,
     /// Select and reveal this byte range after opening a definition target.
     pub navigation_target: Option<(PathBuf, std::ops::Range<usize>)>,
     /// Navigate from the editor caret on the next render (normally requested by F12).
@@ -235,9 +239,6 @@ pub struct EditorState {
     /// Definition-navigation history, independent from the order of open tabs.
     pub navigation_back: Vec<(PathBuf, std::ops::Range<usize>)>,
     pub navigation_forward: Vec<(PathBuf, std::ops::Range<usize>)>,
-    /// Last caret char index observed in the active editor document, resolved to a byte offset
-    /// only when a navigation jump records it (avoids a per-frame walk of the whole file).
-    pub navigation_cursor_char: usize,
     /// Diff mode shows changes in one column instead of side by side.
     pub diff_inline: bool,
     pub file_operation: Option<FileOperation>,
@@ -246,9 +247,6 @@ pub struct EditorState {
     pub focus_file_operation_next_frame: bool,
     /// Cmd/Ctrl+P workspace file picker state.
     pub file_picker_open: bool,
-    /// Editor column rect and the frame it was drawn in; the picker centers over it instead
-    /// of over the whole window (where it spilled into the git panel).
-    pub editor_area: Option<(u64, eframe::egui::Rect)>,
     pub file_picker_query: String,
     pub file_picker_last_query: String,
     pub file_picker_selected: usize,
@@ -258,8 +256,6 @@ pub struct EditorState {
     pub file_picker_preview: Option<PathBuf>,
     /// Editor tab that was active before the picker opened.
     pub file_picker_previous_active: Option<usize>,
-    pub file_picker_previous_diff_active: bool,
-    pub file_picker_previous_markdown_active: bool,
     /// Whether the preview tab was created by the picker and should be removed on cancel.
     pub file_picker_preview_created: bool,
     /// Goto Symbol in Project (Cmd/Ctrl+Shift+R) instead of files. In the file mode, `@` lists
@@ -300,12 +296,14 @@ pub enum FileOperation {
 }
 
 pub struct EditorDocument {
-    pub pinned: bool,
     /// Keep a separate live Markdown preview tab open for this document.
     pub markdown_preview_open: bool,
     pub path: PathBuf,
     /// Global autosaved scratchpad documents are not constrained to the active workspace.
     pub is_scratchpad: bool,
+    /// A New File buffer not saved yet, by its number in the worktree. Its `path` is only its
+    /// name, `Untitled-n`: it has no file on disk.
+    pub untitled: Option<u32>,
     pub content: String,
     pub saved_content: String,
     pub disk_modified: Option<std::time::SystemTime>,
@@ -316,26 +314,14 @@ pub struct EditorDocument {
     pub content_revision: u64,
     /// Cached dirty state, recomputed only after an edit/save/reload.
     pub dirty: bool,
-    /// Cached full editor layouts. Selection-only frames reuse the existing galleys directly,
-    /// bypassing LayoutJob construction and egui's whole-text cache hashing.
-    pub layout_cache: super::file_explorer::EditorLayoutCache,
-    /// Cached minimap silhouette, rebuilt only when the content or palette changes so
-    /// idle and scrolling frames no longer rescan the whole file.
-    pub minimap_cache: Option<super::file_explorer::MinimapGeometry>,
-    /// Width the previous editor layout wrapped at (infinite unwrapped). A change, from a resize
-    /// or from toggling wrap, re-anchors the scroll position to `viewport_anchor_line` so soft
-    /// wrapping cannot move the document.
-    pub viewport_width_bits: Option<u32>,
-    /// First logical source line visible in the editor viewport on the previous frame.
-    pub viewport_anchor_line: usize,
     /// Set for images, video, audio and binaries: the tab shows a preview instead of the editor.
     pub media: Option<super::file_explorer::MediaKind>,
     /// Tied to the tab, so closing it also drops parsed data and pending renders.
     pub(crate) preview: Option<Box<super::file_explorer::DocumentPreview>>,
-    /// The tab shows the document's changes against a base (see `file_explorer::diff_editor`).
-    pub diff: Option<super::file_explorer::DocumentDiff>,
-    /// Extra selections, folds and bookmarks.
+    /// Folds, bookmarks and what else the document's tabs share.
     pub view: super::file_explorer::DocumentView,
+    /// What the tab that has the document now keeps for itself.
+    pub tab: super::file_explorer::DocumentTab,
 }
 
 impl EditorDocument {
@@ -352,54 +338,21 @@ impl EditorDocument {
                 })
     }
 
+    /// Its Markdown preview shows in place of the editor.
+    pub(crate) fn shows_markdown_preview(&self) -> bool {
+        self.tab.diff.is_none() && self.markdown_preview_open && self.supports_markdown_preview()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
 }
 
 impl EditorState {
-    /// Move a tab to its final index while keeping every selection on the same document.
-    pub fn move_document(&mut self, from: usize, to: usize) {
-        if from == to || from >= self.documents.len() || to >= self.documents.len() {
-            return;
-        }
-        let document = self.documents.remove(from);
-        self.documents.insert(to, document);
-        let remap = |selected: Option<usize>| {
-            selected.map(|index| {
-                if index == from {
-                    to
-                } else if from < index && index <= to {
-                    index - 1
-                } else if to <= index && index < from {
-                    index + 1
-                } else {
-                    index
-                }
-            })
-        };
-        self.active = remap(self.active);
-        self.hidden_active = remap(self.hidden_active);
-        self.file_picker_previous_active = remap(self.file_picker_previous_active);
-    }
-
-    pub fn toggle_document_pin(&mut self, index: usize) {
-        let Some(document) = self.documents.get(index) else {
-            return;
-        };
-        let pinned = !document.pinned;
-        let prefix = self.documents.partition_point(|document| document.pinned);
-        self.documents[index].pinned = pinned;
-        self.move_document(index, if pinned { prefix } else { prefix - 1 });
-    }
-
     /// Remove a tab without changing the visible document when another tab is closed.
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {
             return;
-        }
-        if self.active == Some(index) {
-            self.markdown_preview_active = false;
         }
         self.documents.remove(index);
         let remaining = self.documents.len();
@@ -428,29 +381,6 @@ impl EditorState {
     pub fn active_document_mut(&mut self) -> Option<&mut EditorDocument> {
         self.active.and_then(|index| self.documents.get_mut(index))
     }
-
-    pub fn any_dirty_workspace_file(&self) -> bool {
-        self.documents
-            .iter()
-            .any(|document| !document.is_scratchpad && document.is_dirty())
-    }
-
-    /// Choose which widget should own keyboard focus given the current view: the editor
-    /// when a document is showing, the chat composer otherwise. Callers then set the
-    /// matching `focus_*_next_frame` flag instead of assuming the chat is visible.
-    pub fn focus_target(&self) -> EditorFocusTarget {
-        if self.active.is_some() {
-            EditorFocusTarget::Editor
-        } else {
-            EditorFocusTarget::ChatInput
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditorFocusTarget {
-    Editor,
-    ChatInput,
 }
 
 /// One project root and its chat tabs.
@@ -486,9 +416,6 @@ pub struct SessionRunState {
     pub approval_tx: Option<Sender<ApprovalDecision>>,
     /// A mutating tool call currently waiting on the user.
     pub pending_approval: Option<PendingApproval>,
-    /// The last response finished while this chat was not the visible main conversation. Kept
-    /// until the user returns to the chat so the sidebar can draw an attention indicator.
-    pub completion_unseen: bool,
     pub waiting_response: bool,
     /// Hide routine server and checklist progress until the next turn in this chat.
     pub progress_hidden: bool,
@@ -572,7 +499,6 @@ impl SessionRunState {
     }
 
     pub fn begin_waiting_response(&mut self) {
-        self.completion_unseen = false;
         self.waiting_response = true;
         self.progress_hidden = false;
         self.stream_started_at = Some(Instant::now());
@@ -756,16 +682,6 @@ pub struct PromptEditState {
     pub previous_texts: Vec<crate::model::UserAttachment>,
 }
 
-/// Whether one chat matched the sidebar search, and what that answer was computed from.
-pub struct SidebarSearchHit {
-    pub query: String,
-    pub title: String,
-    /// Message count and the size of the last message: changes whenever the chat does.
-    pub stamp: (usize, usize),
-    pub hit: bool,
-    pub preview: Option<String>,
-}
-
 /// Cached measured height of one transcript unit at a given column width and content state.
 pub struct TranscriptUnitHeight {
     pub width_bits: u32,
@@ -773,19 +689,25 @@ pub struct TranscriptUnitHeight {
     pub height: f32,
 }
 
-/// Chat composer: the draft, its attachments, prompt history and layout measurements.
+/// What a composer's round button does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendButton {
+    #[default]
+    Disabled,
+    Send,
+    Stop,
+}
+
+/// One chat's composer: the draft, its attachments, the place in the prompt history and layout
+/// measurements. Kept per chat, with what all chats share, in `ChatComposers`.
 #[derive(Default)]
 pub struct ComposerState {
     pub input: String,
-    /// Drafts put aside with Cmd/Ctrl+Shift+S (see `app::stash`), oldest first.
-    pub stash: Vec<super::compaction::QueuedSend>,
-    /// The next send was made with Cmd/Ctrl+Enter: while the chat answers, it does the opposite
-    /// of the "Send follow-ups into the running response" setting.
-    pub alternate_send: bool,
     pub pending_images: Vec<(String, Vec<u8>)>,
     pub pending_texts: Vec<crate::model::UserAttachment>,
-    pub history: Vec<String>,
+    /// The prompt of `ChatComposers::history` this composer shows while ↑ and ↓ go through it.
     pub history_index: Option<usize>,
+    /// What was written before that.
     pub history_draft: String,
     /// Short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …) with the moment it was raised; expires after a few seconds.
@@ -795,49 +717,46 @@ pub struct ComposerState {
     pub key_warned: Option<u64>,
     /// Present while the composer is replacing the last user prompt and its assistant response.
     pub editing_last_prompt: Option<PromptEditState>,
-    /// Set when navigation should hand keyboard focus back to the chat composer.
-    pub focus_next_frame: bool,
     /// Measured height of the composer TextEdit from the previous frame.
     pub measured_text_h: f32,
     /// Full height of the composer row (from the previous frame) for splitting transcript vs input.
     pub measured_full_h: f32,
     /// Last drawn bounding box of the composer card, used for drag-and-drop hit testing.
     pub last_card_rect: Option<eframe::egui::Rect>,
+    /// It had no room for the "Send to all" toggle when last drawn, so its prompts go to its own
+    /// chat only.
+    pub send_to_all_hidden: bool,
+    /// What its round button was when last drawn.
+    pub send_button: SendButton,
+    /// The same when the press that is down now was made: it stays that until the release.
+    pub send_pressed: Option<SendButton>,
 }
 
-/// Left sidebar: visibility, width, mode, chat search and inline rename.
+/// Left sidebar (the navigator): visibility, width and inline rename. Chat search and
+/// History are the right sidebar's (`chat_history.rs`).
 #[derive(Default)]
 pub struct SidebarState {
     pub open: bool,
     pub width: f32,
-    pub mode: SidebarMode,
-    pub search: String,
-    /// The search field stands in for the toolbar row (New chat, search, add project). It
-    /// stays up while `search` holds a query.
-    pub search_open: bool,
-    /// Focus the search field on its next frame (its button or the Search Chats shortcut).
-    pub focus_search: bool,
-    pub history: bool,
-    pub history_project: Option<String>,
-    pub history_days: Option<i64>,
     pub branches: super::sidebar::navigation::BranchCache,
     /// Cross-view notice shown in the Chats sidebar (for example, a blocked workspace switch).
     pub notice: Option<String>,
-    /// A file the sidebar notice can open, such as the crash log.
-    pub notice_file: Option<NoticeFile>,
+    /// The sidebar notice's button, such as one that opens the crash log.
+    pub notice_action: Option<NoticeAction>,
     /// When set, the sidebar shows an inline rename field for `(workspace_idx, session_idx)`.
     pub renaming_session: Option<(usize, usize)>,
     pub rename_draft: String,
     /// When set, a rename dialog is open for a saved SSH server `(host, draft_label)`.
     pub renaming_server: Option<(String, String)>,
-    /// Sidebar search results per chat, keyed by `(workspace_idx, session_idx)`.
-    pub search_cache: std::collections::HashMap<(usize, usize), SidebarSearchHit>,
     /// Root of the project the sidebar last saw active, to fold it when the user switches away
     /// (`AppSettings::sidebar_focus_active_project`).
     pub focused_project: Option<String>,
     /// Per project root, the checkout root (the project itself or one of its work trees) last
     /// open in it, so opening the project returns there. Noted on leaving; not saved.
     pub last_checkout: std::collections::HashMap<String, String>,
+    /// Project roots whose "Show N more work trees…" was clicked: they list every work tree
+    /// until "Show fewer work trees". Not saved.
+    pub expanded_worktrees: std::collections::HashSet<String>,
     /// Per workspace, chats its folded row hides this frame: (need you, running). Filled once
     /// per frame with the "Needs you" / "Running" lists, read by the folded rows' badges.
     pub hidden_activity: std::collections::HashMap<usize, (usize, usize)>,
@@ -848,6 +767,9 @@ pub struct SidebarState {
     /// sidebar or a project is dragged, so rows don't move under the pointer. `None` follows
     /// the sort live.
     pub held_order: Option<HeldSidebarOrder>,
+    /// Right edge of the sidebar drawn this frame, or `None` while it is hidden: Go Back and
+    /// Go Forward line up against it.
+    pub drawn_right: Option<f32>,
     /// When the sidebar last looked for work trees whose folder is gone
     /// (`OxiApp::prune_vanished_worktrees`); `None` checks on the next frame.
     pub vanished_check: Option<Instant>,
@@ -875,9 +797,6 @@ pub struct HeldSidebarOrder {
 /// Workspace file explorer tree.
 #[derive(Default)]
 pub struct ExplorerState {
-    pub filter: String,
-    pub filter_open: bool,
-    pub focus_filter: bool,
     /// Directories expanded in the workspace explorer. Children are read only when expanded.
     pub expanded: HashSet<PathBuf>,
     /// Workspace roots are open by default; this records roots explicitly folded by the user.
@@ -885,16 +804,6 @@ pub struct ExplorerState {
     /// Directory listings and `.gitignore` patterns behind the explorer tree, so the tree is
     /// not re-read from disk on every frame.
     pub cache: crate::app::file_explorer::ExplorerCache,
-}
-
-/// Bottom terminal panel layout (the shells themselves live on `OxiApp::terminals`).
-#[derive(Default)]
-pub struct TerminalPanelState {
-    /// Bottom terminal panel visibility and height (persisted in settings).
-    pub open: bool,
-    pub height: f32,
-    /// Set when opening the terminal from chrome so keyboard focus moves into the PTY.
-    pub focus_next_frame: bool,
 }
 
 /// Settings page: navigation, the dirty-check snapshot and per-provider connection helpers.
@@ -962,16 +871,6 @@ pub struct SettingsPageState {
     pub connectors: super::settings_ui::connectors_panel::ConnectorsState,
 }
 
-/// The diff view that replaces the chat while a file/commit diff is open.
-#[derive(Default)]
-pub struct DiffViewState {
-    /// Set while the diff view is shown in place of the chat.
-    pub open: bool,
-    /// Parsed git diff plus its view state (layout mode, folds, scroll), rebuilt only when
-    /// the diff text changes.
-    pub git: Option<crate::ui::diff_view::DiffView>,
-}
-
 /// Older Assistant chapter loaded purely for continuous UI display above the active chapter.
 #[derive(Clone)]
 pub struct ArchivedChapter {
@@ -1021,7 +920,8 @@ impl ChapterHistory {
     }
 }
 
-/// Chat transcript scrolling, virtualization caches and per-message UI.
+/// One chat's transcript scrolling, virtualization caches and per-message UI. Each chat keeps
+/// its own (see [`super::transcripts::ChatTranscripts`]).
 pub struct TranscriptState {
     pub scroll_id: egui::Id,
     pub scroll_to_bottom_once: bool,
@@ -1067,10 +967,21 @@ pub struct TranscriptState {
     pub swallowing_secondary: bool,
     /// The swallowed right-click's position, for this frame's `detect_message_menu`.
     pub secondary_click: Option<egui::Pos2>,
-    /// The Cmd/Ctrl+F bar over the transcript, while open.
-    pub find: Option<super::conversation::find::ChatFind>,
+    /// The chat's search, and its Cmd/Ctrl+F bar over the transcript.
+    pub find: super::conversation::find::ChatFind,
     /// UI-only archived Assistant chapters displayed above the active chapter.
     pub chapter_history: ChapterHistory,
+}
+
+impl TranscriptState {
+    /// Fresh state for `chat`, with a scroll area of its own so its position is kept while
+    /// other chats are shown.
+    pub fn for_chat(chat: crate::model::ChatId) -> Self {
+        Self {
+            scroll_id: egui::Id::new("main_chat_scroll").with(chat),
+            ..Default::default()
+        }
+    }
 }
 
 impl Default for TranscriptState {
@@ -1095,7 +1006,7 @@ impl Default for TranscriptState {
             viewport: None,
             swallowing_secondary: false,
             secondary_click: None,
-            find: None,
+            find: Default::default(),
             chapter_history: ChapterHistory::default(),
         }
     }
@@ -1104,11 +1015,7 @@ impl Default for TranscriptState {
 /// Source-control panel and the git worker plumbing (the repository data is `git`).
 #[derive(Default)]
 pub struct GitUiState {
-    /// Right sidebar visibility (shared by Git and Browser), active mode, and Git panel width
-    /// (Browser keeps its own width in `browser_ui.width`).
-    pub open: bool,
-    pub mode: RightSidebarMode,
-    pub width: f32,
+    /// Source Control's sub-tab. The right sidebar holds whether Source Control shows.
     pub tab: crate::app::git_panel::GitTab,
     pub commit_message: String,
     pub new_branch: String,
@@ -1177,16 +1084,18 @@ pub struct ConversationState {
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
     /// The only entry in `workspaces` is the hidden scratch one: the sidebar shows an empty
-    /// state and nothing is persisted until the user opens a folder.
+    /// state, the centre the start screen (see `OxiApp::no_project_open`), and nothing is
+    /// persisted until the user opens a folder.
     pub no_workspace: bool,
     /// What new project chats use, kept while the assistant's chat is open.
     pub project_config: Option<crate::model::SessionConfig>,
-    pub composer: ComposerState,
+    pub composers: super::composers::ChatComposers,
     pub sidebar: SidebarState,
     pub explorer: ExplorerState,
+    /// The right sidebar's History: its search and filters.
+    pub history: super::chat_history::HistoryState,
     pub project_search: crate::app::file_explorer::ProjectSearchState,
     pub editor: EditorState,
-    pub terminal_panel: TerminalPanelState,
     /// Saved remote SSH servers, the active server scope, and per-server last workspace.
     pub servers: super::servers::ServersStore,
     pub settings: AppSettings,
@@ -1196,8 +1105,8 @@ pub struct ConversationState {
     pub first_run_pick_pending: bool,
     /// Search text while the keyboard shortcuts sheet is open.
     pub shortcuts_query: Option<String>,
-    pub diff_view: DiffViewState,
-    pub transcript: TranscriptState,
+    /// Transcript view state per chat (see [`super::transcripts::ChatTranscripts`]).
+    pub transcripts: super::transcripts::ChatTranscripts,
     /// Work tree create/merge operations running in the background.
     pub worktree_ops: Vec<std::sync::mpsc::Receiver<super::worktrees::WorktreeResult>>,
     /// Tasks chats' agents delegated to other agents (see [`super::delegation`]).
@@ -1212,14 +1121,10 @@ pub struct ConversationState {
     pub worktree_setups: Vec<super::worktree_setup::WorktreeSetup>,
     /// The work tree setup script being edited: (main checkout root, draft).
     pub setup_script_editor: Option<(String, String)>,
-    /// A second chat shown next to the active one (see [`super::split_view`]).
-    pub split: Option<super::split_view::SplitView>,
-    /// The chat to show next to the work tree chat being created.
-    pub pending_split: Option<super::split_view::ChatRef>,
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
+    pub right_sidebar: super::right_sidebar::RightSidebarState,
     pub git_ui: GitUiState,
-    pub browser_ui: super::browser_panel::BrowserPanelState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /
     /// workspace / model, git discard). At most one at a time, app-wide.
@@ -1229,6 +1134,8 @@ pub struct ConversationState {
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
     pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
+    /// A confirmed move to the Trash that waits for the project's chats to stop.
+    pub trash_when_stopped: Vec<super::project_removal::TrashWhenStopped>,
     /// What the rewind behind [`Self::confirm_prompt`] would restore, and its conflict check.
     pub rewind_check: Option<super::rewind::RewindCheck>,
     /// Rewinds waiting for their files to be restored.
@@ -1276,44 +1183,52 @@ pub struct ConversationState {
     pub voice_model_rx: Option<std::sync::mpsc::Receiver<crate::voice_models::VoiceModelMsg>>,
 }
 
-/// A button on the sidebar notice that opens a file. It belongs to one notice text, so a
-/// different notice replacing it never shows a stale button.
+/// A button on the sidebar notice. It belongs to one notice text, so a different notice
+/// replacing it never shows a stale button.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoticeFile {
+pub struct NoticeAction {
     pub for_text: String,
     pub label: &'static str,
-    pub path: std::path::PathBuf,
-    /// Show the file in the file manager instead of opening it.
-    pub reveal: bool,
+    pub does: NoticeDoes,
 }
 
-impl NoticeFile {
-    /// The button for `notice`, if this file belongs to it.
-    pub fn for_notice(file: Option<&Self>, notice: &str) -> Option<Self> {
-        file.filter(|f| f.for_text == notice).cloned()
+/// What a sidebar notice's button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeDoes {
+    /// Open the file, such as the crash log.
+    Open(std::path::PathBuf),
+    /// Show the file in the file manager.
+    Reveal(std::path::PathBuf),
+    /// Show History (the migration's "N older chats moved to History").
+    ShowHistory,
+}
+
+impl NoticeAction {
+    /// The button for `notice`, if this one belongs to it.
+    pub fn for_notice(action: Option<&Self>, notice: &str) -> Option<Self> {
+        action.filter(|a| a.for_text == notice).cloned()
     }
 }
 
 #[cfg(test)]
-mod notice_file_tests {
-    use super::NoticeFile;
+mod notice_action_tests {
+    use super::{NoticeAction, NoticeDoes};
 
     #[test]
     fn a_notice_button_belongs_to_its_own_notice() {
-        let file = NoticeFile {
+        let action = NoticeAction {
             for_text: "oxi hit an internal error last time.".into(),
             label: "Open crash log",
-            path: "crash.log".into(),
-            reveal: false,
+            does: NoticeDoes::Open("crash.log".into()),
         };
         assert_eq!(
-            NoticeFile::for_notice(Some(&file), "oxi hit an internal error last time."),
-            Some(file.clone())
+            NoticeAction::for_notice(Some(&action), "oxi hit an internal error last time."),
+            Some(action.clone())
         );
         assert_eq!(
-            NoticeFile::for_notice(Some(&file), "Could not switch project."),
+            NoticeAction::for_notice(Some(&action), "Could not switch project."),
             None
         );
-        assert_eq!(NoticeFile::for_notice(None, "anything"), None);
+        assert_eq!(NoticeAction::for_notice(None, "anything"), None);
     }
 }

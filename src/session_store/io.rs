@@ -735,15 +735,13 @@ mod tests {
             rotated_at: 1_766_300_000,
         };
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "New chapter".into(),
             messages: vec![ChatMessage::user("hi", &[])],
             config: None,
             session_file: None,
             messages_loaded: true,
-            input_text: String::new(),
-            pending_images: Vec::new(),
-            pending_texts: Vec::new(),
             modified: SystemTime::now(),
             chars_per_token: None,
             agent_context: None,

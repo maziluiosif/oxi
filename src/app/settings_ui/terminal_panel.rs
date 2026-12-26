@@ -25,7 +25,7 @@ impl OxiApp {
                     ui,
                     "windows_terminal",
                     "Shell",
-                    Some("Used the next time the terminal starts."),
+                    Some("For new and restarted terminals. The open ones keep theirs."),
                     &labels,
                     selected,
                 );
@@ -35,9 +35,6 @@ impl OxiApp {
                     .filter(|terminal| *terminal != current)
                 {
                     self.conv.settings.windows_terminal = terminal;
-                    // Ensure the next opened/restarted panel uses the selected shell.
-                    self.terminals.clear();
-                    self.active_terminal = 0;
                 }
             }
 

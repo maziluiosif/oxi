@@ -173,16 +173,19 @@ fn render_plan_ready_actions(ui: &mut Ui, editing_prompt: bool) -> (bool, bool) 
 }
 
 impl OxiApp {
-    pub(super) fn plan_mode_on(&self) -> bool {
-        self.run_state(self.active_session_key())
-            .is_some_and(|r| r.plan_mode)
+    pub(super) fn plan_mode_on(&self, key: SessionKey) -> bool {
+        match self.run_state(key) {
+            Some(run) => run.plan_mode,
+            // Not opened since launch: what it will start with.
+            None => key != self.active_session_key() && self.starts_in_plan_mode(key),
+        }
     }
 
     /// Plan mode switch next to the attach button: a map glyph while off, an accent "Plan"
     /// chip while on. Plan mode keeps the agent read-only and asks for a plan; it stays on for
     /// the chat until switched off (click, Shift+Tab in the composer, or `/plan`).
-    pub(super) fn render_plan_toggle(&mut self, ui: &mut Ui) {
-        let on = self.plan_mode_on();
+    pub(super) fn render_plan_toggle(&mut self, ui: &mut Ui, key: SessionKey) {
+        let on = self.plan_mode_on(key);
         let hover = if on {
             "Plan mode is on: the agent only investigates (read-only tools) and proposes a plan \
              you can implement in one click. Click, press Shift+Tab or send /plan to turn it off."
@@ -195,7 +198,7 @@ impl OxiApp {
             egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, "Plan mode")
         });
         if resp.clicked() {
-            self.toggle_plan_mode();
+            self.act_in(key, Self::toggle_plan_mode);
         }
     }
 
@@ -206,7 +209,7 @@ impl OxiApp {
         run.plan_mode = !run.plan_mode;
         let on = run.plan_mode;
         self.save_settings_quietly();
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         crate::ui::chrome::show_toast(
             &self.conv.git_ctx,
             if on {
@@ -218,13 +221,12 @@ impl OxiApp {
     }
 
     /// After a plan-mode answer: offer to implement it (turns plan mode off and sends the go).
-    pub(super) fn render_plan_ready_bar(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(super) fn render_plan_ready_bar(&mut self, ui: &mut Ui, key: SessionKey) {
         let Some(run) = self.run_state(key) else {
             return;
         };
         let last_is_answer = self
-            .active_session()
+            .session_by_key(key)
             .messages
             .last()
             .is_some_and(|m| m.role == MsgRole::Assistant && !m.streaming);
@@ -236,39 +238,39 @@ impl OxiApp {
             return;
         }
         let (implement, dismiss) =
-            render_plan_ready_actions(ui, self.conv.composer.editing_last_prompt.is_some());
+            render_plan_ready_actions(ui, self.composer(key).editing_last_prompt.is_some());
         if dismiss {
             self.run_state_mut(key).last_turn_planned = false;
         }
         if implement {
-            let run = self.run_state_mut(key);
-            run.plan_mode = false;
-            run.last_turn_planned = false;
-            self.save_settings_quietly();
-            let draft = std::mem::take(&mut self.conv.composer.input);
-            self.conv.composer.input = if draft.trim().is_empty() {
-                "Implement the plan above.".to_string()
-            } else {
-                format!("Implement the plan above. {}", draft.trim())
-            };
-            self.send_message();
+            self.act_in(key, Self::implement_plan);
         }
     }
 
-    pub(super) fn render_task_panel(&mut self, ui: &mut Ui, server: Option<&str>) {
-        if self
-            .active_run_state()
-            .is_some_and(|run| run.progress_hidden)
-        {
+    /// Turn plan mode off in the current chat and send the go, with what is written after it.
+    fn implement_plan(&mut self) {
+        let run = self.run_state_mut(self.active_session_key());
+        run.plan_mode = false;
+        run.last_turn_planned = false;
+        self.save_settings_quietly();
+        let input = &mut self.current_composer_mut().input;
+        *input = match input.trim() {
+            "" => "Implement the plan above.".to_string(),
+            draft => format!("Implement the plan above. {draft}"),
+        };
+        self.send_message();
+    }
+
+    pub(super) fn render_task_panel(&mut self, ui: &mut Ui, key: SessionKey, server: Option<&str>) {
+        if self.run_state(key).is_some_and(|run| run.progress_hidden) {
             return;
         }
-        let running = self.active_waiting_response();
-        let todos = visible_todos(&self.active_session().messages, running).unwrap_or_default();
+        let running = self.waiting_response(key);
+        let todos = visible_todos(&self.session_by_key(key).messages, running).unwrap_or_default();
         if todos.is_empty() && server.is_none() {
             return;
         }
-        let key = self.active_session_key();
-        let fold_id = Id::new(("composer_tasks_folded", key.workspace_idx, key.session_idx));
+        let fold_id = self.composer_input_id(key).with("tasks_folded");
         let action = progress_row(
             ui,
             fold_id,
@@ -278,7 +280,7 @@ impl OxiApp {
         );
         match action {
             Some(ProgressAction::Hide) => self.run_state_mut(key).progress_hidden = true,
-            Some(ProgressAction::Stop) => self.send_abort(),
+            Some(ProgressAction::Stop) => self.act_in(key, Self::send_abort),
             None => {}
         }
         ui.add_space(COMPOSER_GAP);

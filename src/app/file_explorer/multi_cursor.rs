@@ -2,10 +2,10 @@
 //! Enter, tab stops, whole-line copy with an empty selection.
 //!
 //! egui's `TextEdit` holds one selection, the primary. The others live in
-//! [`DocumentView::extra`] as byte ranges. While there are extras, every key that edits or moves
-//! is taken out of the input and applied here to all selections at once; with a single caret only
-//! typing goes through here (for the pairing and indentation rules) and `TextEdit` keeps moving
-//! the caret itself, so wrapped rows, IME and mouse selection behave as before.
+//! [`DocumentTab::extra`](super::DocumentTab) as byte ranges. While there are extras, every key
+//! that edits or moves is taken out of the input and applied here to all selections at once; with
+//! a single caret only typing goes through here (for the pairing and indentation rules) and
+//! `TextEdit` keeps moving the caret itself, so wrapped rows, IME and mouse selection behave as before.
 //!
 //! The edit functions are pure, over the text and sorted byte selections.
 
@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use eframe::egui::{self, Event, Key, Modifiers};
 
+use super::super::state::EditorDocument;
 use super::editor_text::{byte_index, char_index};
 
 /// One selection, in bytes. `head` is where the caret is; `anchor == head` for a bare caret.
@@ -43,16 +44,21 @@ impl Sel {
     }
 }
 
-/// Per-document editor state that is not text: extra selections, folds, bookmarks.
+/// Tells an open document's editors from any other's, for as long as it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DocumentId(u64);
+
+impl Default for DocumentId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Per-document editor state that is not text and that all its tabs share: folds, bookmarks.
 #[derive(Default)]
 pub(crate) struct DocumentView {
-    /// Selections besides `TextEdit`'s own (the primary), valid for `extra_revision`.
-    pub extra: Vec<Sel>,
-    pub extra_revision: u64,
-    /// The word Cmd+D selected from a bare caret: adding occurrences of it matches whole words.
-    pub whole_word_from: Option<Range<usize>>,
-    /// Whether the current run of Cmd+D presses matches whole words.
-    pub whole_word: bool,
+    pub id: DocumentId,
     /// The text of the last copy/cut of whole lines (empty selection), so pasting it goes in
     /// above the caret's line, like Sublime.
     pub line_clip: Option<String>,
@@ -70,14 +76,8 @@ pub(crate) struct DocumentView {
     pub syntax_override: Option<&'static str>,
     /// Bookmarked logical lines, sorted (Sublime's Cmd+F2 / F2).
     pub bookmarks: Vec<usize>,
-    /// Where an Alt+drag (column selection) started, in galley coordinates.
-    pub column_drag: Option<egui::Vec2>,
-    /// The open word completion list, the buffer's words, and an item clicked in the list.
-    pub completion: Option<super::completion::Completion>,
+    /// The buffer's words, for word completion.
     pub words: super::completion::WordIndex,
-    pub completion_pick: Option<String>,
-    /// Where the text was laid out on screen last frame (for tests that point at text).
-    pub galley_pos: egui::Pos2,
 }
 
 /// All selections, sorted and merged, with the index of the primary.
@@ -926,7 +926,7 @@ pub(crate) fn text_point(
     line: usize,
     column: usize,
 ) -> Option<egui::Pos2> {
-    let galley = document.layout_cache.geometry.as_ref()?;
+    let galley = document.tab.layout_cache.geometry.as_ref()?;
     let start = super::folding::line_start_byte(&document.content, line);
     let byte = document.content[start..]
         .char_indices()
@@ -936,7 +936,7 @@ pub(crate) fn text_point(
         &document.content,
         byte,
     )));
-    Some(rect.center() + document.view.galley_pos.to_vec2())
+    Some(rect.center() + document.tab.galley_pos.to_vec2())
 }
 
 // --- egui wiring -------------------------------------------------------------------------
@@ -1042,14 +1042,19 @@ fn selection_command(
 pub(crate) fn handle_typing(
     ui: &egui::Ui,
     editor_id: egui::Id,
-    content: &mut String,
-    view: &mut DocumentView,
-    revision: u64,
+    document: &mut EditorDocument,
     language: &str,
     chord_k: bool,
 ) -> Option<Typed> {
-    if view.extra_revision != revision {
-        view.extra.clear();
+    let EditorDocument {
+        content,
+        content_revision: revision,
+        view,
+        tab: own,
+        ..
+    } = document;
+    if own.extra_revision != *revision {
+        own.extra.clear();
     }
     if !ui.memory(|memory| memory.has_focus(editor_id)) {
         return None;
@@ -1061,7 +1066,7 @@ pub(crate) fn handle_typing(
         to_byte(content, range.secondary.index.0),
         to_byte(content, range.primary.index.0),
     );
-    let mut selections = Selections::new(primary, &view.extra);
+    let mut selections = Selections::new(primary, &own.extra);
     // IME composition belongs to TextEdit.
     if ui.input(|input| {
         input
@@ -1087,22 +1092,22 @@ pub(crate) fn handle_typing(
             SelectionCommand::AddNext | SelectionCommand::SkipNext
         ) && !multi
         {
-            view.whole_word = view.whole_word_from == Some(selections.primary().range());
+            own.whole_word = own.whole_word_from == Some(selections.primary().range());
         }
         let next = match command {
             SelectionCommand::SelectWord => {
                 let primary = selections.primary();
                 crate::code_nav::identifier_at(content, primary.head).map(|(_, word)| {
-                    view.whole_word_from = Some(word.clone());
+                    own.whole_word_from = Some(word.clone());
                     Selections {
                         sels: vec![Sel::new(word.start, word.end)],
                         primary: 0,
                     }
                 })
             }
-            SelectionCommand::AddNext => add_next_occurrence(content, &selections, view.whole_word),
+            SelectionCommand::AddNext => add_next_occurrence(content, &selections, own.whole_word),
             SelectionCommand::SkipNext => {
-                skip_to_next_occurrence(content, &selections, view.whole_word)
+                skip_to_next_occurrence(content, &selections, own.whole_word)
             }
             SelectionCommand::SelectAll => select_all_occurrences(content, &selections),
             SelectionCommand::SplitLines => Some(split_into_lines(content, &selections)),
@@ -1121,7 +1126,7 @@ pub(crate) fn handle_typing(
             matches!(event, Event::Key { key: Key::Z | Key::Y, pressed: true, modifiers, .. } if modifiers.command)
         })
     }) {
-        view.extra.clear();
+        own.extra.clear();
         return None;
     }
 
@@ -1271,7 +1276,7 @@ pub(crate) fn handle_typing(
             egui::text::CCursor::new(head),
         )));
     state.store(ui.ctx(), editor_id);
-    view.extra = selections.extra();
+    own.extra = selections.extra();
     Some(Typed {
         caret: head,
         edited,
