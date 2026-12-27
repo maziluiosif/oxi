@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.68.0] - 2026-12-27
+
+### Added
+- Stream server Chromium session to remote browser tabs
+
+
 ## [1.67.0] - 2026-12-27
 
 ### Added
@@ -2133,7 +2139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/maziluiosif/oxi/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/maziluiosif/oxi/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/maziluiosif/oxi/compare/v1.65.1...v1.66.0
 [1.65.1]: https://github.com/maziluiosif/oxi/compare/v1.65.0...v1.65.1
