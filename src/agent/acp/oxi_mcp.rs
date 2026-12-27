@@ -57,7 +57,9 @@ pub(super) fn server_spec(
         env.push((CHAT_ENV.to_string(), chat.to_json().to_string()));
     }
     // Only pin child MCP servers to a bridge hosted by *this* process (the GUI). Headless/daemon
-    // processes start children in local mode so they do not silently block on a hidden desktop GUI.
+    // processes start children in local mode so they do not silently block on a hidden desktop GUI,
+    // while passing the daemon's own loopback bridge as fallback so server-side ACP browser calls
+    // stay inside the daemon's shared Chromium session (visible to remote browser tabs).
     if let Some(ep) = crate::browser::ipc::active_endpoint() {
         env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
         env.push((crate::browser::ipc::BRIDGE_TOKEN_ENV.to_string(), ep.token));
@@ -66,6 +68,16 @@ pub(super) fn server_spec(
             crate::browser::ipc::LOCAL_MODE_ENV.to_string(),
             "1".to_string(),
         ));
+        if let Some(ep) = crate::browser::ipc::daemon_endpoint() {
+            env.push((
+                crate::browser::ipc::DAEMON_BRIDGE_URL_ENV.to_string(),
+                ep.url,
+            ));
+            env.push((
+                crate::browser::ipc::DAEMON_BRIDGE_TOKEN_ENV.to_string(),
+                ep.token,
+            ));
+        }
     }
     Some(ServerSpec {
         command: exe.to_string_lossy().into_owned(),

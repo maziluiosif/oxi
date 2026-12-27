@@ -200,7 +200,7 @@ fn a_task_shares_its_chat_with_the_user() {
 /// A server whose chats run [`FAKE_AGENT`], with settings pinned so it stays, and the
 /// workspace `name` its chats run in. A test that runs a turn holds `quota::TEST_LOCK`: others
 /// give this provider a process-wide cooldown, and the turn would go to a real one.
-fn fake_agent_server(tx: Sender<Input>, name: &str) -> (Server, String) {
+pub(super) fn fake_agent_server(tx: Sender<Input>, name: &str) -> (Server, String) {
     crate::secrets::use_mock_store();
     let root = crate::app_dirs::test_root().join(name);
     std::fs::create_dir_all(&root).unwrap();

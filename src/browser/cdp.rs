@@ -17,7 +17,7 @@ const MAX_CONSOLE_ENTRIES: usize = 200;
 const MAX_NETWORK_ERRORS: usize = 100;
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleEntry {
     pub level: String,
     pub text: String,
@@ -26,7 +26,7 @@ pub struct ConsoleEntry {
     pub timestamp_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkError {
     pub url: String,
     pub method: String,
@@ -201,14 +201,19 @@ impl CdpSession {
     }
 
     /// Stream frames as the page changes (`Page.startScreencast`). Calling it again restarts
-    /// the stream with the new size.
-    pub(crate) async fn start_screencast(&self, max_w: u32, max_h: u32) -> Result<(), String> {
+    /// the stream with the new size and JPEG quality.
+    pub(crate) async fn start_screencast(
+        &self,
+        max_w: u32,
+        max_h: u32,
+        quality: u8,
+    ) -> Result<(), String> {
         self.stop_screencast().await;
         self.send(
             "Page.startScreencast",
             json!({
                 "format": "jpeg",
-                "quality": 75,
+                "quality": quality.clamp(30, 95),
                 "maxWidth": max_w,
                 "maxHeight": max_h,
                 "everyNthFrame": 1,

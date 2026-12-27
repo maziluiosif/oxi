@@ -21,8 +21,16 @@ use super::{BrowserManager, cdp, discovery, wait_for_ready_state};
 const DRIVEN_FOR: Duration = Duration::from_secs(8);
 /// How long after a page's connection ends the browser's own may still end with it.
 const BROWSER_END_WAIT: Duration = Duration::from_secs(1);
-/// How long the browser gets to save cookies and quit before it is killed.
+/// How long the browser gets to save cookies and quit before SIGTERM / kill.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+const SIGTERM_WAIT: Duration = Duration::from_millis(1500);
+const LOCAL_SCREENCAST_QUALITY: u8 = 75;
+const REMOTE_SCREENCAST_QUALITY: u8 = 65;
+const REMOTE_SCREENCAST_MAX_W: u32 = 1280;
+const REMOTE_SCREENCAST_MAX_H: u32 = 800;
+const LOCAL_SNAPSHOT_QUALITY: u8 = 80;
+const REMOTE_SNAPSHOT_QUALITY: u8 = 65;
 
 pub(super) struct CdpPage {
     target_id: String,
@@ -94,9 +102,9 @@ impl CdpPage {
             .await;
     }
 
-    async fn start_stream(&self, (width, height): (u32, u32)) {
+    async fn start_stream(&self, (width, height): (u32, u32), quality: u8) {
         let started = self
-            .while_navigating(|| self.session.start_screencast(width, height))
+            .while_navigating(|| self.session.start_screencast(width, height, quality))
             .await;
         if let Err(e) = started {
             // Not fatal: the periodic refresh falls back to screenshots.
@@ -123,13 +131,13 @@ impl CdpPage {
 
     /// Start or stop the frame stream to match whether anyone is watching the page. Without
     /// `draws`, nobody can see the frames: the page is only kept rendering.
-    async fn sync_stream(&self, size: (u32, u32), draws: bool) {
+    pub(super) async fn sync_stream(&self, size: (u32, u32), quality: u8, draws: bool) {
         let mut on = self.stream.lock().await;
         let wanted = self.is_watched();
         if wanted && !*on {
             self.keep_visible(true).await;
             if draws {
-                self.start_stream(size).await;
+                self.start_stream(size, quality).await;
             }
         } else if !wanted && *on {
             self.session.stop_screencast().await;
@@ -138,11 +146,11 @@ impl CdpPage {
         *on = wanted;
     }
 
-    pub(super) async fn resize(&self, size: (u32, u32)) {
+    pub(super) async fn resize(&self, size: (u32, u32), quality: u8) {
         let on = self.stream.lock().await;
         self.set_metrics(size).await;
         if *on {
-            self.start_stream(size).await;
+            self.start_stream(size, quality).await;
         }
     }
 
@@ -176,20 +184,19 @@ impl CdpPage {
             .ok()
     }
 
-    async fn capture_frame(&self) -> Option<FrameImage> {
+    async fn capture_jpeg(&self, quality: u8) -> Option<Vec<u8>> {
         let shot = self
             .session
             .send_with_timeout(
                 "Page.captureScreenshot",
-                json!({"format": "jpeg", "quality": 80}),
+                json!({"format": "jpeg", "quality": quality}),
                 Duration::from_secs(8),
             )
             .await
             .ok()?;
-        let bytes = base64::engine::general_purpose::STANDARD
+        base64::engine::general_purpose::STANDARD
             .decode(shot["data"].as_str()?)
-            .ok()?;
-        decode_frame(&bytes)
+            .ok()
     }
 }
 
@@ -218,10 +225,44 @@ impl Drop for Chromium {
     fn drop(&mut self) {
         self.browser.close();
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child_gracefully(&mut child, Duration::from_secs(1));
         }
     }
+}
+
+/// Wait briefly for `child` to exit on its own.
+fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) if Instant::now() >= deadline => return false,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
+/// Send `SIGTERM` (on Unix) so Chromium can flush cookies and session storage before falling back
+/// to a hard kill.
+pub(super) fn terminate_child_gracefully(child: &mut Child, sigterm_wait: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        if pid > 1 {
+            // SAFETY: delivering SIGTERM to a child process we own.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            if wait_for_child_exit(child, sigterm_wait) {
+                return;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = sigterm_wait;
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Chromium {
@@ -238,19 +279,24 @@ impl Chromium {
         !exited && self.browser.is_alive()
     }
 
-    /// Ask the browser to quit, so it saves recent cookies and logins; `drop` kills it if it
-    /// doesn't.
+    /// Ask the browser to quit via `Browser.close`, then fall back to `SIGTERM` (Unix) before
+    /// `kill` so cookies and logins are flushed to disk.
     async fn quit(mut self) {
         let _ = self
             .browser
             .send_with_timeout("Browser.close", json!({}), Duration::from_secs(1))
             .await;
-        let deadline = Instant::now() + QUIT_WAIT;
-        while let Some(child) = self.child.as_mut()
-            && matches!(child.try_wait(), Ok(None))
-            && Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Some(mut child) = self.child.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                if !wait_for_child_exit(&mut child, QUIT_WAIT) {
+                    #[cfg(unix)]
+                    let wait = SIGTERM_WAIT;
+                    #[cfg(not(unix))]
+                    let wait = Duration::ZERO;
+                    terminate_child_gracefully(&mut child, wait);
+                }
+            })
+            .await;
         }
     }
 }
@@ -358,11 +404,13 @@ impl BrowserManager {
                     status.running = true;
                     status.binary_name = Some(name);
                     *engine = Some(chromium);
+                    self.has_engine.store(true, Ordering::Release);
                 }
                 Err(e) => status.last_error = Some(e),
             }
             drop(status);
             self.request_repaint();
+            self.notify_state_changed();
         }
         match engine {
             Some(engine) => Ok(engine),
@@ -492,9 +540,20 @@ impl BrowserManager {
             let Some(bytes) = frames.borrow_and_update().clone() else {
                 continue;
             };
-            let decoded = tokio::task::spawn_blocking(move || decode_frame(&bytes)).await;
-            if let Ok(Some(frame)) = decoded {
-                self.publish_frame(&page, frame);
+            let needs_decode = cfg!(test) || self.has_ui();
+            if needs_decode {
+                let for_decode = Arc::clone(&bytes);
+                let decoded = tokio::task::spawn_blocking(move || decode_frame(&for_decode)).await;
+                if let Ok(Some(frame)) = decoded {
+                    let seq = self.publish_frame(&page, frame);
+                    if self.should_publish_remote_frame(&page.id) {
+                        self.publish_remote_jpeg(bytes, seq);
+                    }
+                }
+            } else if self.should_publish_remote_frame(&page.id) {
+                let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                page.state().frame_seq = seq;
+                self.publish_remote_jpeg(bytes, seq);
             }
         }
         // A page that closed is reported by the browser (`Target.targetDestroyed`). When the
@@ -506,7 +565,7 @@ impl BrowserManager {
         }
     }
 
-    fn publish_frame(&self, page: &Page, frame: FrameImage) {
+    fn publish_frame(&self, page: &Page, frame: FrameImage) -> u64 {
         let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut state = page.state();
@@ -514,6 +573,7 @@ impl BrowserManager {
             state.frame_seq = seq;
         }
         self.request_repaint();
+        seq
     }
 
     /// Follow pages that open, change or close without being asked to by oxi.
@@ -615,12 +675,15 @@ impl BrowserManager {
     }
 
     fn chromium_stopped(&self) {
+        self.has_engine.store(false, Ordering::Release);
         {
             let mut status = self.status();
             status.running = false;
             status.binary_name = None;
         }
+        let _ = self.remote_jpeg_tx.send(None);
         self.request_repaint();
+        self.notify_state_changed();
     }
 
     async fn stop_chromium_if_idle(&self) {
@@ -647,6 +710,21 @@ impl BrowserManager {
         self.chromium_stopped();
     }
 
+    pub(super) fn screencast_params(&self, page: &Page) -> ((u32, u32), u8) {
+        let (w, h) = page.viewport();
+        if self.has_ui() || cfg!(test) {
+            ((w, h), LOCAL_SCREENCAST_QUALITY)
+        } else {
+            (
+                (
+                    w.min(REMOTE_SCREENCAST_MAX_W),
+                    h.min(REMOTE_SCREENCAST_MAX_H),
+                ),
+                REMOTE_SCREENCAST_QUALITY,
+            )
+        }
+    }
+
     /// Tell the engine which pages are on screen. Only these, and pages being driven, stream
     /// frames. Cheap enough to call every frame.
     pub fn set_shown(self: &Arc<Self>, shown: &[PageId]) {
@@ -660,9 +738,10 @@ impl BrowserManager {
                 continue;
             };
             let draws = self.draws_pages();
+            let (size, quality) = self.screencast_params(&page);
             rt.spawn(async move {
                 let Some(cdp) = page.chromium() else { return };
-                cdp.sync_stream(page.viewport(), draws).await;
+                cdp.sync_stream(size, quality, draws).await;
             });
         }
     }
@@ -686,14 +765,15 @@ impl BrowserManager {
         }
         let page = Arc::clone(page);
         let draws = self.draws_pages();
+        let (size, quality) = self.screencast_params(&page);
         tokio::spawn(async move {
             let Some(cdp) = page.chromium() else { return };
-            cdp.sync_stream(page.viewport(), draws).await;
+            cdp.sync_stream(size, quality, draws).await;
             while cdp.is_driven() && !page.is_closed() {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             cdp.drive_watched.store(false, Ordering::Release);
-            cdp.sync_stream(page.viewport(), draws).await;
+            cdp.sync_stream(size, quality, draws).await;
         });
     }
 
@@ -773,15 +853,31 @@ impl BrowserManager {
                 }
             }
         }
-        if capture
-            && self.draws_pages()
-            && cdp.is_watched()
-            && !cdp.session.streaming()
-            && let Some(frame) = cdp.capture_frame().await
-        {
-            self.publish_frame(page, frame);
+        if capture && self.draws_pages() && cdp.is_watched() && !cdp.session.streaming() {
+            let needs_decode = cfg!(test) || self.has_ui();
+            let quality = if needs_decode {
+                LOCAL_SNAPSHOT_QUALITY
+            } else {
+                REMOTE_SNAPSHOT_QUALITY
+            };
+            if let Some(bytes) = cdp.capture_jpeg(quality).await {
+                let bytes = Arc::new(bytes);
+                if needs_decode {
+                    if let Some(frame) = decode_frame(&bytes) {
+                        let seq = self.publish_frame(page, frame);
+                        if self.should_publish_remote_frame(&page.id) {
+                            self.publish_remote_jpeg(bytes, seq);
+                        }
+                    }
+                } else if self.should_publish_remote_frame(&page.id) {
+                    let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    page.state().frame_seq = seq;
+                    self.publish_remote_jpeg(bytes, seq);
+                }
+            }
         }
         self.request_repaint();
+        self.notify_state_changed();
     }
 }
 
@@ -810,7 +906,7 @@ pub(super) async fn navigate_session(sess: &cdp::CdpSession, url: &str) -> Resul
     Ok(())
 }
 
-fn decode_frame(bytes: &[u8]) -> Option<FrameImage> {
+pub(crate) fn decode_frame(bytes: &[u8]) -> Option<FrameImage> {
     let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(FrameImage {

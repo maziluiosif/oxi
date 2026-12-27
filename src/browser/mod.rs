@@ -44,8 +44,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::settings::BrowserBackend;
 pub use cdp::{ConsoleEntry, NetworkError};
+pub(crate) use chromium::decode_frame;
 pub(crate) use page::Page;
-pub use page::{AgentBrowserActivity, PageId, PageInfo, PageSnapshot, Popup};
+pub use page::{AgentBrowserActivity, FrameImage, PageId, PageInfo, PageSnapshot, Popup};
 use page::{PageBackend, PageState};
 pub(crate) use selection::Selection;
 pub use user_input::{KeyStroke, UserInput};
@@ -66,6 +67,11 @@ pub struct EngineStatus {
     /// Why the engine could not start or open a page.
     pub last_error: Option<String>,
 }
+
+pub(crate) type RemoteJpegFrame = (u64, Arc<Vec<u8>>);
+pub(crate) type RemoteJpegRx = tokio::sync::watch::Receiver<Option<RemoteJpegFrame>>;
+type ActivityListener = Arc<dyn Fn(String) + Send + Sync>;
+type StateListener = Arc<dyn Fn() + Send + Sync>;
 
 pub struct BrowserManager {
     /// The Chromium process. Held only while it starts, stops or gains a page, never during a
@@ -89,6 +95,13 @@ pub struct BrowserManager {
     pub(crate) agents: agent_pages::AgentPages,
     /// The app has a window, and it isn't minimized.
     gui_window_visible: AtomicBool,
+    remote_streaming: AtomicBool,
+    has_engine: AtomicBool,
+    remote_page: Mutex<Option<PageId>>,
+    remote_jpeg_tx: tokio::sync::watch::Sender<Option<RemoteJpegFrame>>,
+    remote_jpeg_rx: RemoteJpegRx,
+    activity_listener: Mutex<Option<ActivityListener>>,
+    state_listener: Mutex<Option<StateListener>>,
     repaint_ctx: Mutex<Option<eframe::egui::Context>>,
     #[cfg(test)]
     fake_chromium: Option<(u16, String)>,
@@ -106,6 +119,7 @@ impl BrowserManager {
     }
 
     fn new() -> Self {
+        let (remote_jpeg_tx, remote_jpeg_rx) = tokio::sync::watch::channel(None);
         Self {
             engine: AsyncMutex::new(None),
             status: Mutex::new(EngineStatus::default()),
@@ -121,6 +135,13 @@ impl BrowserManager {
             frame_seq: AtomicU64::new(0),
             agents: agent_pages::AgentPages::default(),
             gui_window_visible: AtomicBool::new(false),
+            remote_streaming: AtomicBool::new(false),
+            has_engine: AtomicBool::new(false),
+            remote_page: Mutex::new(None),
+            remote_jpeg_tx,
+            remote_jpeg_rx,
+            activity_listener: Mutex::new(None),
+            state_listener: Mutex::new(None),
             repaint_ctx: Mutex::new(None),
             #[cfg(test)]
             fake_chromium: None,
@@ -240,9 +261,184 @@ impl BrowserManager {
             .is_some()
     }
 
-    /// Whether pages can be seen here. A headless or MCP process needs no pictures of them.
+    /// Whether pages can be seen here or streamed to a remote browser tab client.
     fn draws_pages(&self) -> bool {
-        cfg!(test) || self.has_ui()
+        cfg!(test) || self.has_ui() || self.is_remote_streaming()
+    }
+
+    pub(crate) fn is_remote_streaming(&self) -> bool {
+        self.remote_streaming.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_running_engine(&self) -> bool {
+        self.has_engine.load(Ordering::Acquire) || !self.page_list().is_empty()
+    }
+
+    pub(crate) fn set_remote_listeners(
+        &self,
+        on_activity: ActivityListener,
+        on_state: StateListener,
+    ) {
+        *self
+            .activity_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(on_activity);
+        *self
+            .state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(on_state);
+    }
+
+    pub(crate) fn clear_remote_listeners(&self) {
+        *self
+            .activity_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn remote_frames(&self) -> RemoteJpegRx {
+        self.remote_jpeg_rx.clone()
+    }
+
+    pub(crate) fn latest_remote_frame(&self) -> Option<RemoteJpegFrame> {
+        self.remote_jpeg_rx.borrow().clone()
+    }
+
+    fn publish_remote_jpeg(&self, bytes: Arc<Vec<u8>>, seq: u64) {
+        let _ = self.remote_jpeg_tx.send(Some((seq, bytes)));
+    }
+
+    pub(crate) fn notify_state_changed(&self) {
+        if let Some(cb) = self
+            .state_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            cb();
+        }
+    }
+
+    pub(crate) fn active_remote_page_id(&self) -> Option<PageId> {
+        let pages = self.page_list();
+        let selected = self
+            .remote_page
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(id) = selected
+            && pages.iter().any(|p| p.id == id)
+        {
+            return Some(id);
+        }
+        pages.last().map(|p| p.id.clone())
+    }
+
+    pub(crate) fn should_publish_remote_frame(&self, id: &PageId) -> bool {
+        self.is_remote_streaming() && self.active_remote_page_id().as_ref() == Some(id)
+    }
+
+    pub(crate) fn select_remote_page(self: &Arc<Self>, id: &PageId) -> Result<(), String> {
+        if self.page(id).is_err() {
+            return Err(no_such_page(id));
+        }
+        *self.remote_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+        let _ = self.remote_jpeg_tx.send(None);
+        if self.is_remote_streaming() {
+            self.set_shown(std::slice::from_ref(id));
+            self.request_frame_refresh(id);
+        }
+        self.notify_state_changed();
+        Ok(())
+    }
+
+    pub(crate) fn set_remote_streaming(self: &Arc<Self>, active: bool) {
+        let prev = self.remote_streaming.swap(active, Ordering::AcqRel);
+        if prev == active {
+            return;
+        }
+        if active {
+            if let Some(id) = self.active_remote_page_id() {
+                self.set_shown(std::slice::from_ref(&id));
+                self.request_frame_refresh(&id);
+            }
+        } else if !self.has_ui() {
+            self.set_shown(&[]);
+        }
+    }
+
+    pub(crate) async fn poll_remote_fallback_frame(self: &Arc<Self>) {
+        if !self.is_remote_streaming() {
+            return;
+        }
+        if let Some(id) = self.active_remote_page_id()
+            && let Ok(page) = self.page(&id)
+            && page.chromium().is_some_and(|cdp| !cdp.session.streaming())
+        {
+            self.refresh_chromium_page(&page, true).await;
+        }
+    }
+
+    pub(crate) fn remote_browser_state(&self) -> crate::remote::protocol::RemoteBrowserState {
+        let status = self.engine_status();
+        let active_id = self.active_remote_page_id();
+        let pages = self.pages();
+        let tabs = pages
+            .iter()
+            .map(|p| crate::remote::protocol::RemoteBrowserTabInfo {
+                id: p.id.to_string(),
+                title: if p.title.is_empty() {
+                    p.url.clone()
+                } else {
+                    p.title.clone()
+                },
+                url: p.url.clone(),
+                active: active_id.as_ref() == Some(&p.id),
+                error_count: p.error_count,
+                agent_active: p.agent_active,
+            })
+            .collect();
+        let (vp_w, vp_h) = self.default_viewport();
+        let active_snap = active_id.as_ref().and_then(|id| self.page_snapshot(id));
+        let active_title = active_id
+            .as_ref()
+            .and_then(|id| pages.iter().find(|p| &p.id == id))
+            .map(|p| p.title.clone())
+            .unwrap_or_default();
+        let mut state = crate::remote::protocol::RemoteBrowserState {
+            running: status.running || !pages.is_empty(),
+            starting: status.starting,
+            binary_name: status.binary_name,
+            detected_binary: status.detected_binary,
+            viewport_w: vp_w,
+            viewport_h: vp_h,
+            tabs,
+            active_tab_id: active_id.map(|id| id.to_string()),
+            last_error: status.last_error,
+            title: active_title,
+            ..Default::default()
+        };
+        if let Some(snap) = active_snap {
+            state.url = snap.url;
+            state.can_go_back = snap.can_go_back;
+            state.can_go_forward = snap.can_go_forward;
+            state.viewport_w = snap.viewport_w;
+            state.viewport_h = snap.viewport_h;
+            state.frame_seq = snap.frame_seq;
+            state.console_logs = snap.console_logs;
+            state.network_errors = snap.network_errors;
+            state.error_count = snap.error_count;
+            state.agent_activity = snap.agent_activity.map(|a| a.label);
+            if snap.last_error.is_some() {
+                state.last_error = snap.last_error;
+            }
+        }
+        state
     }
 
     /// Every frame: whether the window can be seen. Agents of other processes only send their
@@ -383,13 +579,26 @@ impl BrowserManager {
 
     /// An agent's call in the page starts, or with `running` false has just ended.
     pub(crate) fn note_agent_activity(&self, id: &PageId, label: impl Into<String>, running: bool) {
+        let label = label.into();
         if let Ok(page) = self.page(id) {
             page.state().agent_activity = Some(AgentBrowserActivity {
-                label: label.into(),
+                label: label.clone(),
                 running,
                 updated_at: Instant::now(),
             });
+            *self.remote_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
             self.request_repaint();
+            if running
+                && let Some(cb) = self
+                    .activity_listener
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .cloned()
+            {
+                cb(label);
+            }
+            self.notify_state_changed();
         }
     }
 
@@ -1088,7 +1297,8 @@ impl BrowserManager {
                 let mut state = page.state();
                 (state.viewport_w, state.viewport_h) = size;
             }
-            cdp.resize(size).await;
+            let (sc_size, quality) = self.screencast_params(&page);
+            cdp.resize(sc_size, quality).await;
             self.refresh_chromium_page(&page, true).await;
         }
         Ok(())
@@ -1719,6 +1929,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 401);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_child_gracefully_sends_sigterm_before_kill() {
+        let marker = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-sigterm", "txt");
+        let script = format!(
+            "trap 'echo got_sigterm > \"{}\"; exit 0' TERM; while true; do sleep 0.1; done",
+            marker.display()
+        );
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .spawn()
+            .expect("spawn dummy child");
+        std::thread::sleep(Duration::from_millis(120));
+        chromium::terminate_child_gracefully(&mut child, Duration::from_secs(2));
+        let got = std::fs::read_to_string(&marker).unwrap_or_default();
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(got.trim(), "got_sigterm");
+    }
+
+    #[test]
+    fn remote_browser_state_and_page_selection_work() {
+        let mgr = BrowserManager::new();
+        let state = mgr.remote_browser_state();
+        assert!(!state.running);
+        assert!(state.viewport_w > 0 && state.viewport_h > 0);
+        assert!(state.tabs.is_empty());
     }
 
     /// Wait for something the engine does in the background.
