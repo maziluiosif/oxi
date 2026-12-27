@@ -23,6 +23,7 @@ mod keys;
 mod native;
 mod pages;
 mod placing;
+mod remote;
 mod view;
 mod viewport;
 
@@ -58,6 +59,8 @@ pub(crate) struct BrowserTabs {
     /// Where folders really are, looked up once each: agents of the background server name
     /// their worktree that way.
     real_folders: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// State for browser tabs backed by a remote server's Chromium CDP session.
+    pub(crate) remote: remote::RemoteTabView,
 }
 
 #[derive(Default)]
@@ -90,6 +93,7 @@ impl BrowserTabs {
             waiting_popups: Vec::new(),
             drawn: Vec::new(),
             real_folders: RefCell::default(),
+            remote: remote::RemoteTabView::default(),
         }
     }
 
@@ -151,6 +155,19 @@ impl OxiApp {
     pub(crate) fn open_browser_url(&mut self, url: &str) {
         let url = url.trim();
         let url = (!url.is_empty()).then(|| url.to_owned());
+        if let Some(host) = self.browser_remote_host().map(str::to_string)
+            && !self.browser_tabs.remote.prefer_local
+            && self.remote_browser_supported(&host) == Some(true)
+        {
+            self.open_browser_tab(None, self.page_place());
+            if let Some(u) = url {
+                self.remote_browser_action(
+                    &host,
+                    serde_json::json!({"action": "navigate", "url": u}),
+                );
+            }
+            return;
+        }
         self.open_browser_tab(url, self.page_place());
     }
 
@@ -241,6 +258,7 @@ impl OxiApp {
         self.place_popups();
         self.follow_pages(ctx);
         self.follow_capture(ctx);
+        self.sync_remote_browser_subscription(ctx);
         self.tell_agents();
     }
 }

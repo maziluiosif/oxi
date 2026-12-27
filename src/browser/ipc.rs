@@ -24,6 +24,11 @@ use super::chat_identity::ChatIdentity;
 
 pub const BRIDGE_URL_ENV: &str = "OXI_BROWSER_BRIDGE_URL";
 pub const BRIDGE_TOKEN_ENV: &str = "OXI_BROWSER_BRIDGE_TOKEN";
+/// Loopback bridge hosted by `oxi headless --daemon` (never written to `browser.endpoint`, so
+/// it never shadows a local GUI). Child `oxi acp-todo-mcp` processes fall back to it when no
+/// visible local GUI accepts the call, keeping all server-side browser calls inside the daemon.
+pub const DAEMON_BRIDGE_URL_ENV: &str = "OXI_BROWSER_DAEMON_URL";
+pub const DAEMON_BRIDGE_TOKEN_ENV: &str = "OXI_BROWSER_DAEMON_TOKEN";
 /// Marker env passed to `oxi acp-todo-mcp` when no GUI bridge is active yet (e.g. headless/SSH
 /// daemon mode), enabling browser tools with dynamic GUI discovery + local headless fallback.
 pub const LOCAL_MODE_ENV: &str = "OXI_BROWSER_LOCAL";
@@ -38,6 +43,7 @@ pub(crate) struct BridgeEndpoint {
 }
 
 static ENDPOINT: OnceLock<BridgeEndpoint> = OnceLock::new();
+static DAEMON_ENDPOINT: OnceLock<BridgeEndpoint> = OnceLock::new();
 static LAST_ADVERTISED_GUI_VISIBLE: AtomicBool = AtomicBool::new(false);
 static HAS_ADVERTISED_GUI_VISIBLE: AtomicBool = AtomicBool::new(false);
 
@@ -156,12 +162,22 @@ pub(crate) fn cleanup_endpoint_file() {
     cleanup_endpoint_file_at(&endpoint_file_path(), std::process::id());
 }
 
-/// Start the in-app localhost bridge (once per GUI process) and return its URL + token.
-pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
-    if let Some(ep) = ENDPOINT.get() {
+/// Start an in-process localhost bridge for `oxi headless --daemon` without publishing
+/// `browser.endpoint` to disk, so it never shadows a desktop GUI running on the same machine.
+pub(crate) fn ensure_started_daemon() -> Option<BridgeEndpoint> {
+    if let Some(ep) = DAEMON_ENDPOINT.get() {
         return Some(ep.clone());
     }
-    let rt = crate::runtime::runtime().ok()?;
+    let _ = crate::runtime::runtime().ok()?;
+    let (ep, listener, token) = bind_bridge()?;
+    if DAEMON_ENDPOINT.set(ep.clone()).is_err() {
+        return DAEMON_ENDPOINT.get().cloned();
+    }
+    spawn_bridge_accept_loop(listener, token);
+    Some(ep)
+}
+
+fn bind_bridge() -> Option<(BridgeEndpoint, std::net::TcpListener, String)> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     std_listener.set_nonblocking(true).ok()?;
     let addr = std_listener.local_addr().ok()?;
@@ -173,6 +189,36 @@ pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
         url: format!("http://{addr}/tool"),
         token: token.clone(),
     };
+    Some((endpoint, std_listener, token))
+}
+
+fn spawn_bridge_accept_loop(std_listener: std::net::TcpListener, token: String) {
+    let Ok(rt) = crate::runtime::runtime() else {
+        return;
+    };
+    rt.spawn(async move {
+        let Ok(listener) = TcpListener::from_std(std_listener) else {
+            return;
+        };
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let expected_token = token.clone();
+            tokio::spawn(async move {
+                let _ = handle_connection(&mut stream, &expected_token).await;
+            });
+        }
+    });
+}
+
+/// Start the in-app localhost bridge (once per GUI process) and return its URL + token.
+pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
+    if let Some(ep) = ENDPOINT.get() {
+        return Some(ep.clone());
+    }
+    let _ = crate::runtime::runtime().ok()?;
+    let (endpoint, std_listener, token) = bind_bridge()?;
 
     if ENDPOINT.set(endpoint.clone()).is_err() {
         return ENDPOINT.get().cloned();
@@ -193,21 +239,7 @@ pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
         }
     }
 
-    rt.spawn(async move {
-        let Ok(listener) = TcpListener::from_std(std_listener) else {
-            return;
-        };
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                continue;
-            };
-            let expected_token = token.clone();
-            tokio::spawn(async move {
-                let _ = handle_connection(&mut stream, &expected_token).await;
-            });
-        }
-    });
-
+    spawn_bridge_accept_loop(std_listener, token);
     Some(endpoint)
 }
 
@@ -220,9 +252,14 @@ pub(crate) fn askpass_url(ep: &BridgeEndpoint) -> Option<String> {
     Some(format!("{base}{}", crate::askpass::BRIDGE_PATH))
 }
 
-/// Active bridge endpoint if this process started it.
+/// Active GUI bridge endpoint if this process started it.
 pub(crate) fn active_endpoint() -> Option<BridgeEndpoint> {
     ENDPOINT.get().cloned()
+}
+
+/// Active daemon-local bridge endpoint if this headless process started it.
+pub(crate) fn daemon_endpoint() -> Option<BridgeEndpoint> {
+    DAEMON_ENDPOINT.get().cloned()
 }
 
 /// This process's own bridge, otherwise a running Oxi GUI's from
@@ -382,31 +419,55 @@ pub(crate) fn try_call_remote(
         }
     }
 
-    // 2. If this process IS the GUI bridge host, execute directly in-process.
-    if ENDPOINT.get().is_some() {
+    // 2. If this process IS the GUI or daemon bridge host, execute directly in-process.
+    if ENDPOINT.get().is_some() || DAEMON_ENDPOINT.get().is_some() {
         return None;
     }
 
-    // 3. Separate process (e.g. `oxi headless --daemon` or `oxi acp-todo-mcp` started without GUI):
-    //    when LOCAL_MODE_ENV is set, only route to a persisted GUI endpoint that explicitly
-    //    advertises a visible window, and ask the bridge to confirm before executing.
+    // 3. Separate process (e.g. `oxi acp-todo-mcp` started by the daemon):
+    //    when LOCAL_MODE_ENV is set, first try a persisted GUI endpoint that explicitly
+    //    advertises a visible window, then fall back to the daemon's own loopback bridge so
+    //    remote viewers always see the daemon's shared Chromium session.
     let local_mode = std::env::var_os(LOCAL_MODE_ENV).is_some();
-    let entry = read_persisted_entry()?;
-    if local_mode && !should_forward_in_local_mode(&entry) {
-        return None;
-    }
-    if unplaced_chats().iter().any(|(c, _)| c.as_ref() == chat) {
-        return None;
-    }
-    match post_tool(&entry.endpoint, chat, name, args, local_mode, true) {
-        Ok(res) => Some(res),
-        Err(ForwardError::Unplaced) => {
-            unplaced_chats().push((chat.cloned(), Instant::now()));
-            None
+    if let Some(entry) = read_persisted_entry()
+        && (!local_mode || should_forward_in_local_mode(&entry))
+        && !unplaced_chats().iter().any(|(c, _)| c.as_ref() == chat)
+    {
+        match post_tool(&entry.endpoint, chat, name, args, local_mode, true) {
+            Ok(res) => return Some(res),
+            Err(ForwardError::Unplaced) => {
+                unplaced_chats().push((chat.cloned(), Instant::now()));
+            }
+            Err(ForwardError::FallbackLocal | ForwardError::Unreachable) => {}
+            Err(ForwardError::Protocol(e)) => return Some(Err(e)),
         }
-        Err(ForwardError::FallbackLocal | ForwardError::Unreachable) => None,
-        Err(ForwardError::Protocol(e)) => Some(Err(e)),
     }
+
+    if let Some(daemon_ep) = read_daemon_endpoint_from_env() {
+        match post_tool(&daemon_ep, chat, name, args, false, false) {
+            Ok(res) => return Some(res),
+            Err(
+                ForwardError::FallbackLocal | ForwardError::Unreachable | ForwardError::Unplaced,
+            ) => {}
+            Err(ForwardError::Protocol(e)) => return Some(Err(e)),
+        }
+    }
+    None
+}
+
+fn parse_daemon_endpoint(url: &str, token: &str) -> Option<BridgeEndpoint> {
+    let url = url.trim().to_string();
+    let token = token.trim().to_string();
+    if url.is_empty() || token.is_empty() || !is_loopback_url(&url) {
+        return None;
+    }
+    Some(BridgeEndpoint { url, token })
+}
+
+fn read_daemon_endpoint_from_env() -> Option<BridgeEndpoint> {
+    let url = std::env::var(DAEMON_BRIDGE_URL_ENV).ok()?;
+    let token = std::env::var(DAEMON_BRIDGE_TOKEN_ENV).ok()?;
+    parse_daemon_endpoint(&url, &token)
 }
 
 async fn handle_connection(
@@ -734,5 +795,30 @@ mod tests {
         .unwrap();
         assert!(read_endpoint_file_at(&path).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_endpoint_parser_accepts_only_loopback_with_token() {
+        let ok = parse_daemon_endpoint("http://127.0.0.1:41234/tool", "abc").unwrap();
+        assert_eq!(ok.url, "http://127.0.0.1:41234/tool");
+        assert_eq!(ok.token, "abc");
+        assert!(parse_daemon_endpoint("http://127.0.0.1:41234/tool", "  ").is_none());
+        assert!(parse_daemon_endpoint("https://remote.example/tool", "abc").is_none());
+    }
+
+    #[tokio::test]
+    async fn daemon_bridge_binds_loopback_and_rejects_unauthorized() {
+        let ep = ensure_started_daemon().expect("daemon bridge should bind");
+        assert!(is_loopback_url(&ep.url));
+        assert!(daemon_endpoint().is_some());
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(&ep.url)
+            .bearer_auth("wrong")
+            .json(&json!({"name": "browser_snapshot", "arguments": {}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 401);
     }
 }

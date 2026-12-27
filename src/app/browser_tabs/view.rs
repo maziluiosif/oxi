@@ -51,6 +51,7 @@ enum Ask {
     BrowserSettings,
     AddToChat(Result<ChatContent, String>),
     AddScreenshot,
+    UseRemote,
 }
 
 impl PageView {
@@ -88,6 +89,10 @@ impl OxiApp {
     /// Draws browser tab `tab` of the active worktree into the rest of `ui`.
     pub(crate) fn render_browser_tab(&mut self, ui: &mut Ui, tab: TabId) {
         let root = self.layout_root(self.conv.active_workspace);
+        if let Some(host) = self.remote_host_for_tab(&root) {
+            self.render_remote_browser_tab(ui, &root, tab, &host);
+            return;
+        }
         let at = (root.clone(), tab);
         let frame = ui.ctx().cumulative_frame_nr();
         let entry = self.browser_tabs.entry(&root, tab);
@@ -185,6 +190,7 @@ impl OxiApp {
             }
             Some(Ask::AddToChat(content)) => self.add_to_chat(ui.ctx(), content),
             Some(Ask::AddScreenshot) => self.add_page_screenshot_to_chat(ui.ctx(), tab),
+            Some(Ask::UseRemote) => self.browser_tabs.remote.prefer_local = false,
             None => {}
         }
     }
@@ -248,6 +254,13 @@ impl Page<'_> {
                         } else {
                             ask = Some(Ask::Load(self.url.clone()));
                         }
+                    }
+                    if crate::remote::host_of(&self.at.0.to_string_lossy()).is_some()
+                        && crate::ui::chrome::mini_button(ui, "Server")
+                            .on_hover_text("Switch back to the server's live browser session")
+                            .clicked()
+                    {
+                        ask = Some(Ask::UseRemote);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let hint = "Open in system browser";

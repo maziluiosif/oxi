@@ -108,6 +108,10 @@ pub(super) enum Asked {
         link: crate::model::ChapterLink,
         host: String,
     },
+    /// `browser.subscribe` / `browser.state` / `browser.action` reply for a remote server.
+    BrowserState {
+        host: String,
+    },
     /// Shown as a sidebar notice when it fails.
     Action(&'static str),
 }
@@ -313,9 +317,58 @@ pub(crate) struct RemoteState {
     /// Each server's assistant, by host; none for a server too old to have one.
     pub(super) hub: super::assistant::HubState,
     pub(crate) assistants: HashMap<String, super::assistant::AssistantInfo>,
+    /// Per-host cached remote browser state and decoded frame slot.
+    pub(crate) browser: HashMap<String, RemoteBrowserCache>,
     /// Last `assistant.get` error per host, so the UI can distinguish an older server
     /// (`unknown method: assistant.get`) from an offline or still-loading hub.
     pub(crate) assistant_errors: HashMap<String, String>,
+}
+
+/// Decoded remote JPEG frame posted by a background worker thread.
+pub(crate) type DecodedRemoteFrame = (u64, Arc<crate::browser::FrameImage>);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RemoteBrowserCache {
+    pub state: crate::remote::protocol::RemoteBrowserState,
+    pub activity_at: Option<std::time::Instant>,
+    pub decoded_frame: Option<Arc<crate::browser::FrameImage>>,
+    pub decoded_seq: u64,
+    pub unsupported: bool,
+    pub frame_slot: Arc<Mutex<Option<DecodedRemoteFrame>>>,
+}
+
+impl RemoteBrowserCache {
+    pub(crate) fn apply_state(&mut self, state: crate::remote::protocol::RemoteBrowserState) {
+        if state.agent_activity.is_some() && state.agent_activity != self.state.agent_activity {
+            self.activity_at = Some(std::time::Instant::now());
+        } else if state.agent_activity.is_none() {
+            self.activity_at = None;
+        }
+        self.state = state;
+    }
+
+    pub(crate) fn absorb_decoded_frame(&mut self) {
+        let taken = self
+            .frame_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some((seq, frame)) = taken
+            && seq >= self.decoded_seq
+        {
+            self.decoded_seq = seq;
+            self.decoded_frame = Some(frame);
+        }
+    }
+
+    pub(crate) fn current_activity(&self) -> Option<&str> {
+        match (&self.state.agent_activity, self.activity_at) {
+            (Some(label), Some(ts)) if ts.elapsed() <= Duration::from_secs(8) => {
+                Some(label.as_str())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// [`RemoteState::computer_use`] key of the machine running the app (and the local daemon host key).
@@ -380,6 +433,7 @@ impl Default for RemoteState {
             awaited_chat: None,
             hub: Default::default(),
             assistants: HashMap::new(),
+            browser: HashMap::new(),
             assistant_errors: HashMap::new(),
         }
     }
@@ -1144,6 +1198,9 @@ impl OxiApp {
                         q.refreshing = false;
                         q.pending_fallback.clear();
                     }
+                    if self.browser_tabs.remote.subscribed_host.as_deref() == Some(host) {
+                        self.browser_tabs.remote.subscribed_host = None;
+                    }
                     if let Some(cache) = self.remote.settings.get_mut(host) {
                         cache.fetching = false;
                         if cache.status != RemoteSettingsStatus::Ready {
@@ -1346,6 +1403,29 @@ impl OxiApp {
                     && !text.is_empty()
                 {
                     self.notify_composer(text);
+                }
+            }
+            "browser_activity" => {
+                if let Some(label) = params["label"].as_str()
+                    && !label.is_empty()
+                {
+                    let entry = self.remote.browser.entry(host.to_string()).or_default();
+                    entry.state.agent_activity = Some(label.to_string());
+                    entry.activity_at = Some(std::time::Instant::now());
+                    self.reveal_remote_browser_for_activity(host);
+                }
+            }
+            "browser_state" => {
+                if let Ok(state) = serde_json::from_value(params["state"].clone()) {
+                    let entry = self.remote.browser.entry(host.to_string()).or_default();
+                    entry.unsupported = false;
+                    entry.apply_state(state);
+                }
+            }
+            "browser_frame" => {
+                if let Some(b64) = params["jpeg_b64"].as_str() {
+                    let seq = params["seq"].as_u64().unwrap_or(0);
+                    self.queue_remote_browser_frame_decode(host, seq, b64);
                 }
             }
             "settings_changed" if host != LOCAL_MACHINE => {
@@ -1742,6 +1822,32 @@ impl OxiApp {
                     }
                 }
             }
+            Asked::BrowserState { host } => match result {
+                Ok(val) => {
+                    let entry = self.remote.browser.entry(host.clone()).or_default();
+                    entry.unsupported = false;
+                    if let Ok(state) = serde_json::from_value(val["state"].clone()) {
+                        entry.apply_state(state);
+                    }
+                    if let Some(b64) = val["jpeg_b64"].as_str() {
+                        let seq = val["frame_seq"].as_u64().unwrap_or(entry.state.frame_seq);
+                        self.queue_remote_browser_frame_decode(&host, seq, b64);
+                    }
+                    if let Some(msg) = val["message"].as_str()
+                        && !msg.is_empty()
+                    {
+                        self.browser_tabs.remote.notify(msg.to_string());
+                    }
+                }
+                Err(e) => {
+                    let entry = self.remote.browser.entry(host).or_default();
+                    if e.contains("unknown method") {
+                        entry.unsupported = true;
+                    } else {
+                        entry.state.last_error = Some(e);
+                    }
+                }
+            },
             Asked::RemoveProject { root, agreed } => match result {
                 Ok(_) => self.on_project_trashed(&root, agreed),
                 Err(e) => self.conv.sidebar.notice = Some(format!("Could not remove project: {e}")),
@@ -1751,6 +1857,92 @@ impl OxiApp {
                     self.conv.sidebar.notice = Some(format!("{what}: {e}"));
                 }
             }
+        }
+    }
+
+    /// Whether `host`'s `server.info` advertises `remote-browser-1` (`None` while connecting).
+    pub(crate) fn remote_browser_supported(&self, host: &str) -> Option<bool> {
+        if self.remote.browser.get(host).is_some_and(|c| c.unsupported) {
+            return Some(false);
+        }
+        let info = self.remote_server_info(host)?;
+        Some(super::remote_admin::has_feature(
+            &info,
+            protocol::REMOTE_BROWSER_FEATURE,
+        ))
+    }
+
+    pub(crate) fn remote_browser_subscribe(&mut self, host: &str, width: u32, height: u32) {
+        let Some(client) = self.remote.connected(host) else {
+            return;
+        };
+        let pending = client.request(
+            "browser.subscribe",
+            json!({ "width": width, "height": height }),
+        );
+        self.remote.asked.push((
+            Asked::BrowserState {
+                host: host.to_string(),
+            },
+            pending,
+        ));
+    }
+
+    pub(crate) fn remote_browser_unsubscribe(&mut self, host: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            client.notify("browser.unsubscribe", json!({}));
+        }
+    }
+
+    pub(crate) fn remote_browser_action(&mut self, host: &str, params: Value) {
+        let Some(client) = self.remote.connected(host) else {
+            self.remote
+                .browser
+                .entry(host.to_string())
+                .or_default()
+                .state
+                .last_error = Some(format!("Not connected to {host}"));
+            return;
+        };
+        let pending = client.request("browser.action", params);
+        self.remote.asked.push((
+            Asked::BrowserState {
+                host: host.to_string(),
+            },
+            pending,
+        ));
+    }
+
+    fn queue_remote_browser_frame_decode(&mut self, host: &str, seq: u64, jpeg_b64: &str) {
+        let entry = self.remote.browser.entry(host.to_string()).or_default();
+        if seq > 0 && seq <= entry.decoded_seq {
+            return;
+        }
+        let slot = Arc::clone(&entry.frame_slot);
+        let ctx_slot = Arc::clone(&self.remote.ctx);
+        let b64 = jpeg_b64.to_string();
+        if let Ok(rt) = crate::runtime::runtime() {
+            rt.spawn(async move {
+                let decoded = tokio::task::spawn_blocking(move || {
+                    use base64::Engine as _;
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+                    crate::browser::decode_frame(&bytes)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(frame) = decoded {
+                    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let replace = guard.as_ref().is_none_or(|(prev, _)| seq >= *prev);
+                    if replace {
+                        *guard = Some((seq, Arc::new(frame)));
+                    }
+                    drop(guard);
+                    if let Some(ctx) = ctx_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        ctx.request_repaint();
+                    }
+                }
+            });
         }
     }
 
@@ -1815,6 +2007,7 @@ impl OxiApp {
                 | Asked::DelegationsList { host }
                 | Asked::Assistant { host }
                 | Asked::ArchivedChapter { host, .. }
+                | Asked::BrowserState { host }
                 | Asked::Turn { host, .. } => {
                     in_use.insert(host.as_str());
                 }

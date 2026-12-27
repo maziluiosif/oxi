@@ -18,8 +18,64 @@ pub const ADMIN_FEATURE: &str = "server-admin-1";
 /// Announced by servers whose `settings.set_secret` keeps sign-ins made in the app's browser
 /// (`codex_oauth`, `mcp_oauth`). Older ones answer those with "missing parameter: provider".
 pub const OAUTH_SECRETS_FEATURE: &str = "oauth-secrets-1";
+/// Announced by servers that stream their headless Chromium CDP session to the desktop app's
+/// browser tabs (`browser.subscribe`, `browser.unsubscribe`, `browser.state`, `browser.action`).
+pub const REMOTE_BROWSER_FEATURE: &str = "remote-browser-1";
 /// What to tell the user when the server is older than [`OAUTH_SECRETS_FEATURE`].
 pub const OAUTH_SECRETS_OUTDATED: &str = "The oxi on this server is too old to keep a sign-in made in this app. Update it with Update & restart in Settings → Server & phone, then sign in again.";
+
+/// One open page on a remote server's managed browser.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RemoteBrowserTabInfo {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub error_count: usize,
+    #[serde(default)]
+    pub agent_active: bool,
+}
+
+/// Non-pixel snapshot of a server's managed browser state sent to remote browser tab clients.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RemoteBrowserState {
+    pub running: bool,
+    pub starting: bool,
+    #[serde(default)]
+    pub binary_name: Option<String>,
+    #[serde(default)]
+    pub detected_binary: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
+    pub viewport_w: u32,
+    pub viewport_h: u32,
+    #[serde(default)]
+    pub tabs: Vec<RemoteBrowserTabInfo>,
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub console_logs: Vec<crate::browser::ConsoleEntry>,
+    #[serde(default)]
+    pub network_errors: Vec<crate::browser::NetworkError>,
+    #[serde(default)]
+    pub error_count: usize,
+    #[serde(default)]
+    pub agent_activity: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub frame_seq: u64,
+}
 
 /// An agent event as sent to the app. `None` for events that only make sense in the process
 /// running the agent (a command PTY).
@@ -303,5 +359,62 @@ mod tests {
         assert_eq!(back[0].text, "hello");
         assert!(matches!(&back[1].blocks[1], AssistantBlock::Answer(a) if a == "done"));
         assert_eq!(messages_hash(&back), messages_hash(&messages));
+    }
+
+    #[test]
+    fn remote_browser_state_round_trips_and_defaults_missing_fields() {
+        let state = RemoteBrowserState {
+            running: true,
+            starting: false,
+            binary_name: Some("Chromium".into()),
+            detected_binary: Some("Chromium".into()),
+            url: "http://localhost:3000/".into(),
+            title: "App".into(),
+            can_go_back: true,
+            can_go_forward: false,
+            viewport_w: 1280,
+            viewport_h: 800,
+            tabs: vec![RemoteBrowserTabInfo {
+                id: "page-1-1".into(),
+                title: "App".into(),
+                url: "http://localhost:3000/".into(),
+                active: true,
+                error_count: 1,
+                agent_active: true,
+            }],
+            active_tab_id: Some("page-1-1".into()),
+            console_logs: vec![crate::browser::ConsoleEntry {
+                level: "error".into(),
+                text: "boom".into(),
+                url: Some("http://localhost:3000/app.js".into()),
+                line: Some(12),
+                timestamp_ms: 99,
+            }],
+            network_errors: vec![crate::browser::NetworkError {
+                url: "http://localhost:3000/api".into(),
+                method: "GET".into(),
+                status: Some(500),
+                reason: "Internal Server Error".into(),
+                timestamp_ms: 100,
+            }],
+            error_count: 2,
+            agent_activity: Some("Agent opening http://localhost:3000/".into()),
+            last_error: None,
+            frame_seq: 42,
+        };
+        let encoded = serde_json::to_value(&state).unwrap();
+        let decoded: RemoteBrowserState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, state);
+
+        let minimal: RemoteBrowserState = serde_json::from_value(json!({
+            "running": false,
+            "starting": false,
+            "viewport_w": 800,
+            "viewport_h": 600
+        }))
+        .unwrap();
+        assert!(!minimal.running);
+        assert!(minimal.tabs.is_empty());
+        assert_eq!(minimal.frame_seq, 0);
     }
 }

@@ -34,6 +34,7 @@ use crate::session_store;
 use crate::settings::{AppSettings, LlmProviderKind};
 
 mod assistant;
+mod browser;
 pub(crate) mod daemon;
 mod delegation;
 pub mod phone;
@@ -89,6 +90,17 @@ enum Input {
     AgentOptions {
         chat: String,
         options: Vec<AcpConfigOption>,
+    },
+    /// Agent used a `browser_*` tool on this server.
+    BrowserActivity {
+        label: String,
+    },
+    /// Managed browser state changed (URL, tabs, errors, running flag).
+    BrowserStateChanged,
+    /// A coalesced JPEG frame is ready for subscribed remote browser tab clients.
+    BrowserFrame {
+        seq: u64,
+        jpeg: Arc<Vec<u8>>,
     },
     /// Stop serving: a new build was installed and the server restarts into it.
     Exit,
@@ -400,6 +412,8 @@ fn serve(as_daemon: bool) -> i32 {
     if as_daemon {
         log::info!("headless: daemon {} listening", std::process::id());
     }
+    let _ = crate::browser::ipc::ensure_started_daemon();
+    browser::install_listeners(tx.clone());
     let mut server = Server::new(tx, executor, as_daemon);
     server.run(&rx);
     0
@@ -426,6 +440,9 @@ struct Server {
     /// Clients (the oxi app connected over SSH) that take raw agent events instead of the
     /// coalesced message snapshots; see `remote_app`.
     event_clients: std::collections::HashSet<u64>,
+    /// Clients currently viewing this server's managed browser live (`browser.subscribe`).
+    browser_clients: std::collections::HashSet<u64>,
+    remote_browser: browser::RemoteBrowserHub,
     /// Some editor has connected, so the stdio server can stop once none is left.
     had_client: bool,
     daemon: bool,
@@ -492,6 +509,8 @@ impl Server {
             last_flush: Instant::now(),
             clients: HashMap::new(),
             event_clients: Default::default(),
+            browser_clients: Default::default(),
+            remote_browser: browser::RemoteBrowserHub::default(),
             had_client: false,
             daemon,
             exe: daemon::exe_identity(),
@@ -667,6 +686,7 @@ impl Server {
             }
             Input::Disconnected { client } => {
                 self.event_clients.remove(&client);
+                self.remove_browser_client(client);
                 self.voice.remove_client(client);
                 if self.clients.remove(&client).is_some() {
                     log::info!(
@@ -684,6 +704,9 @@ impl Server {
                 let id = chat_id_from_acp(&chat);
                 self.notify("agent_options", json!({"chat": id, "options": options}));
             }
+            Input::BrowserActivity { label } => self.broadcast_browser_activity(&label),
+            Input::BrowserStateChanged => self.broadcast_browser_state(),
+            Input::BrowserFrame { seq, jpeg } => self.broadcast_browser_frame(seq, &jpeg),
             Input::Exit => return false,
         }
         true
@@ -834,10 +857,18 @@ impl Server {
             // The editor is leaving; the daemon carries on for the others and the turns running.
             "shutdown" => {
                 self.reply(to, Ok(Value::Null));
+                self.remove_browser_client(client);
                 self.voice.remove_client(client);
                 self.clients.remove(&client);
                 return true;
             }
+            "browser.subscribe" => Ok(self.browser_subscribe(client, &params)),
+            "browser.unsubscribe" => Ok(self.browser_unsubscribe(client)),
+            "browser.state" => Ok(self.browser_state()),
+            "browser.action" => match self.browser_action(params, to) {
+                Ok(()) => return true,
+                Err(e) => Err(e),
+            },
             "client.features" => Ok(self.client_features(client, &params)),
             "server.info" => Ok(remote_app::server_info()),
             "chat.get" => self.get_chat(&params),
@@ -2689,6 +2720,12 @@ impl Server {
 
     /// Stop running turns, keep what they produced, and let the agent subprocesses go.
     fn shutdown(&mut self) {
+        self.browser_clients.clear();
+        self.remote_browser.sync_streaming(false, &self.tx);
+        crate::browser::BrowserManager::shared().clear_remote_listeners();
+        if crate::browser::BrowserManager::shared().has_running_engine() {
+            crate::browser::BrowserManager::shared().shutdown();
+        }
         for (id, chat) in &mut self.chats {
             if let Some(run) = chat.run.take() {
                 run.cancel.store(true, Ordering::SeqCst);

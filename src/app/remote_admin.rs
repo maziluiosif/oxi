@@ -137,7 +137,7 @@ pub(crate) fn admin_supported(info: &Value) -> bool {
     has_feature(info, protocol::ADMIN_FEATURE)
 }
 
-fn has_feature(info: &Value, feature: &str) -> bool {
+pub(crate) fn has_feature(info: &Value, feature: &str) -> bool {
     info["features"]
         .as_array()
         .is_some_and(|list| list.iter().any(|f| f == feature))
