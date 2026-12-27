@@ -3,6 +3,7 @@
 use super::{ConnState, OxiApp, Pending, str_of};
 use crate::theme::*;
 use crate::ui::chrome;
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, RichText, Ui};
 use serde_json::json;
 
@@ -248,7 +249,7 @@ impl ConnectDialog {
                         .id_salt(("remote_body", online))
                         .max_height(body_height)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                             action = if online {
                                 self.folders(ui, general)
                             } else {
@@ -438,7 +439,7 @@ impl ConnectDialog {
                     .id_salt(("remote_folders", &self.path))
                     .max_height(height)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_in_padding(ui, 6.0, |ui| {
                         if !ready {
                             ui.horizontal(|ui| {
                                 small_spinner(ui);

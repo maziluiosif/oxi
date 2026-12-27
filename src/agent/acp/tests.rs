@@ -587,7 +587,7 @@ fn client_fs_writes_respect_plan_mode_and_session_identity() {
     };
     let mut args = json!({"sessionId":"active", "path":path, "content":"changed"});
     assert_eq!(ctx.write_text_file(&args), Err(PLAN_MODE_REFUSAL.into()));
-    assert_eq!(fs_read_text(&args).unwrap(), "original");
+    assert_eq!(fs_read_text(&ctx.cwd, &args).unwrap(), "original");
     // Plan mode must refuse creation as well as overwriting an existing file.
     args["path"] = json!(dir.join("new.txt"));
     assert!(ctx.write_text_file(&args).is_err());

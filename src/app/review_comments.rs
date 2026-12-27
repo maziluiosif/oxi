@@ -246,12 +246,14 @@ impl OxiApp {
             return;
         }
         self.save_comments();
-        self.conv.composer.pending_texts.push(UserAttachment::Text {
-            name: format!("{ATTACHMENT} ({})", comments.len()),
-            text: format_comments(&comments),
-        });
-        if self.conv.composer.input.trim().is_empty() {
-            self.conv.composer.input = DEFAULT_PROMPT.to_string();
+        self.current_composer_mut()
+            .pending_texts
+            .push(UserAttachment::Text {
+                name: format!("{ATTACHMENT} ({})", comments.len()),
+                text: format_comments(&comments),
+            });
+        if self.current_composer().input.trim().is_empty() {
+            self.current_composer_mut().input = DEFAULT_PROMPT.to_string();
         }
     }
 

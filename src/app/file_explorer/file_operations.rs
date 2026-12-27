@@ -12,8 +12,6 @@ use super::super::{OxiApp, state::FileOperation};
 
 impl OxiApp {
     pub(super) fn start_file_operation(&mut self, operation: FileOperation) {
-        self.conv.explorer.filter.clear();
-        self.conv.explorer.filter_open = false;
         self.conv.editor.file_operation_name = match &operation {
             FileOperation::Rename(path) => path
                 .file_name()
@@ -41,8 +39,7 @@ impl OxiApp {
                 self.conv.explorer.expanded.insert(parent.to_path_buf());
                 directory = parent.parent();
             }
-            self.conv.sidebar.mode = super::super::state::SidebarMode::Explorer;
-            self.conv.sidebar.open = true;
+            self.show_explorer();
         }
         self.conv.editor.file_operation = Some(operation);
         self.conv.editor.focus_file_operation_next_frame = true;
@@ -65,7 +62,6 @@ impl OxiApp {
             &mut self.conv.editor.file_operation_name,
             &mut self.conv.editor.focus_file_operation_next_frame,
             width,
-            false,
         );
         match outcome {
             InlineRenameOutcome::Editing => {}
@@ -132,6 +128,7 @@ impl OxiApp {
                             document.path = destination.join(relative);
                         }
                     }
+                    self.rename_file_tabs(&path, &destination);
                     let expanded_descendants = self
                         .conv
                         .explorer
@@ -222,10 +219,9 @@ impl OxiApp {
     }
 
     fn close_documents_where(&mut self, close: impl Fn(&Path) -> bool) {
-        let editor = &mut self.conv.editor;
-        for index in (0..editor.documents.len()).rev() {
-            if close(&editor.documents[index].path) {
-                editor.remove_document(index);
+        for index in (0..self.conv.editor.documents.len()).rev() {
+            if close(&self.conv.editor.documents[index].path) {
+                self.drop_document(index);
             }
         }
     }

@@ -14,7 +14,6 @@ mod pane;
 mod tests;
 
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -25,51 +24,27 @@ use eframe::egui::{
 
 use crate::git::{GitLineChange, GitLineKind};
 use crate::theme::*;
-use crate::ui::diff_view::{path_title_job, segment, toolbar_icon, toolbar_title};
+use crate::ui::diff_view::{
+    RULER_W, Ruler, RulerMark, path_title_job, segment, toolbar_icon, toolbar_title,
+};
+use crate::ui::scrollbar::LANE;
 
 use super::super::OxiApp;
+use super::EditorPane;
 pub(crate) use decor::{
     Alignment, Change, DiffDecor, LineGeometry, PaneRows, Side, Underlay, ZoneText, apply_gaps,
-    ruler,
 };
 pub(crate) use pane::PaneCache;
 
 const TOOLBAR_H: f32 = 32.0;
-/// Width of the overview ruler that replaces the minimap in diff mode.
-pub(super) const RULER_W: f32 = 12.0;
 /// Below this width two panes are too cramped to read; fall back to the inline layout.
 const MIN_SPLIT_WIDTH: f32 = 640.0;
 
-/// What a document's diff mode compares the document with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DiffSource {
-    /// Unstaged changes: the index against the editable buffer. Stage / Discard per change.
-    WorkTree,
-    /// Staged changes: `HEAD` against the index, read-only. Unstage per change.
-    Staged,
-    /// Changes since a branch's merge base or an agent turn (`turn:<tree>`), against the
-    /// editable buffer. Discard per change.
-    Compare {
-        base: String,
-        old_path: Option<String>,
-    },
-    /// Unsaved edits: the saved file against the buffer. Discard per change.
-    Unsaved,
-}
+// The type lives in the layout module, where it is part of a diff tab's key; its behaviour
+// in the diff editor stays here.
+pub(crate) use crate::app::layout::DiffSource;
 
 impl DiffSource {
-    /// Shown after the file name in the tab: `stats.py (Working Tree)`.
-    pub(crate) fn tab_label(&self) -> String {
-        match self {
-            Self::WorkTree => "Working Tree".to_owned(),
-            Self::Staged => "Staged".to_owned(),
-            Self::Compare { base, .. } => {
-                format!("vs {}", crate::git::checkpoint::base_label(base))
-            }
-            Self::Unsaved => "Unsaved Changes".to_owned(),
-        }
-    }
-
     /// What the diff compares with, for review comments: "the index", "agent turn", a branch.
     pub(crate) fn comparison_label(&self) -> String {
         match self {
@@ -287,6 +262,21 @@ impl DocumentDiff {
         self.base.is_some() && (self.source.editable() || self.staged.is_some())
     }
 
+    /// The whole diff, for what the pointer has to be over to show its scroll bar: `new_side`,
+    /// and the base pane beside it.
+    pub(super) fn area(&self, new_side: Rect) -> Rect {
+        if self.inline {
+            new_side
+        } else {
+            new_side.union(self.frame.old_clip)
+        }
+    }
+
+    /// Brings the change at 0-based `line` (or the first change) into view on the next frame.
+    pub(super) fn reveal_change(&mut self, line: Option<usize>) {
+        self.reveal = Some(line);
+    }
+
     /// Replace the texts; a no-op when nothing changed (Git refreshes re-read them often).
     fn set_texts(&mut self, base: String, staged: Option<String>) {
         let base = base.replace("\r\n", "\n");
@@ -495,6 +485,11 @@ impl DocumentDiff {
     }
 
     #[cfg(test)]
+    pub(crate) fn scrolled(&self) -> f32 {
+        self.scroll_y
+    }
+
+    #[cfg(test)]
     pub(crate) fn frame_new_clip(&self) -> Rect {
         self.frame.new_clip
     }
@@ -597,100 +592,80 @@ pub(crate) fn line_changes(decor: &DiffDecor, line_count: usize) -> Vec<GitLineC
 }
 
 impl OxiApp {
-    /// Show `relative` (a workspace-relative path) as a diff in its editor tab, at the change
-    /// on 0-based `line` (or the first change). Returns false when the file can't be edited as
-    /// text (deleted, binary): callers fall back to the patch view.
+    /// Opens `relative`'s diff against `source` as a permanent diff tab, at the change on 0-based
+    /// `line` (or the first change). Returns whether it shows as an editable diff rather than
+    /// Git's patch (a deleted or binary file, a remote file not open yet).
+    #[cfg(test)]
     pub(crate) fn open_diff_editor(
         &mut self,
         relative: &str,
         source: DiffSource,
         line: Option<usize>,
     ) -> bool {
-        let path = PathBuf::from(&self.active_workspace().root_path).join(relative);
-        // Images get their own diff (old and new picture); other media has nothing to show.
-        let media = super::MediaKind::from_path(&path);
-        if !crate::vfs::is_file(&path) || media.is_some_and(|kind| kind != super::MediaKind::Image)
-        {
-            return false;
-        }
-        let Ok(wanted) = crate::vfs::canonicalize(&path) else {
-            return false;
-        };
-        self.open_editor_file_only(path);
-        let Some(index) = self.conv.editor.active.filter(|&index| {
-            self.conv.editor.documents[index].path == wanted
-                && self.conv.editor.documents[index].media == media
-        }) else {
-            return false;
-        };
-        let document = &mut self.conv.editor.documents[index];
-        match document.diff.as_mut() {
-            Some(diff) if diff.source == source => diff.reveal = Some(line),
-            _ => document.diff = Some(DocumentDiff::new(source, relative.to_owned(), line)),
-        }
-        self.conv.editor.git_full_highlight_path = None;
-        self.conv.editor.markdown_preview_active = false;
-        self.conv.editor.focus_editor_next_frame = true;
-        true
+        self.open_diff_tab(relative, source, line, false);
+        self.patch_in_front().is_none()
+            && self
+                .conv
+                .editor
+                .active_document()
+                .is_some_and(|document| document.tab.diff.is_some())
     }
 
-    /// The file and source of the diff the editor shows, for highlighting it in Git lists.
-    pub(crate) fn active_diff_target(&self) -> Option<(&str, &DiffSource)> {
-        if self.conv.editor.diff_tab_active || self.conv.editor.markdown_preview_active {
-            return None;
+    /// The file and source of the diff in front, for highlighting it in Git lists.
+    pub(crate) fn active_diff_target(&self) -> Option<(String, DiffSource)> {
+        match self.front_tab() {
+            Some((_, crate::app::layout::TabKey::Diff { path, source })) => {
+                Some((self.repo_relative(path), source.clone()))
+            }
+            _ => None,
         }
-        self.conv
-            .editor
-            .active_document()
-            .and_then(|document| document.diff.as_ref())
-            .map(|diff| (diff.relative.as_str(), &diff.source))
     }
 
-    /// Diff mode for the open document `index` (tab menu, gutter markers).
-    pub(crate) fn open_document_diff(&mut self, index: usize, source: DiffSource) {
-        let root = PathBuf::from(&self.active_workspace().root_path);
+    /// A diff of the open document `index` (tab menu, gutter markers): its diff tab, at the
+    /// change on 0-based line `at`, else the caret's when the document is in front.
+    pub(crate) fn open_document_diff(
+        &mut self,
+        index: usize,
+        source: DiffSource,
+        at: Option<usize>,
+    ) {
         let Some(document) = self.conv.editor.documents.get(index) else {
             return;
         };
-        let relative = document
-            .path
-            .strip_prefix(std::fs::canonicalize(&root).unwrap_or(root.clone()))
-            .or_else(|_| document.path.strip_prefix(&root))
-            .unwrap_or(&document.path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let line = self
+        let relative = self.repo_relative(&document.path);
+        let caret = self
             .conv
             .editor
             .active
-            .filter(|active| *active == index)
+            .filter(|active| at.is_none() && *active == index)
             .map(|_| {
                 let document = &self.conv.editor.documents[index];
                 let byte = super::editor_logic::char_index_to_byte(
                     &document.content,
-                    self.conv.editor.navigation_cursor_char,
+                    self.conv.editor.followed.navigation_cursor_char,
                 );
                 document.content[..byte].matches('\n').count()
             });
-        let document = &mut self.conv.editor.documents[index];
-        document.diff = Some(DocumentDiff::new(source, relative, line));
-        self.conv.editor.active = Some(index);
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
-        self.conv.editor.focus_editor_next_frame = true;
+        self.open_diff_tab(&relative, source, at.or(caret), false);
     }
 
+    /// "Close diff, keep editing the file": the file's tab comes to the front and the diff tab
+    /// closes.
     pub(crate) fn close_document_diff(&mut self, index: usize) {
-        if let Some(document) = self.conv.editor.documents.get_mut(index) {
-            document.diff = None;
-            self.conv.editor.focus_editor_next_frame = true;
+        if let Some((tab, crate::app::layout::TabKey::Diff { .. })) = self.front_tab() {
+            self.show_document(index);
+            self.close_tabs(
+                self.conv.active_workspace,
+                crate::app::layout::Command::close(tab),
+            );
         }
+        self.conv.editor.focus_editor_next_frame = true;
     }
 
     /// Where an editor marker click should compare: the Compare tab's base while it drives
     /// the gutter, otherwise the unstaged changes.
     pub(crate) fn gutter_diff_source(&self) -> DiffSource {
-        if self.right_sidebar_git_shown()
+        if self.source_control_shown()
             && self.conv.git_ui.tab == crate::app::git_panel::GitTab::Compare
             && let Some(data) = self
                 .conv
@@ -717,7 +692,7 @@ impl OxiApp {
             return;
         };
         let saved = &document.saved_content;
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let Some(git_base) = diff.source.git_base() else {
@@ -754,9 +729,9 @@ impl OxiApp {
         diff.loading = Some(rx);
     }
 
-    /// The active document in diff mode: toolbar, then the panes.
-    pub(super) fn render_diff_editor(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
+    /// The pane's document in diff mode: toolbar, then both sides.
+    pub(super) fn render_diff_editor(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        let Some(index) = pane.document else {
             return;
         };
         self.poll_document_diff(index);
@@ -774,7 +749,7 @@ impl OxiApp {
         let decor = {
             let document = &mut self.conv.editor.documents[index];
             let revision = document.content_revision;
-            let Some(diff) = document.diff.as_mut() else {
+            let Some(diff) = document.tab.diff.as_mut() else {
                 return;
             };
             diff.inline = inline;
@@ -798,7 +773,7 @@ impl OxiApp {
         );
         toolbar.set_clip_rect(toolbar_rect.intersect(ui.clip_rect()));
         let toolbar_action =
-            self.diff_toolbar(&mut toolbar, index, decor.as_deref(), split_possible);
+            self.diff_toolbar(&mut toolbar, pane, index, decor.as_deref(), split_possible);
         ui.painter().hline(
             full.x_range(),
             toolbar_rect.bottom() - 0.5,
@@ -810,19 +785,22 @@ impl OxiApp {
                 self.close_document_diff(index);
                 return;
             }
-            Some(ToolbarAction::Jump(forward)) => self.jump_to_change(index, forward),
+            Some(ToolbarAction::Jump(forward)) => self.jump_to_change(pane, index, forward),
             Some(ToolbarAction::CommentSelection((start, end), changes)) => {
                 self.comment_on_selection(&ctx, index, start, end, &changes);
             }
             None => {}
         }
-        if let Some(forward) = ui.input_mut(super::editor_body::take_modification_key) {
-            self.jump_to_change(index, forward);
+        if self.conv.editor.follows(pane)
+            && let Some(forward) = ui.input_mut(super::editor_body::take_modification_key)
+        {
+            self.jump_to_change(pane, index, forward);
         }
 
         let Some(decor) = decor else {
             let document = &self.conv.editor.documents[index];
             let message = document
+                .tab
                 .diff
                 .as_ref()
                 .and_then(|diff| diff.error.clone())
@@ -841,6 +819,7 @@ impl OxiApp {
         };
 
         let editable = self.conv.editor.documents[index]
+            .tab
             .diff
             .as_ref()
             .is_some_and(|diff| diff.source.editable());
@@ -856,7 +835,7 @@ impl OxiApp {
 
         // The sides are lined up by how tall their lines are laid out, so the read-only
         // panes are measured before the editor (or the staged pane) lays itself out.
-        if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
+        if let Some(diff) = self.conv.editor.documents[index].tab.diff.as_mut() {
             if let Some(old_rect) = old_rect {
                 let base = diff.base.clone().unwrap_or_default();
                 diff.base_job(&extension, &ctx);
@@ -872,23 +851,28 @@ impl OxiApp {
                 diff.align_staged(ui, &decor);
             }
         }
-        self.reveal_pending_change(index, &decor, body.height());
+        let reveal = self.reveal_pending_change(index, &decor, body.height());
         if editable {
             ui.scope_builder(UiBuilder::new().max_rect(new_rect), |ui| {
-                self.render_editor_body(ui);
+                self.render_editor_body(ui, pane, reveal);
             });
         } else {
             self.render_staged_pane(ui, index, new_rect, &decor, &extension, inline);
         }
         // An edit the editor just laid out has newer changes than `decor`: the base pane and the
         // block buttons go by the ones the alignment (and its spans) were built from.
-        let decor = match self.conv.editor.documents[index].diff.as_ref() {
+        let decor = match self.conv.editor.documents[index].tab.diff.as_ref() {
             Some(diff) => diff.aligned_decor(&decor),
             None => decor,
         };
         if let Some(old_rect) = old_rect {
-            let document = &mut self.conv.editor.documents[index];
-            let Some(diff) = document.diff.as_mut() else {
+            let base_id = ui.id().with("diff_base_pane");
+            let editor = &mut self.conv.editor;
+            let document = &mut editor.documents[index];
+            editor
+                .text_edits
+                .insert(pane::text_id(base_id), document.view.id);
+            let Some(diff) = document.tab.diff.as_mut() else {
                 return;
             };
             let base = diff.base.clone().unwrap_or_default();
@@ -901,7 +885,7 @@ impl OxiApp {
                 ui,
                 old_rect,
                 pane::PaneInput {
-                    id: ui.id().with(("diff_base_pane", index)),
+                    id: base_id,
                     text: &base,
                     text_version: version,
                     job: diff.base_job.as_ref().map(|(_, job)| job),
@@ -935,7 +919,7 @@ impl OxiApp {
                 body.y_range(),
                 Stroke::new(1.0, c_border()),
             );
-        } else if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
+        } else if let Some(diff) = self.conv.editor.documents[index].tab.diff.as_mut() {
             diff.frame.old_spans.clear();
         }
 
@@ -955,7 +939,13 @@ impl OxiApp {
         inline: bool,
     ) {
         let ctx = ui.ctx().clone();
-        let Some(diff) = self.conv.editor.documents[index].diff.as_mut() else {
+        let staged_id = ui.id().with("diff_staged_pane");
+        let editor = &mut self.conv.editor;
+        let document = &mut editor.documents[index];
+        editor
+            .text_edits
+            .insert(pane::text_id(staged_id), document.view.id);
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let staged = diff.staged.clone().unwrap_or_default();
@@ -969,7 +959,7 @@ impl OxiApp {
             ui,
             pane_rect,
             pane::PaneInput {
-                id: ui.id().with(("diff_staged_pane", index)),
+                id: staged_id,
                 text: &staged,
                 text_version: diff.version,
                 job: diff.staged_job.as_ref().map(|(_, job)| job),
@@ -998,68 +988,69 @@ impl OxiApp {
         }
         diff.scroll_y = diff.scroll_y.min(max);
         let content_top = output.clip.top() - diff.scroll_y;
-        let spans: Vec<_> = output
+        let marks: Vec<_> = output
             .spans
             .iter()
             .zip(&decor.changes)
-            .map(|(&(top, bottom), change)| {
-                (
-                    top - content_top,
-                    bottom - content_top,
-                    !change.old_lines.is_empty(),
-                    !change.new_lines.is_empty(),
-                )
+            .map(|(&(top, bottom), change)| RulerMark {
+                top: top - content_top,
+                bottom: bottom - content_top,
+                removed: !change.old_lines.is_empty(),
+                added: !change.new_lines.is_empty(),
             })
             .collect();
         diff.frame.new_spans = output.spans;
         diff.frame.new_clip = output.clip;
-        let ruler_rect = Rect::from_min_max(pos2(pane_rect.right(), rect.top()), rect.max);
-        if let Some(y) = decor::ruler(
-            ui,
-            ruler_rect,
-            &spans,
-            output.content_h,
-            output.viewport_h,
-            diff.scroll_y,
-        ) {
+        let lane = if wrap { 0.0 } else { LANE };
+        let ruler = Ruler {
+            rect: Rect::from_min_max(
+                pos2(pane_rect.right(), rect.top()),
+                rect.max - vec2(0.0, lane),
+            ),
+            area: diff.area(rect),
+            content_h: output.content_h,
+            viewport_h: output.viewport_h,
+            scroll_y: diff.scroll_y,
+        };
+        if let Some(y) = ruler.show(ui, marks) {
             diff.scroll_y = y;
             ui.ctx().request_repaint();
         }
     }
 
-    /// Once the changes are known, bring the requested one into view.
-    fn reveal_pending_change(&mut self, index: usize, decor: &DiffDecor, viewport_h: f32) {
+    /// Once the changes are known, bring the requested one into view: returns where the editor
+    /// goes, for the side it draws.
+    fn reveal_pending_change(
+        &mut self,
+        index: usize,
+        decor: &DiffDecor,
+        viewport_h: f32,
+    ) -> Option<std::ops::Range<usize>> {
         let document = &mut self.conv.editor.documents[index];
-        let Some(diff) = document.diff.as_mut() else {
-            return;
-        };
-        let Some(line) = diff.reveal.take() else {
-            return;
-        };
+        let diff = document.tab.diff.as_mut()?;
+        let line = diff.reveal.take()?;
         let target = line
             .and_then(|line| decor.change_at_new_line(line))
-            .or((!decor.changes.is_empty()).then_some(0));
-        let Some(target) = target else {
-            return;
-        };
+            .or((!decor.changes.is_empty()).then_some(0))?;
         if diff.source.editable() {
             let line = decor.changes[target].new_start;
             let byte = line_start_byte(&document.content, line);
-            self.conv.editor.navigation_target = Some((document.path.clone(), byte..byte));
+            Some(byte..byte)
         } else {
             let top = diff
                 .alignment
                 .change_top(target, &decor.changes[target], &diff.right.lines);
             diff.scroll_y = (top - viewport_h / 3.0).max(0.0);
+            None
         }
     }
 
     /// F7 / Shift+F7: the next or previous change from the caret (or the viewport).
-    fn jump_to_change(&mut self, index: usize, forward: bool) {
-        let caret_char = self.conv.editor.navigation_cursor_char;
+    fn jump_to_change(&mut self, pane: &EditorPane, index: usize, forward: bool) {
+        let caret_char = self.conv.editor.group_editor(pane).navigation_cursor_char;
         let document = &mut self.conv.editor.documents[index];
         let revision = document.content_revision;
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         if diff.source.editable() {
@@ -1111,12 +1102,13 @@ impl OxiApp {
     fn diff_toolbar(
         &mut self,
         ui: &mut Ui,
+        pane: &EditorPane,
         index: usize,
         decor: Option<&DiffDecor>,
         split_possible: bool,
     ) -> Option<ToolbarAction> {
         let mut action = None;
-        let diff = self.conv.editor.documents[index].diff.as_ref()?;
+        let diff = self.conv.editor.documents[index].tab.diff.as_ref()?;
         let path = diff.relative.clone();
         let base_label = diff.source.base_label();
         let editable = diff.source.editable();
@@ -1129,6 +1121,7 @@ impl OxiApp {
             let selection = self
                 .conv
                 .editor
+                .group_editor(pane)
                 .editor_selection_chars
                 .filter(|(start, end)| start < end);
             if let Some(decor) = decor
@@ -1212,7 +1205,7 @@ impl OxiApp {
         changes: &[Change],
     ) {
         let document = &self.conv.editor.documents[index];
-        let Some(diff) = document.diff.as_ref() else {
+        let Some(diff) = document.tab.diff.as_ref() else {
             return;
         };
         let content = &document.content;
@@ -1251,7 +1244,7 @@ impl OxiApp {
         index: usize,
         decor: &DiffDecor,
     ) -> Option<(BlockAction, usize)> {
-        let diff = self.conv.editor.documents[index].diff.as_ref()?;
+        let diff = self.conv.editor.documents[index].tab.diff.as_ref()?;
         let actions = diff.source.actions();
         let pointer = ui.input(|i| i.pointer.hover_pos())?;
         let frame = &diff.frame;
@@ -1316,7 +1309,7 @@ impl OxiApp {
             let response = ui
                 .interact(
                     rect,
-                    ui.id().with(("diff_editor_block", index, change, label)),
+                    ui.id().with(("diff_editor_block", change, label)),
                     Sense::click(),
                 )
                 .on_hover_text(hover);
@@ -1358,7 +1351,7 @@ impl OxiApp {
         let Some(change) = decor.changes.get(change) else {
             return;
         };
-        let Some(diff) = self.conv.editor.documents[index].diff.as_ref() else {
+        let Some(diff) = self.conv.editor.documents[index].tab.diff.as_ref() else {
             return;
         };
         let relative = diff.relative.clone();
@@ -1453,10 +1446,7 @@ impl OxiApp {
         let response = response.on_hover_text("Show change");
         if response.clicked() {
             let source = self.gutter_diff_source();
-            self.open_document_diff(index, source);
-            if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
-                diff.reveal = Some(Some(line));
-            }
+            self.open_document_diff(index, source, Some(line));
         }
     }
 }

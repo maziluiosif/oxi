@@ -202,7 +202,8 @@ pub(super) async fn dispatch(
         let id = v.get("id").cloned().filter(|x| !x.is_null());
         if let Some(id) = id {
             let params = v.get("params").cloned().unwrap_or(Value::Null);
-            handle_agent_request(method, id, params, stdin, prompt_ctx, held).await;
+            let cwd = &commands_key.cwd;
+            handle_agent_request(method, id, params, cwd, stdin, prompt_ctx, held).await;
         } else if method == "elicitation/complete" || method == "$/cancel_request" {
             // The login finished in the browser, or the agent stopped waiting: drop the card.
             let params = &v["params"];
@@ -263,17 +264,19 @@ pub(super) async fn dispatch(
     }
 }
 
-/// Handle an agent→client request (`fs/*`, `session/request_permission`).
+/// Handle an agent→client request (`fs/*`, `session/request_permission`) from an agent working
+/// in `cwd`.
 pub(super) async fn handle_agent_request(
     method: &str,
     id: Value,
     params: Value,
+    cwd: &std::path::Path,
     stdin: &Arc<AsyncMutex<ChildStdin>>,
     prompt_ctx: &Arc<AsyncMutex<Option<PromptCtx>>>,
     held: &super::autonomous::Held,
 ) {
     match method {
-        "fs/read_text_file" => match fs_read_text(&params) {
+        "fs/read_text_file" => match fs_read_text(cwd, &params) {
             Ok(content) => reply_ok(stdin, id, json!({ "content": content })).await,
             Err(e) => reply_err(stdin, id, -32000, &e).await,
         },

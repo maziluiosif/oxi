@@ -5,11 +5,14 @@
 //! into egui's input on the next frame, so the existing handlers decide what it means where focus
 //! is — the same as pressing the keys. The rest run an [`AppAction`] directly.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use eframe::egui::{self, Key, Modifiers};
 
 use super::OxiApp;
+use super::add_to_chat::add_to_chat_label;
+use super::layout::Side;
 use super::state::SettingsTab;
 
 const WEBSITE: &str = "https://maziluiosif.github.io/oxi/";
@@ -37,15 +40,23 @@ pub(crate) enum AppAction {
     ToggleWordWrap,
     ToggleMinimap,
     NewGeneralChat,
+    NewTerminal,
+    NewFile,
     OpenAssistant,
     FreshAssistant,
     ChatSplit,
-    WorktreeSplit,
-    FocusSplitPane,
+    NewWorktreeChat,
+    FocusNextGroup,
+    /// The group that touches the focused one on this side.
+    FocusGroup(Side),
     PreviousUserPrompt,
     NextUserPrompt,
-    ToggleSplitMirror,
-    CloseSplit,
+    ToggleSendToAll,
+    SplitRight,
+    SplitDown,
+    MergeGroups,
+    MergeIntoOtherGroup,
+    MergeAllGroups,
     CloseAllEditorTabs,
     GotoProject,
 }
@@ -77,12 +88,12 @@ pub(crate) enum Scope {
 /// Panels whose menu item shows a check mark while they are open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Panel {
-    Chats,
+    LeftSidebar,
     Explorer,
     Search,
+    RightSidebar,
     SourceControl,
-    Browser,
-    Terminal,
+    History,
     ActivityLog,
     WordWrap,
     Minimap,
@@ -194,7 +205,7 @@ impl Command {
         }
     }
 
-    /// The palette label: `View: Terminal`, or the explicit one.
+    /// The palette label: `View: Go to Terminal`, or the explicit one.
     pub fn title(&self, menu: &str) -> String {
         match self.palette {
             Some(title) => title.to_owned(),
@@ -221,7 +232,7 @@ fn build_menus() -> Vec<MenuSpec> {
     } else {
         (cmd(), Key::H)
     };
-    // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) toggles the terminal.
+    // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) goes to the terminal.
     let terminal = if MAC {
         (ctrl, Key::Backtick)
     } else {
@@ -277,6 +288,19 @@ fn build_menus() -> Vec<MenuSpec> {
     // colliding with Show More/Less of Project (⌥⌘↓ / ↑ on macOS) or Add Caret Above/Below.
     let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
+    // ⌘T. Off macOS, Ctrl+T is Transpose while the editor has focus (and goes to a focused
+    // shell), so the menu runs the action instead of replaying the keys there.
+    let new_terminal = if MAC {
+        keys("New Terminal", cmd(), Key::T)
+    } else {
+        run("New Terminal", NewTerminal)
+    };
+    // ⌥⌘N. Off macOS Ctrl+Alt+N is AltGr+N on some layouts: New File has no keys there.
+    let new_file = if MAC {
+        keys("New File", cmd().plus(Modifiers::ALT), Key::N)
+    } else {
+        run("New File", NewFile)
+    };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
         keys("Go to Line…", ctrl, Key::G)
@@ -305,6 +329,13 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "File",
             entries: vec![
                 c(keys("New Chat", cmd(), Key::N)),
+                c(new_terminal),
+                c(keys(
+                    "New Browser Tab",
+                    cmd_shift().plus(Modifiers::ALT),
+                    Key::B,
+                )),
+                c(new_file),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
                 c(keys_run(
@@ -321,7 +352,9 @@ fn build_menus() -> Vec<MenuSpec> {
                     .palette("Remote: Open a Folder on an SSH Host")),
                 Separator,
                 editor(keys("Save", cmd(), Key::S)),
-                editor(keys("Close Tab", cmd(), Key::W).palette("File: Close Editor Tab")),
+                c(keys("Close Tab", cmd(), Key::W).palette("File: Close Tab")),
+                c(keys("Reopen Closed Tab", cmd_shift(), Key::T)
+                    .palette("File: Reopen Closed Tab")),
                 editor(
                     run("Close All Tabs", CloseAllEditorTabs)
                         .palette("File: Close All Editor Tabs"),
@@ -347,8 +380,8 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(keys("Find", cmd(), Key::F)),
                 editor(keys("Replace", replace.0, replace.1)),
-                editor(keys("Find Next", cmd(), Key::G)),
-                editor(keys("Find Previous", cmd_shift(), Key::G)),
+                c(keys("Find Next", cmd(), Key::G)),
+                c(keys("Find Previous", cmd_shift(), Key::G)),
                 c(keys("Find in Files…", cmd_shift(), Key::F)
                     .palette("Search: Find in Files")
                     .panel(Panel::Search)),
@@ -472,12 +505,6 @@ fn build_menus() -> Vec<MenuSpec> {
                 editor(keys("Move Line Down", move_line, Key::ArrowDown)),
                 editor(keys("Duplicate Line", cmd_shift(), Key::D)),
                 editor(keys("Delete Line", cmd_shift(), Key::K)),
-                Separator,
-                editor(keys(
-                    "Add Selection to Chat",
-                    cmd().plus(Modifiers::ALT),
-                    Key::L,
-                )),
             ],
         },
         MenuSpec {
@@ -488,21 +515,22 @@ fn build_menus() -> Vec<MenuSpec> {
                     ..keys("Command Palette…", cmd_shift(), Key::P)
                 }),
                 Separator,
-                c(keys("Chats", cmd(), Key::B)
-                    .palette("View: Toggle Chats")
-                    .panel(Panel::Chats)),
+                c(keys("Left Sidebar", cmd(), Key::B)
+                    .palette("View: Toggle Left Sidebar")
+                    .panel(Panel::LeftSidebar)),
                 c(keys("Explorer", cmd(), Key::E)
-                    .palette("View: Toggle Explorer")
+                    .palette("View: Show Explorer")
                     .panel(Panel::Explorer)),
+                c(keys("Right Sidebar", cmd().plus(Modifiers::ALT), Key::B)
+                    .palette("View: Toggle Right Sidebar")
+                    .panel(Panel::RightSidebar)),
                 c(keys("Source Control", cmd_shift(), Key::B)
-                    .palette("View: Toggle Source Control")
+                    .palette("View: Show Source Control")
                     .panel(Panel::SourceControl)),
-                c(keys("Browser", cmd().plus(Modifiers::ALT), Key::B)
-                    .palette("View: Toggle Browser")
-                    .panel(Panel::Browser)),
-                c(keys("Terminal", terminal.0, terminal.1)
-                    .palette("View: Toggle Terminal")
-                    .panel(Panel::Terminal)),
+                c(keys("History", cmd_shift(), Key::H)
+                    .palette("View: Show History")
+                    .panel(Panel::History)),
+                c(keys("Go to Terminal", terminal.0, terminal.1)),
                 c(run("Activity Log", ActivityLog)
                     .palette("View: Toggle Activity Log")
                     .panel(Panel::ActivityLog)),
@@ -558,10 +586,14 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "Chat",
             entries: vec![
                 c(run("Attach Files…", AttachImage)),
+                c(
+                    keys(add_to_chat_label(false), cmd().plus(Modifiers::ALT), Key::L)
+                        .palette(add_to_chat_label(false)),
+                ),
                 Separator,
-                c(keys("Next Chat", Modifiers::CTRL, Key::Tab)),
+                c(keys("Next Tab", Modifiers::CTRL, Key::Tab)),
                 c(keys(
-                    "Previous Chat",
+                    "Previous Tab",
                     Modifiers::CTRL.plus(Modifiers::SHIFT),
                     Key::Tab,
                 )),
@@ -584,13 +616,21 @@ fn build_menus() -> Vec<MenuSpec> {
                 }),
                 Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
-                c(run("New Work Tree Chat Side by Side", WorktreeSplit)),
+                c(run("New Work Tree Chat", NewWorktreeChat)),
                 c(Command {
                     shortcut: Some((cmd(), Key::Backslash)),
-                    ..run("Focus Other Split Pane", FocusSplitPane)
+                    ..run("Focus Next Group", FocusNextGroup)
                 }),
-                c(run("Send to Both Split Panes", ToggleSplitMirror)),
-                c(run("Close Split View", CloseSplit)),
+                c(run("Focus Group Left", FocusGroup(Side::Left))),
+                c(run("Focus Group Right", FocusGroup(Side::Right))),
+                c(run("Focus Group Above", FocusGroup(Side::Top))),
+                c(run("Focus Group Below", FocusGroup(Side::Bottom))),
+                c(run("Send to Both", ToggleSendToAll)),
+                c(run("Split Right", SplitRight)),
+                c(run("Split Down", SplitDown)),
+                c(run("Merge Groups", MergeGroups)),
+                c(run("Merge into Other Group", MergeIntoOtherGroup)),
+                c(run("Merge All Groups", MergeAllGroups)),
                 Separator,
                 c(run("Export as Markdown…", ExportChat)),
             ],
@@ -688,20 +728,18 @@ pub(crate) fn shortcut_label(modifiers: Modifiers, key: Key) -> String {
 /// A command picked from the menu or the palette, waiting for its frame.
 pub(crate) struct QueuedAction {
     action: Action,
-    /// Frames to let pass first, so focus can move back to the editor before its keys land.
+    /// Frames to let pass first, so what focus goes back to is drawn with it before its keys land.
     wait: u8,
 }
 
 impl OxiApp {
-    /// Run `action` as if its keys were pressed; editor commands from the palette first give
-    /// focus back to the editor.
-    pub(crate) fn queue_action(&mut self, action: Action, refocus_editor: bool) {
-        if refocus_editor {
-            self.conv.editor.focus_editor_next_frame = true;
-        }
+    /// Run `action` as if its keys were pressed. With `refocusing`, focus is on its way back to
+    /// where the keys should land: the editor only knows its selection, and a terminal that it
+    /// has the keys, once drawn with focus.
+    pub(crate) fn queue_action(&mut self, action: Action, refocusing: bool) {
         self.queued_actions.push(QueuedAction {
             action,
-            wait: if refocus_editor { 2 } else { 0 },
+            wait: if refocusing { 2 } else { 0 },
         });
     }
 
@@ -783,6 +821,25 @@ impl OxiApp {
         self.queued_actions = waiting;
     }
 
+    /// What `command` is called now, for one whose name goes by what is on screen.
+    pub(crate) fn current_label(&self, command: &Command) -> Option<String> {
+        match command.action {
+            Action::Run(AppAction::ToggleSendToAll) => {
+                let chats = self.send_to_all_offered().unwrap_or(2);
+                Some(super::groups::send_to_all::command_label(chats))
+            }
+            _ => None,
+        }
+    }
+
+    /// The palette's `title` for `command`, with what it is called now.
+    pub(crate) fn current_title<'a>(&self, title: &'a str, command: &Command) -> Cow<'a, str> {
+        match self.current_label(command) {
+            Some(label) => title.replace(command.label, &label).into(),
+            None => title.into(),
+        }
+    }
+
     /// Run the app actions picked since the last frame. Called from `logic`.
     pub(crate) fn run_pending_app_actions(&mut self, ctx: &egui::Context) {
         for action in std::mem::take(&mut self.pending_app_actions) {
@@ -792,6 +849,9 @@ impl OxiApp {
 
     fn run_app_action(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
+            // The landing view shows no chat to act on.
+            AppAction::ExportChat | AppAction::AttachImage | AppAction::ToggleSendToAll
+                if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
                 self.open_settings_page();
@@ -805,7 +865,11 @@ impl OxiApp {
                 let scope = super::servers::SettingsScope::Server(self.conv.servers.active.clone());
                 self.open_settings_for(scope);
             }
-            AppAction::ExportChat => self.export_active_session_markdown(),
+            AppAction::ExportChat => {
+                if let Some(key) = self.current_chat_key() {
+                    self.export_chat_markdown(key);
+                }
+            }
             AppAction::AttachImage => self.pick_attachments(),
             AppAction::ActivityLog => super::activity_window::toggle_activity_window(ctx),
             AppAction::GotoLine => {
@@ -825,24 +889,26 @@ impl OxiApp {
             AppAction::ToggleWordWrap => self.toggle_word_wrap(),
             AppAction::ToggleMinimap => self.toggle_minimap(),
             AppAction::NewGeneralChat => self.new_general_chat(),
+            AppAction::NewTerminal => self.open_terminal_tab(),
+            AppAction::NewFile => self.new_untitled_file(),
             AppAction::OpenAssistant => self.open_assistant(),
             AppAction::FreshAssistant => self.start_fresh_assistant(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
-            AppAction::ChatSplit => self.new_chat_split(),
-            AppAction::WorktreeSplit => self.start_worktree_split(),
-            AppAction::FocusSplitPane => self.focus_split_partner(),
+            AppAction::ChatSplit => self.new_chat_beside(),
+            AppAction::NewWorktreeChat => self.new_worktree_chat(),
+            AppAction::FocusNextGroup => self.focus_next_group(),
+            AppAction::FocusGroup(side) => self.focus_group_on(side),
             AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
                 // Only where the transcript shows; never touches editor carets.
-                let diff_shown = self.conv.diff_view.open && self.conv.git.diff.is_some();
-                if !self.conv.settings_page.open
-                    && self.conv.editor.active_document().is_none()
-                    && !diff_shown
-                {
+                if !self.conv.settings_page.open && !self.editor_in_front() {
                     self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
                 }
             }
-            AppAction::ToggleSplitMirror => self.toggle_split_mirror(),
-            AppAction::CloseSplit => self.close_split(),
+            AppAction::ToggleSendToAll => self.toggle_send_to_all(),
+            AppAction::SplitRight => self.split_front_tab(ctx, Side::Right),
+            AppAction::SplitDown => self.split_front_tab(ctx, Side::Bottom),
+            AppAction::MergeGroups | AppAction::MergeAllGroups => self.merge_groups(),
+            AppAction::MergeIntoOtherGroup => self.merge_focused_group(),
             AppAction::GotoProject => self.open_file_picker_with("%"),
         }
     }
@@ -850,15 +916,13 @@ impl OxiApp {
     /// Whether `panel` is showing, for the menu's check marks.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn panel_shown(&self, ctx: &egui::Context, panel: Panel) -> bool {
-        use super::state::SidebarMode;
-        let sidebar = |mode| self.conv.sidebar.open && self.conv.sidebar.mode == mode;
         match panel {
-            Panel::Chats => sidebar(SidebarMode::Chats),
-            Panel::Explorer => sidebar(SidebarMode::Explorer),
-            Panel::Search => sidebar(SidebarMode::Search),
-            Panel::SourceControl => self.right_sidebar_git_shown(),
-            Panel::Browser => self.right_sidebar_browser_shown(),
-            Panel::Terminal => self.conv.terminal_panel.open,
+            Panel::LeftSidebar => self.conv.sidebar.open,
+            Panel::Explorer => self.explorer_shown(),
+            Panel::Search => self.search_shown(),
+            Panel::RightSidebar => self.conv.right_sidebar.open,
+            Panel::SourceControl => self.source_control_shown(),
+            Panel::History => self.history_shown(),
             Panel::ActivityLog => super::activity_window::activity_window_open(ctx),
             Panel::WordWrap => self.conv.settings.editor.word_wrap,
             Panel::Minimap => self.conv.settings.editor.minimap,
@@ -873,13 +937,48 @@ mod tests {
     #[test]
     fn palette_lists_app_and_editor_commands_with_unique_titles() {
         let titles: Vec<_> = palette_commands().iter().map(|(t, _)| t.as_str()).collect();
-        assert!(titles.contains(&"View: Toggle Terminal"));
+        assert!(titles.contains(&"View: Go to Terminal"));
         assert!(titles.contains(&"Edit: Toggle Line Comment"));
         assert!(!titles.iter().any(|t| t.starts_with("Edit: Copy")));
         let mut unique = titles.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), titles.len(), "{titles:?}");
+    }
+
+    #[test]
+    fn the_palette_offers_new_file_with_option_cmd_n_on_mac_only() {
+        let (_, command) = palette_commands()
+            .iter()
+            .find(|(title, _)| title == "File: New File")
+            .expect("listed");
+        if MAC {
+            let keys = (cmd().plus(Modifiers::ALT), Key::N);
+            assert_eq!(command.shortcut, Some(keys));
+            assert_eq!(command.action, Action::Keys(keys.0, keys.1));
+        } else {
+            assert_eq!(command.shortcut, None);
+            assert_eq!(command.action, Action::Run(AppAction::NewFile));
+        }
+    }
+
+    #[test]
+    fn add_to_chat_is_one_command_and_needs_no_open_file() {
+        let commands: Vec<_> = palette_commands()
+            .iter()
+            .filter(|(title, command)| {
+                title.contains("to Chat") && command.label.starts_with("Add")
+            })
+            .collect();
+        let [(title, command)] = commands[..] else {
+            panic!("{} commands", commands.len());
+        };
+        assert_eq!(
+            (title.as_str(), command.label),
+            ("Add to Chat", "Add to Chat")
+        );
+        assert_eq!(command.shortcut, Some((cmd().plus(Modifiers::ALT), Key::L)));
+        assert!(command.scope == Scope::App);
     }
 
     #[test]

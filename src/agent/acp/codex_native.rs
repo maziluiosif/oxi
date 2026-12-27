@@ -419,6 +419,10 @@ pub(super) async fn spawn_conn(
         &mcp_servers,
         Some(&evidence_dir),
         delegation_dir.as_deref(),
+        Some(&crate::browser::chat_identity::ChatIdentity::new(
+            spec.session_key,
+            spec.cwd,
+        )),
     )
     .await?;
 
@@ -1730,6 +1734,7 @@ async fn spawn_codex_process(
     mcp_servers: &[McpServerConfig],
     evidence_dir: Option<&Path>,
     delegation_dir: Option<&Path>,
+    chat: Option<&crate::browser::chat_identity::ChatIdentity>,
 ) -> Result<
     (
         Child,
@@ -1754,7 +1759,7 @@ async fn spawn_codex_process(
     #[cfg(windows)]
     let bin = npm_native.clone().unwrap_or(bin);
     let extra_args: &[String] = words.get(1..).unwrap_or(&[]);
-    let mut args = build_codex_args(extra_args, mcp_servers, evidence_dir, delegation_dir);
+    let mut args = build_codex_args(extra_args, mcp_servers, evidence_dir, delegation_dir, chat);
     let mut cmd = Command::new(&bin);
     cmd.args(&mut args);
     cmd.current_dir(cwd);

@@ -601,6 +601,45 @@ pub fn c_warning_fg() -> Color32 {
     }
 }
 
+// Agent status glyphs on chat tabs and sidebar rows: one colour per status, the same everywhere.
+
+/// A working agent: the amber spinner, and the activity icon of one still monitoring.
+pub fn c_agent_working() -> Color32 {
+    if active_palette().dark_base {
+        Color32::from_rgb(0xe8, 0xb4, 0x4c)
+    } else {
+        Color32::from_rgb(0xb0, 0x76, 0x08)
+    }
+}
+
+/// An agent waiting on the user: the orange "?".
+pub fn c_agent_question() -> Color32 {
+    if active_palette().dark_base {
+        Color32::from_rgb(0xf5, 0x8a, 0x3c)
+    } else {
+        Color32::from_rgb(0xc9, 0x58, 0x10)
+    }
+}
+
+/// An agent whose last turn failed: the red dot.
+pub fn c_agent_failed() -> Color32 {
+    c_danger()
+}
+
+/// An agent whose last turn the user stopped: the grey dot.
+pub fn c_agent_stopped() -> Color32 {
+    c_text_faint()
+}
+
+/// An agent whose last turn finished: the emerald dot.
+pub fn c_agent_done() -> Color32 {
+    if active_palette().dark_base {
+        Color32::from_rgb(0x34, 0xd3, 0x99)
+    } else {
+        Color32::from_rgb(0x05, 0x96, 0x69)
+    }
+}
+
 /// Error banner background (danger tint on the panel).
 pub fn c_error_bg() -> Color32 {
     tint_on_panels(c_danger(), 40)

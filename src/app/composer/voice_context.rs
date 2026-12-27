@@ -16,11 +16,13 @@ pub(super) fn mic_width(recording: bool, width: f32, budget: f32) -> f32 {
 }
 
 impl OxiApp {
-    pub(super) fn render_mic_button(&mut self, ui: &mut Ui, width: f32) {
+    pub(super) fn render_mic_button(&mut self, ui: &mut Ui, key: SessionKey, width: f32) {
+        // There is one microphone, and only the current chat can have it.
+        let current = key == self.active_session_key();
         let voice = &mut self.conv.voice_ui;
         let rounding = CornerRadius::same((MIC_DIAM * 0.5) as u8);
         let time = ui.input(|i| i.time);
-        if voice.transcribing {
+        if current && voice.transcribing {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(MIC_DIAM, MIC_DIAM), Sense::hover());
             ui.painter().rect_filled(rect, rounding, c_bg_elevated_2());
@@ -29,7 +31,7 @@ impl OxiApp {
             return;
         }
 
-        let mic = if voice.recording {
+        let mic = if current && voice.recording {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(width, MIC_DIAM), Sense::click());
             let listening = voice.meter.is_some();
@@ -145,8 +147,10 @@ impl OxiApp {
             ))
         };
         if mic.clicked() {
-            self.toggle_dictation();
-            self.conv.composer.focus_next_frame = true;
+            self.act_in(key, |app| {
+                app.toggle_dictation();
+                app.conv.composers.focus_next_frame = true;
+            });
         }
     }
 
@@ -214,9 +218,10 @@ impl OxiApp {
     }
 
     fn start_voice_segment(&mut self, backend: crate::settings::DictationBackend) {
+        let input = self.current_composer().input.clone();
         let voice = &mut self.conv.voice_ui;
         voice.error = None;
-        voice.last_input.clone_from(&self.conv.composer.input);
+        voice.last_input = input;
         voice.live_base = (backend == crate::settings::DictationBackend::Claude)
             .then(|| voice.last_input.clone());
         voice.results = Some(
@@ -234,7 +239,7 @@ impl OxiApp {
             self.voice.cancel();
         }
         if std::mem::take(&mut voice.send_when_done) {
-            self.conv.composer.alternate_send = false;
+            self.conv.composers.alternate_send = false;
         }
         voice.owner = None;
         voice.recording = false;
@@ -259,7 +264,8 @@ impl OxiApp {
             self.cancel_dictation();
             return;
         }
-        let input = &self.conv.composer.input;
+        let chat = self.active_session().chat_id;
+        let input = &self.conv.composers.chat(chat).input;
         if input == &voice.last_input {
             return;
         }
@@ -295,10 +301,17 @@ impl OxiApp {
                 }
                 Ok(VoiceMsg::ModelLoading) => {}
                 Ok(VoiceMsg::LiveTranscript(text)) => {
+                    let chat = self.active_session().chat_id;
                     let voice = &mut self.conv.voice_ui;
                     if let Some(base) = &voice.live_base {
                         voice.last_input = join_dictation(base, &text);
-                        replace_transcript(ctx, &mut self.conv.composer.input, &voice.last_input);
+                        let input = &mut self.conv.composers.chat_mut(chat).input;
+                        replace_transcript(
+                            ctx,
+                            composers::input_id(chat),
+                            input,
+                            &voice.last_input,
+                        );
                     }
                 }
                 Ok(VoiceMsg::StreamFailed(e)) => {
@@ -320,14 +333,20 @@ impl OxiApp {
                     self.cancel_dictation();
                     match result {
                         Ok(text) => {
-                            let input = &mut self.conv.composer.input;
+                            let chat = self.active_session().chat_id;
+                            let input = &mut self.conv.composers.chat_mut(chat).input;
                             // An empty final pass after live text heard nothing new: keep (and
                             // send) what the user saw instead of falling back to the text from
                             // before the dictation, which lost whole messages.
                             if !(text.trim().is_empty() && base.is_some()) {
                                 let final_text =
                                     join_dictation(base.as_deref().unwrap_or(input), text.trim());
-                                replace_transcript(ctx, input, &final_text);
+                                replace_transcript(
+                                    ctx,
+                                    composers::input_id(chat),
+                                    input,
+                                    &final_text,
+                                );
                             }
                             self.conv.voice_ui.error = None;
                         }
@@ -339,10 +358,10 @@ impl OxiApp {
                             self.conv.voice_ui.error = Some(e);
                         }
                     }
-                    if send && self.composer_has_message() {
+                    if send && self.composer_has_message(self.active_session_key()) {
                         self.send_message();
                     } else if requested {
-                        self.conv.composer.alternate_send = false;
+                        self.conv.composers.alternate_send = false;
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -357,10 +376,9 @@ impl OxiApp {
 
     pub(crate) fn estimated_active_context_chars(&self) -> usize {
         let key = self.active_session_key();
-        let current_input = self.conv.composer.input.len()
+        let current_input = self.current_composer().input.len()
             + self
-                .conv
-                .composer
+                .current_composer()
                 .pending_images
                 .iter()
                 .map(|(_, data)| data.len() * 4 / 3)
@@ -443,8 +461,7 @@ impl OxiApp {
 
 /// Follow the live text only when the caret was already at the end. Leave an
 /// in-progress correction or selection alone, and never steal keyboard focus.
-fn replace_transcript(ctx: &egui::Context, input: &mut String, text: &str) {
-    let id = Id::new("composer_input");
+fn replace_transcript(ctx: &egui::Context, id: Id, input: &mut String, text: &str) {
     if let Some(mut state) = TextEdit::load_state(ctx, id)
         && let Some(range) = state.cursor.char_range()
         && range.is_empty()
@@ -483,7 +500,7 @@ mod dictation_tests {
         app.conv.settings.dictation.enabled = true;
         app.conv.settings.dictation.backend = crate::settings::DictationBackend::Claude;
         app.conv.no_workspace = false;
-        app.conv.composer = Default::default();
+        app.conv.composers = Default::default();
         app.flow.sessions.clear();
         let workspace = app.active_workspace_mut();
         workspace.root_path = ".".into();
@@ -518,37 +535,37 @@ mod dictation_tests {
     fn clear_and_correct_while_listening_ignore_old_audio() {
         let (mut app, commands) = test_app();
         let ctx = egui::Context::default();
-        app.conv.composer.input = "prefix".into();
+        app.current_composer_mut().input = "prefix".into();
         app.toggle_dictation();
         let first = segment(&commands);
         live(&mut app, &first, "vechi");
-        assert_eq!(app.conv.composer.input, "prefix vechi");
-        app.conv.composer.input.clear();
+        assert_eq!(app.current_composer().input, "prefix vechi");
+        app.current_composer_mut().input.clear();
         first
             .send(VoiceMsg::LiveTranscript("vechi întârziat".into()))
             .unwrap();
         app.drain_voice(&ctx);
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.current_composer().input.is_empty());
         assert!(app.conv.voice_ui.recording);
         let second = segment(&commands);
         assert!(first.send(VoiceMsg::StreamFailed("old".into())).is_err());
         live(&mut app, &second, "nou");
-        assert_eq!(app.conv.composer.input, "nou");
-        app.conv.composer.input = "corect".into();
+        assert_eq!(app.current_composer().input, "nou");
+        app.current_composer_mut().input = "corect".into();
         app.drain_voice(&ctx);
         let third = segment(&commands);
-        app.conv.composer.input.push_str("at");
+        app.current_composer_mut().input.push_str("at");
         app.drain_voice(&ctx);
         assert!(commands.try_recv().is_err());
         live(&mut app, &third, "și");
         live(&mut app, &third, "și încă");
-        assert_eq!(app.conv.composer.input, "corectat și încă");
+        assert_eq!(app.current_composer().input, "corectat și încă");
         app.toggle_dictation();
         third
             .send(VoiceMsg::TranscriptionDone(Ok("și încă ceva.".into())))
             .unwrap();
         app.drain_voice(&ctx);
-        assert_eq!(app.conv.composer.input, "corectat și încă ceva.");
+        assert_eq!(app.current_composer().input, "corectat și încă ceva.");
         assert!(!app.conv.voice_ui.transcribing);
     }
 
@@ -579,14 +596,14 @@ mod dictation_tests {
         let queued = &app.run_state(key).unwrap().queued;
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].text, "Trimite și asta.");
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.current_composer().input.is_empty());
         assert!(!app.conv.voice_ui.transcribing);
         assert!(!app.conv.voice_ui.send_when_done);
         assert!(!app.conv.voice_ui.hold_space_active);
         app.toggle_dictation();
         let second = segment(&commands);
         live(&mut app, &second, "altceva");
-        assert_eq!(app.conv.composer.input, "altceva");
+        assert_eq!(app.current_composer().input, "altceva");
     }
 
     #[test]
@@ -608,7 +625,7 @@ mod dictation_tests {
         let tx = segment(&commands);
         live(&mut app, &tx, "ciornă");
         app.send_message();
-        app.conv.composer.input.push_str(" corectată");
+        app.current_composer_mut().input.push_str(" corectată");
         app.drain_voice(&egui::Context::default());
         assert!(!app.conv.voice_ui.send_when_done);
         assert!(
@@ -616,7 +633,7 @@ mod dictation_tests {
                 .is_err()
         );
         assert_eq!(app.run_state(key).unwrap().queued.len(), 1);
-        assert_eq!(app.conv.composer.input, "ciornă corectată");
+        assert_eq!(app.current_composer().input, "ciornă corectată");
     }
 
     #[test]
@@ -624,11 +641,11 @@ mod dictation_tests {
         let (mut app, commands) = test_app();
         let key = app.active_session_key();
         app.run_state_mut(key).begin_waiting_response();
-        app.conv.composer.input = "Context:".into();
+        app.current_composer_mut().input = "Context:".into();
         app.toggle_dictation();
         let tx = segment(&commands);
         live(&mut app, &tx, "trimite asta");
-        assert_eq!(app.conv.composer.input, "Context: trimite asta");
+        assert_eq!(app.current_composer().input, "Context: trimite asta");
         app.send_message();
         tx.send(VoiceMsg::TranscriptionDone(Ok("  ".into())))
             .unwrap();
@@ -636,7 +653,7 @@ mod dictation_tests {
         let queued = &app.run_state(key).unwrap().queued;
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].text, "Context: trimite asta");
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.current_composer().input.is_empty());
     }
 
     #[test]
@@ -647,11 +664,11 @@ mod dictation_tests {
         live(&mut app, &tx, "vechi");
         app.toggle_dictation();
         assert!(app.conv.voice_ui.transcribing);
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
         tx.send(VoiceMsg::TranscriptionDone(Ok("vechi".into())))
             .unwrap();
         app.drain_voice(&egui::Context::default());
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.current_composer().input.is_empty());
         assert!(!app.conv.voice_ui.transcribing);
     }
 
@@ -662,7 +679,7 @@ mod dictation_tests {
         let tx = segment(&commands);
         live(&mut app, &tx, "first");
         app.new_chat();
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.current_composer().input.is_empty());
         assert!(matches!(commands.try_recv(), Ok(VoiceCmd::Cancel)));
         assert!(tx.send(VoiceMsg::LiveTranscript("old".into())).is_err());
         app.toggle_dictation();
@@ -674,8 +691,12 @@ mod dictation_tests {
             tx.send(VoiceMsg::TranscriptionDone(Ok("late".into())))
                 .is_err()
         );
-        assert_eq!(app.conv.composer.input, "first");
-        assert_eq!(app.active_workspace().sessions[0].input_text, "second");
+        assert_eq!(app.current_composer().input, "first");
+        assert_eq!(
+            app.composer(app.session_key(app.conv.active_workspace, 0))
+                .input,
+            "second"
+        );
     }
 
     #[test]
@@ -708,7 +729,7 @@ mod dictation_tests {
                             return;
                         }
                         ui.set_width(width);
-                        app.render_controls_row(ui, false);
+                        app.render_controls_row(ui, app.active_session_key(), false);
                     },
                     app,
                 );
@@ -757,7 +778,7 @@ mod dictation_tests {
                 .cursor
                 .set_char_range(Some(CCursorRange::one(CCursor::new(start))));
             state.store(&ctx, id);
-            replace_transcript(&ctx, &mut input, text);
+            replace_transcript(&ctx, id, &mut input, text);
             let state = TextEdit::load_state(&ctx, id).unwrap();
             assert_eq!(state.cursor.char_range().unwrap().primary.index.0, expected);
         }
@@ -776,7 +797,7 @@ mod dictation_tests {
         let (mut app, commands) = test_app();
         app.conv.settings.dictation.backend = crate::settings::DictationBackend::Codex;
         app.conv.settings.dictation.model_id = None;
-        app.conv.composer.input = "prefix".into();
+        app.current_composer_mut().input = "prefix".into();
         app.toggle_dictation();
         assert!(app.conv.voice_ui.recording);
         assert!(app.conv.voice_ui.live_base.is_none());
@@ -801,7 +822,7 @@ mod dictation_tests {
             .send(VoiceMsg::TranscriptionDone(Ok("din Codex.".into())))
             .unwrap();
         app.drain_voice(&egui::Context::default());
-        assert_eq!(app.conv.composer.input, "prefix din Codex.");
+        assert_eq!(app.current_composer().input, "prefix din Codex.");
         assert!(!app.conv.voice_ui.transcribing);
     }
 }

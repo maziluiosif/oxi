@@ -4246,6 +4246,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
 ]
 
@@ -4494,6 +4495,7 @@ dependencies = [
  "bitflags 2.13.0",
  "objc2 0.6.4",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]
@@ -4695,7 +4697,9 @@ dependencies = [
  "muda",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-web-kit",
  "pdf-extract",
  "portable-pty",
@@ -4738,6 +4742,7 @@ dependencies = [
  "vt100",
  "walkdir",
  "webbrowser",
+ "webview2-com",
  "whisper-rs",
  "windows",
  "windows-native-keyring-store",

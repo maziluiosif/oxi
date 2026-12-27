@@ -1,7 +1,7 @@
 //! Async Chrome DevTools Protocol (CDP) session client over [`super::ws`].
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use base64::Engine as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
 use super::ws::{WsIncoming, WsWriter};
 
@@ -50,6 +50,9 @@ type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>
 /// consumer skips stale frames instead of building a backlog.
 pub(crate) type FrameRx = watch::Receiver<Option<Arc<Vec<u8>>>>;
 
+/// What the browser says about its pages (`Target.*` events: method and parameters).
+pub(crate) type TargetEvents = mpsc::UnboundedReceiver<(String, Value)>;
+
 pub(crate) struct CdpSession {
     writer: Arc<AsyncMutex<WsWriter>>,
     pending: PendingMap,
@@ -57,10 +60,34 @@ pub(crate) struct CdpSession {
     next_id: Arc<AtomicU64>,
     reader_task: tokio::task::JoinHandle<()>,
     frames: FrameRx,
+    /// A frame arrived since the screencast last started, and the page is still being rendered.
+    streaming: Arc<AtomicBool>,
 }
 
 impl CdpSession {
+    /// Connect to one page.
     pub(crate) async fn connect(ws_url: &str) -> Result<Self, String> {
+        let (target_tx, _) = mpsc::unbounded_channel();
+        let session = Self::open(ws_url, target_tx).await?;
+        // Enable core domains so console logs, page events, and network failures stream in.
+        let _ = session.send("Page.enable", json!({})).await;
+        let _ = session.send("Runtime.enable", json!({})).await;
+        let _ = session.send("Network.enable", json!({})).await;
+        Ok(session)
+    }
+
+    /// Connect to the browser itself, which reports pages as they open, change and close. The
+    /// receiver ends with the connection.
+    pub(crate) async fn connect_browser(ws_url: &str) -> Result<(Self, TargetEvents), String> {
+        let (target_tx, target_rx) = mpsc::unbounded_channel();
+        let session = Self::open(ws_url, target_tx).await?;
+        Ok((session, target_rx))
+    }
+
+    async fn open(
+        ws_url: &str,
+        target_tx: mpsc::UnboundedSender<(String, Value)>,
+    ) -> Result<Self, String> {
         let (mut reader, writer) = super::ws::connect(ws_url).await?;
         let writer = Arc::new(AsyncMutex::new(writer));
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
@@ -75,6 +102,8 @@ impl CdpSession {
         let next_id = Arc::new(AtomicU64::new(1));
         let next_id_for_reader = Arc::clone(&next_id);
         let (frame_tx, frames) = watch::channel(None);
+        let streaming = Arc::new(AtomicBool::new(false));
+        let streaming_for_reader = Arc::clone(&streaming);
 
         let reader_task = tokio::spawn(async move {
             loop {
@@ -122,7 +151,15 @@ impl CdpSession {
                                         })
                                     {
                                         let _ = frame_tx.send(Some(Arc::new(bytes)));
+                                        streaming_for_reader.store(true, Ordering::Release);
                                     }
+                                } else if method == "Page.screencastVisibilityChanged" {
+                                    // A page behind another one in its window sends no frames.
+                                    if params["visible"].as_bool() == Some(false) {
+                                        streaming_for_reader.store(false, Ordering::Release);
+                                    }
+                                } else if method.starts_with("Target.") {
+                                    let _ = target_tx.send((method.to_string(), params.clone()));
                                 } else {
                                     record_event(&events_for_reader, method, params);
                                 }
@@ -152,26 +189,21 @@ impl CdpSession {
             }
         });
 
-        let session = Self {
+        Ok(Self {
             writer,
             pending,
             events,
             next_id,
             reader_task,
             frames,
-        };
-
-        // Enable core domains so console logs, page events, and network failures stream in.
-        let _ = session.send("Page.enable", json!({})).await;
-        let _ = session.send("Runtime.enable", json!({})).await;
-        let _ = session.send("Network.enable", json!({})).await;
-        Ok(session)
+            streaming,
+        })
     }
 
     /// Stream frames as the page changes (`Page.startScreencast`). Calling it again restarts
     /// the stream with the new size.
     pub(crate) async fn start_screencast(&self, max_w: u32, max_h: u32) -> Result<(), String> {
-        let _ = self.send("Page.stopScreencast", json!({})).await;
+        self.stop_screencast().await;
         self.send(
             "Page.startScreencast",
             json!({
@@ -186,14 +218,19 @@ impl CdpSession {
         .map(|_| ())
     }
 
-    /// Receiver for screencast frames; ends when the session is dropped.
+    pub(crate) async fn stop_screencast(&self) {
+        let _ = self.send("Page.stopScreencast", json!({})).await;
+        self.streaming.store(false, Ordering::Release);
+    }
+
+    /// Receiver for screencast frames; ends when the connection does.
     pub(crate) fn frames(&self) -> FrameRx {
         self.frames.clone()
     }
 
-    /// Whether the screencast has delivered at least one frame on this session.
+    /// Whether the running screencast is keeping the picture up to date by itself.
     pub(crate) fn streaming(&self) -> bool {
-        self.frames.borrow().is_some()
+        self.streaming.load(Ordering::Acquire)
     }
 
     pub(crate) fn is_alive(&self) -> bool {
@@ -220,6 +257,15 @@ impl CdpSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
+        // `close` drains the waiters after marking the session dead, so one added later than
+        // that has to notice here.
+        if !self.is_alive() {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err("CDP session is closed".to_string());
+        }
 
         let payload = json!({
             "id": id,
@@ -287,12 +333,19 @@ impl CdpSession {
         console_errs + store.network_errors.len()
     }
 
-    pub(crate) async fn close(self) {
-        {
-            let mut w = self.writer.lock().await;
-            let _ = w.send_close().await;
-        }
+    /// Drop the connection and fail every command still waiting on it.
+    pub(crate) fn close(&self) {
         self.reader_task.abort();
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).alive = false;
+        let waiters: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect();
+        for (_, tx) in waiters {
+            let _ = tx.send(Err("CDP session is closed".to_string()));
+        }
     }
 }
 

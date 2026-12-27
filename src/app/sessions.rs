@@ -56,32 +56,37 @@ pub(crate) fn delete_session_file_from_disk(path: &Path) -> Result<(), String> {
 }
 
 impl OxiApp {
+    /// ⌘N: a new chat, as a tab at the end of the active group.
     pub(crate) fn new_chat(&mut self) {
+        self.new_chat_at(super::layout::Place::Active);
+    }
+
+    /// A new chat in the active workspace, as a tab at `place`.
+    pub(crate) fn new_chat_at(&mut self, place: super::layout::Place) {
         // With no workspace there's nowhere visible to put the chat; ask for a folder instead.
         if self.conv.no_workspace {
             self.open_workspace_folder();
             return;
         }
+        // With no chat open the worktree may keep one blank chat: New Chat opens that.
+        if self.current_chat_key().is_none() {
+            let key = self.active_session_key();
+            let session = self.session_by_key(key);
+            if session.session_file.is_none()
+                && session.messages.is_empty()
+                && !self.chat_is_busy(key)
+            {
+                self.open_chat_tab(key.workspace_idx, key.session_idx, place);
+                self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+                return;
+            }
+        }
         // Replaced by the first prompt once the user sends it.
         let title = "New chat".to_string();
 
         self.cancel_dictation();
-        // The composer is app-level UI state while drafts belong to sessions. Stash the
-        // current draft before changing the active index; otherwise the new blank chat shows
-        // the previous chat's text/images until the user switches away and back.
-        self.cancel_edit_last_prompt();
         self.capture_active_session_config();
         let active_workspace = self.conv.active_workspace;
-        let old_session = self.active_workspace().active;
-        self.conv.workspaces[active_workspace].sessions[old_session].input_text =
-            std::mem::take(&mut self.conv.composer.input);
-        self.conv.workspaces[active_workspace].sessions[old_session].pending_images =
-            std::mem::take(&mut self.conv.composer.pending_images);
-        self.conv.workspaces[active_workspace].sessions[old_session].pending_texts =
-            std::mem::take(&mut self.conv.composer.pending_texts);
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
-        self.conv.composer.notice = None;
 
         let old_states = std::mem::take(&mut self.flow.sessions);
         let mut session = Self::blank_session(title);
@@ -90,6 +95,7 @@ impl OxiApp {
         ));
         self.active_workspace_mut().sessions.insert(0, session);
         self.active_workspace_mut().active = 0;
+        self.open_chat_tab(active_workspace, 0, place);
 
         self.flow.sessions = old_states
             .into_iter()
@@ -117,19 +123,25 @@ impl OxiApp {
         self.restore_active_session_config();
 
         // Surface the new chat no matter what was showing: hide any open editor/history diff so
-        // the transcript is in front, and if the sidebar is browsing files, flip it back to the
-        // chat list so the new chat is visible there too.
+        // the transcript is in front.
         self.reveal_chat_view();
-        if self.conv.sidebar.open && self.conv.sidebar.mode != super::state::SidebarMode::Chats {
-            self.conv.sidebar.mode = super::state::SidebarMode::Chats;
-        }
 
-        self.conv.transcript.scroll_to_bottom_once = true;
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         self.persist_active_session_selection();
         if let Some(state) = self.flow.sessions.get_mut(&self.active_session_key()) {
             state.stream_error = None;
         }
+    }
+
+    /// Whether the start screen shows: the hidden scratch workspace is in front, because no
+    /// project is open. Nothing can open there but a folder or a general chat.
+    pub(crate) fn no_project_open(&self) -> bool {
+        self.is_scratch_workspace(self.conv.active_workspace)
+    }
+
+    /// Whether workspace `wi` is the hidden stand-in open while the user has none of their own.
+    pub(crate) fn is_scratch_workspace(&self, wi: usize) -> bool {
+        self.conv.no_workspace && wi == 0
     }
 
     pub(crate) fn open_workspace_folder(&mut self) {
@@ -155,6 +167,14 @@ impl OxiApp {
             .iter()
             .position(|w| w.root_path == path)
         {
+            if self.is_scratch_workspace(i) {
+                // The home folder, which the hidden scratch workspace stands in: it becomes a
+                // project.
+                self.conv.no_workspace = false;
+                self.conv.workspaces[0].added_at = Some(crate::settings::unix_now());
+                self.layout_chats_loaded(0);
+                self.sync_workspaces_to_settings();
+            }
             self.select_workspace(i);
             return;
         }
@@ -173,7 +193,13 @@ impl OxiApp {
             added_at: Some(crate::settings::unix_now()),
             worktree,
         });
-        self.select_workspace(self.conv.workspaces.len() - 1);
+        let added = self.conv.workspaces.len() - 1;
+        if !crate::remote::is_remote(&self.conv.workspaces[added].root_path) {
+            // Its chats are listed: a folder that already has chats gets its first tabs from
+            // them.
+            self.layout_chats_loaded(added);
+        }
+        self.select_workspace(added);
         self.drop_scratch_workspace();
         self.sync_workspaces_to_settings();
         self.connect_remote_workspaces();
@@ -201,7 +227,7 @@ impl OxiApp {
         if session.messages.is_empty() && session.session_file.is_none() {
             // Reuse the blank chat the workspace opened with.
             self.reveal_chat_view();
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
         } else {
             self.new_chat();
         }
@@ -259,7 +285,10 @@ impl OxiApp {
 
     /// Attach an image currently stored in the OS clipboard (see [`clipboard_image_png`]).
     pub(crate) fn paste_clipboard_image(&mut self) -> bool {
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
+        if self.no_project_open() {
+            return false; // No composer to attach it to.
+        }
+        if self.current_composer().pending_images.len() >= MAX_PENDING_IMAGES {
             self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
             return true;
         }
@@ -272,18 +301,11 @@ impl OxiApp {
                 return true;
             }
         };
-        self.conv
-            .composer
+        self.current_composer_mut()
             .pending_images
             .push(("image/png".to_string(), bytes));
-        self.conv.composer.notice = None;
+        self.current_composer_mut().notice = None;
         true
-    }
-
-    pub(crate) fn remove_pending_image_at(&mut self, index: usize) {
-        if index < self.conv.composer.pending_images.len() {
-            self.conv.composer.pending_images.remove(index);
-        }
     }
 
     /// Rename chat `key`, wherever it is: the open project may have changed since the rename
@@ -329,12 +351,31 @@ impl OxiApp {
         }
     }
 
-    /// Export the active session as Markdown to a user-chosen path.
-    pub(crate) fn export_active_session_markdown(&mut self) {
-        let session = self.active_session();
-        let title = session.title.clone();
-        let mut md = format!("# {}\n\n", title);
-        for msg in &session.messages {
+    /// Whether chat `key` can be exported now: its messages are loaded, or its file is on this
+    /// computer. A remote chat that was never opened has to be opened first.
+    pub(crate) fn chat_exportable(&self, key: super::SessionKey) -> bool {
+        let session = self.session_by_key(key);
+        session.messages_loaded || session.session_file.is_none() || !self.is_remote_key(key)
+    }
+
+    /// Chat `key` as Markdown: its title, then each message. A chat not loaded is read from its
+    /// file, without opening it. `None` when it can't be exported now (`chat_exportable`).
+    pub(crate) fn chat_markdown(&self, key: super::SessionKey) -> Option<String> {
+        let session = self.session_by_key(key);
+        let read;
+        let messages = if session.messages_loaded || session.session_file.is_none() {
+            &session.messages
+        } else if self.is_remote_key(key) {
+            return None;
+        } else {
+            let file = session.session_file.as_deref()?;
+            read = session_store::load_session_messages_with_wire(file)?
+                .0
+                .messages;
+            &read
+        };
+        let mut md = format!("# {}\n\n", session.title);
+        for msg in messages {
             match msg.role {
                 crate::model::MsgRole::User => {
                     md.push_str("## User\n\n");
@@ -365,24 +406,28 @@ impl OxiApp {
                 }
             }
         }
+        Some(md)
+    }
+
+    /// Export chat `key` as Markdown to a user-chosen path (the chat menus, History's included).
+    pub(crate) fn export_chat_markdown(&mut self, key: super::SessionKey) {
+        let Some(md) = self.chat_markdown(key) else {
+            return;
+        };
+        let title = &self.session_by_key(key).title;
         let suggested = format!("{}.md", title.replace(['/', '\\', ':'], "-"));
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(&suggested)
             .add_filter("Markdown", &["md"])
             .save_file()
+            && let Err(e) = crate::fsutil::save(&path, md.as_bytes())
         {
-            match crate::fsutil::save(&path, md.as_bytes()) {
-                Ok(()) => {}
-                Err(e) => {
-                    self.run_state_mut(self.active_session_key()).stream_error =
-                        Some(format!("Export failed: {e}"));
-                }
-            }
+            self.conv.sidebar.notice = Some(format!("Export failed: {e}"));
         }
     }
 
-    /// Delete chat `idx` of the active workspace. False when it stays: out of range, or
-    /// answering a turn.
+    /// Delete chat `idx` of the active workspace, stopping it first. False when it is out of
+    /// range.
     pub(crate) fn delete_session(&mut self, idx: usize) -> bool {
         let active_key = self.active_session_key();
         if idx >= self.active_workspace().sessions.len() {
@@ -390,15 +435,27 @@ impl OxiApp {
         }
         let deleting_last_session = self.active_workspace().sessions.len() == 1;
         let delete_key = self.session_key(active_key.workspace_idx, idx);
-        if self
-            .run_state(delete_key)
-            .is_some_and(|state| state.waiting_response)
-        {
-            return false;
-        }
+        let workspace_idx = active_key.workspace_idx;
 
+        // Nothing may point at a deleted chat: it stops, its tab closes, ⌘⇧T forgets it
+        // and its draft goes.
+        let deleted_chat = self.tab_chat_ref(workspace_idx, idx);
+        self.forget_chat_tab(workspace_idx, deleted_chat);
+        if self.chat_is_busy(delete_key) {
+            self.stop_agent_run(delete_key);
+        }
         if delete_key == active_key {
             self.cancel_dictation();
+            // The chat in front (or a neighbour) becomes the current one.
+            if !deleting_last_session {
+                let n = self.active_workspace().sessions.len();
+                let target = self
+                    .current_chat_key()
+                    .map(|key| key.session_idx)
+                    .filter(|&si| si != idx)
+                    .unwrap_or(if idx + 1 < n { idx + 1 } else { idx - 1 });
+                self.active_workspace_mut().active = target;
+            }
         }
         let session_file = self.active_workspace().sessions[idx].session_file.clone();
         let deleting_current_backend_session =
@@ -428,7 +485,6 @@ impl OxiApp {
         }
 
         let old_states = std::mem::take(&mut self.flow.sessions);
-        let workspace_idx = active_key.workspace_idx;
         self.active_workspace_mut().sessions.remove(idx);
 
         if deleting_last_session {
@@ -455,12 +511,6 @@ impl OxiApp {
             {
                 self.conv.compaction = None;
             }
-            self.conv.composer.input.clear();
-            self.conv.composer.pending_images.clear();
-            self.conv.composer.pending_texts.clear();
-            self.conv.composer.history_index = None;
-            self.conv.composer.history_draft.clear();
-            self.conv.transcript.scroll_to_bottom_once = true;
         } else {
             if idx < self.active_workspace().active {
                 self.active_workspace_mut().active -= 1;
@@ -497,6 +547,7 @@ impl OxiApp {
                 self.active_workspace_mut().active = new_active;
             }
         }
+        self.forget_gone_chats();
         if deleting_lead && !self.is_daemon_key(delete_key) {
             self.cleanup_deleted_lead(&acp_key);
         }
@@ -505,11 +556,68 @@ impl OxiApp {
         true
     }
 
-    /// Removes a workspace from the sidebar. Doesn't touch its files on disk (chats
-    /// live under the project's own root, so they'll reappear if it's re-added).
-    /// Removing the last one swaps in the hidden scratch workspace (see `no_workspace`).
+    /// Delete chat `key` (after its confirmation) in any worktree: one of the active worktree
+    /// as [`Self::delete_session`] does, one of another worktree without switching to it.
+    /// False when it is out of range.
+    pub(crate) fn delete_chat(&mut self, key: super::SessionKey) -> bool {
+        let (wi, si) = (key.workspace_idx, key.session_idx);
+        if wi == self.conv.active_workspace {
+            return self.delete_session(si);
+        }
+        let Some(session) = self
+            .conv
+            .workspaces
+            .get(wi)
+            .and_then(|ws| ws.sessions.get(si))
+        else {
+            return false;
+        };
+        let session_file = session.session_file.clone();
+        // Nothing may point at a deleted chat: it stops, its tab closes, ⌘⇧T forgets it
+        // and its draft goes.
+        let chat = self.tab_chat_ref(wi, si);
+        self.forget_chat_tab(wi, chat);
+        if self.chat_is_busy(key) {
+            self.stop_agent_run(key);
+        }
+        let acp_key = self.acp_session_key(key);
+        let deleting_lead = crate::orchestrator::Role::of_session_key(&acp_key)
+            == Some(crate::orchestrator::Role::Lead);
+        self.acp.close(&acp_key);
+        if let Some(file) = session_file.clone().filter(|_| self.is_daemon_key(key)) {
+            let root = self.conv.workspaces[wi].root_path.clone();
+            self.remote_delete_chat(&root, &file);
+        } else if let Some(file) = session_file {
+            if self.flow.current_backend_session_file.as_deref() == Some(file.as_str()) {
+                self.flow.current_backend_session_file = None;
+            }
+            self.chat_watch.forget_deleted(file.clone());
+            self.spawn_chore("Could not delete the chat file", move || {
+                delete_session_file_from_disk(Path::new(&file))
+            });
+        }
+        // A worktree always lists a chat: a blank one takes the last one's place.
+        if self.conv.workspaces[wi].sessions.len() == 1 {
+            let mut blank = Self::blank_session("Chat 1");
+            blank.config = Some(crate::model::SessionConfig::from_provider(
+                self.conv.settings.active_config(),
+            ));
+            self.conv.workspaces[wi].sessions.push(blank);
+        }
+        self.remove_session_row(wi, si);
+        let ws = &mut self.conv.workspaces[wi];
+        ws.active = ws.active.min(ws.sessions.len() - 1);
+        if deleting_lead && !self.is_daemon_key(key) {
+            self.cleanup_deleted_lead(&acp_key);
+        }
+        true
+    }
+
+    /// Removes a workspace from the sidebar unless one of its chats is running; see
+    /// [`OxiApp::drop_workspace`]. The removal prompt's OK uses
+    /// [`OxiApp::remove_workspace`], which stops them first.
     pub(crate) fn delete_workspace(&mut self, wi: usize) {
-        if (self.conv.no_workspace && wi == 0) || wi >= self.conv.workspaces.len() {
+        if self.is_scratch_workspace(wi) || wi >= self.conv.workspaces.len() {
             return;
         }
         let running = (0..self.conv.workspaces[wi].sessions.len()).any(|si| {
@@ -519,7 +627,17 @@ impl OxiApp {
         if running {
             return;
         }
+        self.drop_workspace(wi);
+    }
 
+    /// Removes a workspace from the sidebar. Its chats' session files stay (they'll reappear if
+    /// it's re-added); its layout and side folder go (`workspace_removal.rs`). Removing the
+    /// shown one shows the most recently visited one left; removing the last one swaps in the
+    /// hidden scratch workspace (see `no_workspace`).
+    pub(crate) fn drop_workspace(&mut self, wi: usize) {
+        if self.is_scratch_workspace(wi) || wi >= self.conv.workspaces.len() {
+            return;
+        }
         let deleting_active = wi == self.conv.active_workspace;
         if deleting_active {
             self.cancel_dictation();
@@ -536,13 +654,18 @@ impl OxiApp {
             self.conv.workspaces.push(Self::scratch_workspace());
             self.conv.no_workspace = true;
         }
+        // The assistant's model is its own: neither it nor a project's may follow to the other.
+        let from_assistant = self.is_assistant_workspace(wi);
         let removed = self.conv.workspaces.remove(wi);
+        self.confirm_after_workspace_removed(wi);
         if crate::remote::is_remote(&removed.root_path) {
             self.remote
                 .dismissed_roots
                 .insert(removed.root_path.clone());
         }
-        self.parked_terminals.remove(&removed.root_path);
+        self.end_waiting_terminals(Path::new(&removed.root_path));
+        // Its open files go with it, unsaved ones included (the removal prompt lists those).
+        self.conv.editor.parked_documents.remove(&removed.root_path);
 
         self.flow.sessions = std::mem::take(&mut self.flow.sessions)
             .into_iter()
@@ -560,22 +683,21 @@ impl OxiApp {
         if self.conv.active_workspace > wi {
             self.conv.active_workspace -= 1;
         } else if deleting_active {
-            self.conv.active_workspace = 0;
+            self.conv.active_workspace = self.workspace_after_removal();
+            self.keep_project_config_from(from_assistant, self.conv.active_workspace);
             self.flow.pending_session_idx = None;
             self.flow.pending_load_session_idx = None;
-            let new_si = self.active_workspace().active;
-            self.conv.composer.input =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].input_text);
-            self.conv.composer.pending_images =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_images);
-            self.conv.composer.pending_texts =
-                std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_texts);
-            self.conv.composer.history_index = None;
-            self.conv.composer.history_draft.clear();
-            self.conv.transcript.scroll_to_bottom_once = true;
+            let new_root = self.active_workspace().root_path.clone();
+            self.conv.editor.leave_removed_worktree(&new_root);
             self.ensure_active_session_loaded();
+            self.restore_active_session_config();
             self.refresh_git_cwd();
         }
+        // History's per-row cache is keyed by workspace index, which shifted.
+        self.conv.history.search_cache.clear();
+        self.forget_gone_chats();
+        self.forget_removed_layouts();
+        self.forget_workspace_state(&removed);
 
         self.sync_workspaces_to_settings();
     }

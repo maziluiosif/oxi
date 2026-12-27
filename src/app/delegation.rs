@@ -186,6 +186,55 @@ impl OxiApp {
                 .any(|t| t.is_worker() && t.chat_location().as_deref() == Some(file))
     }
 
+    /// The lead chat (its agent session key) of the worker whose chat is `file`.
+    pub(crate) fn worker_lead(&self, file: &str) -> Option<String> {
+        self.conv
+            .delegations
+            .iter()
+            .find(|t| t.is_worker() && t.status.chat.as_deref() == Some(file))
+            .map(|t| t.parent.clone())
+    }
+
+    /// The chats of `lead`'s delegated tasks and workers that still run: closing the lead
+    /// stops them, since they live and die with their lead.
+    pub(crate) fn running_owned_chats(&self, lead: SessionKey) -> Vec<String> {
+        let parent = self.acp_session_key(lead);
+        self.conv
+            .delegations
+            .iter()
+            .filter(|t| t.parent == parent)
+            .filter_map(|t| {
+                let chat = t.status.chat.as_deref()?;
+                let running = !t.status.state.ended()
+                    || self
+                        .chat_by_file(chat)
+                        .is_some_and(|k| self.chat_is_busy(k));
+                running.then(|| chat.to_string())
+            })
+            .collect()
+    }
+
+    /// Stops the delegated task or worker whose chat is `file`, as closing its lead asks.
+    /// `false` when no task has that chat.
+    pub(crate) fn stop_owned_chat(&mut self, file: &str) -> bool {
+        let Some(index) = self
+            .conv
+            .delegations
+            .iter()
+            .position(|t| t.status.chat.as_deref() == Some(file))
+        else {
+            return false;
+        };
+        self.cancel_delegation(index);
+        // An ended task whose chat still answers (a follow-up) is stopped by hand.
+        if let Some(key) = self.chat_by_file(file)
+            && self.chat_is_busy(key)
+        {
+            self.stop_agent_run(key);
+        }
+        true
+    }
+
     pub(crate) fn hidden_worker_workspace(&self, root: &str) -> bool {
         self.conv
             .delegations

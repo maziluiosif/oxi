@@ -407,9 +407,9 @@ pub(super) fn render_tool_pill(
     // Click-to-expand: keyed on the stable provider tool-call id so the fold state survives
     // re-layout; falls back to the transcript position when the id is missing.
     let persist_id = expand_persist_id(if tool_call_id.is_empty() {
-        Id::new(("tool_pill", msg_idx, block_idx))
+        super::item_id(ui.ctx(), ("tool_pill", msg_idx, block_idx))
     } else {
-        Id::new(("tool_pill", tool_call_id.as_str()))
+        super::item_id(ui.ctx(), ("tool_pill", tool_call_id.as_str()))
     });
     // Every visible tool keeps an unfold affordance, even before it has output or after an empty
     // result. Bash and sub-agents stay open while running and while they are the newest tool of
@@ -865,9 +865,9 @@ fn render_edit_tool_block(
     // scrollable without eating the transcript). During a live turn, the newest edit defaults open
     // and earlier edits default folded, with a manual toggle on every card.
     let open_id = expand_persist_id(if tool_call_id.is_empty() {
-        Id::new((msg_idx, block_idx, "edit_block_open"))
+        super::item_id(ui.ctx(), (msg_idx, block_idx, "edit_block_open"))
     } else {
-        Id::new(("edit_block_open", tool_call_id.as_str()))
+        super::item_id(ui.ctx(), ("edit_block_open", tool_call_id.as_str()))
     });
     let default_open = match super::tool_detail(ui) {
         ToolDetail::Minimal => false,
@@ -1008,7 +1008,7 @@ fn render_edit_tool_block(
                                     ui,
                                     diff_text,
                                     None,
-                                    Id::new((msg_idx, block_idx, "split_diff")),
+                                    super::item_id(ui.ctx(), (msg_idx, block_idx, "split_diff")),
                                     true,
                                 );
                             },
@@ -1245,7 +1245,10 @@ fn render_explore_group(
     newest_tool_idx: Option<usize>,
     streaming: bool,
 ) {
-    let persist_id = expand_persist_id(Id::new(("explore_group", msg_idx, tool_run[0])));
+    let persist_id = expand_persist_id(super::item_id(
+        ui.ctx(),
+        ("explore_group", msg_idx, tool_run[0]),
+    ));
     let expanded = is_expanded(ui, persist_id);
     let summary_text = explore_group_summary(blocks, tool_run);
     let (action, detail) = match summary_text.strip_prefix("Explored ") {
@@ -1432,6 +1435,9 @@ fn command_context_menu(ui: &mut Ui, rect: eframe::egui::Rect, persist_id: Id, c
         persist_id.with("command_menu"),
         eframe::egui::Sense::click(),
     );
+    if response.secondary_clicked() {
+        crate::ui::messages::note_command_menu(ui.ctx());
+    }
     crate::ui::chrome::context_menu(&response, |ui| {
         if ui
             .button("Open in terminal")

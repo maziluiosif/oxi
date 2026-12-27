@@ -163,7 +163,8 @@ impl OxiApp {
             let busy = self.assistant_info().is_some_and(|info| info.running)
                 || self.assistant_workspace().is_some_and(|wi| {
                     let key = self.session_key(wi, self.conv.workspaces[wi].active);
-                    self.chat_is_busy(key) || (shown && !self.conv.composer.input.trim().is_empty())
+                    self.chat_is_busy(key)
+                        || (shown && !self.current_composer().input.trim().is_empty())
                 });
             let state = &mut self.remote.hub;
             state.running = None;

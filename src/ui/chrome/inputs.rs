@@ -8,13 +8,16 @@ use eframe::egui::{
 use super::icon_glyph_rich;
 use crate::theme::*;
 
+/// A framed search field, [`CONTROL_HEIGHT`] high like the other framed inputs.
 pub fn sidebar_text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    const PAD_Y: i8 = 3;
+    const BORDER: f32 = 1.0;
     let id = ui.id().with(("sidebar_text_field", hint));
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     let frame = Frame::new()
         .fill(c_bg_input())
         .stroke(Stroke::new(
-            1.0,
+            BORDER,
             if focused {
                 c_composer_focus_border()
             } else {
@@ -22,8 +25,10 @@ pub fn sidebar_text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Respons
             },
         ))
         .corner_radius(RADIUS_CHIP)
-        .inner_margin(Margin::symmetric(8, 3))
+        .inner_margin(Margin::symmetric(8, PAD_Y))
         .show(ui, |ui| {
+            // The row is at least as high as egui's buttons otherwise.
+            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT - 2.0 * (f32::from(PAD_Y) + BORDER);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(icon_glyph_rich(ICON_SEARCH, FS_TINY, c_text_faint()));
@@ -436,4 +441,26 @@ pub fn field_label_first(ui: &mut Ui, text: &str) {
 pub fn field_hint(ui: &mut Ui, text: &str) {
     ui.add_space(3.0);
     ui.label(RichText::new(text).size(FS_TINY).color(c_text_faint()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sidebar_text_field_is_as_high_as_the_other_controls() {
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        for frame in 0..3 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if frame == 0 {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    return;
+                }
+                let field = ui.scope(|ui| sidebar_text_field(ui, &mut String::new(), "Search"));
+                height = field.response.rect.height();
+            });
+        }
+        assert_eq!(height, CONTROL_HEIGHT);
+    }
 }

@@ -62,13 +62,14 @@ pub(in crate::agent::acp) fn write_claude_mcp_config(
     servers: &[McpServerConfig],
     evidence_dir: Option<&Path>,
     delegation_dir: Option<&Path>,
+    chat: Option<&crate::browser::chat_identity::ChatIdentity>,
 ) -> Result<PathBuf, String> {
     let mut map = serde_json::Map::new();
     if let Some(oxi_mcp::ServerSpec {
         command,
         args,
         env: env_pairs,
-    }) = oxi_mcp::server_spec(evidence_dir, delegation_dir)
+    }) = oxi_mcp::server_spec(evidence_dir, delegation_dir, chat)
     {
         let env: serde_json::Map<String, Value> = env_pairs
             .into_iter()

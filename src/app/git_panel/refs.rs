@@ -1,5 +1,6 @@
 //! Branches tab (list + create/checkout) and history tab (commit log + diff-on-click).
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
 };
@@ -41,9 +42,14 @@ impl OxiApp {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let clear = !self.conv.git_ui.new_branch.is_empty()
-                        && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
-                            .on_hover_text("Clear branch filter")
-                            .clicked();
+                        && crate::ui::chrome::icon_button_plain(
+                            ui,
+                            ICON_CLOSE,
+                            crate::app::right_sidebar::BUTTON,
+                            false,
+                        )
+                        .on_hover_text("Clear branch filter")
+                        .clicked();
                     if clear {
                         self.conv.git_ui.new_branch.clear();
                     }
@@ -64,7 +70,7 @@ impl OxiApp {
             )
             .inner
             .on_hover_text("Enter checks out an exact branch name or creates a new branch.");
-        ui.add_space(6.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         let branches = self.conv.git.branches.clone();
         let current = self.conv.git.branch.clone();
@@ -119,7 +125,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 for branch in matches {
                     ui.push_id(("branch", branch), |ui| {
                         self.render_branch_row(ui, branch, branch == current);
@@ -288,7 +294,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if log.is_empty() {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -318,9 +324,11 @@ impl OxiApp {
         let full_w = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(egui::vec2(full_w, 40.0), Sense::click());
         let hovered = response.hovered();
-        // The commit whose diff is open (ShowCommit records its hash as the diff path).
-        let selected = self.conv.diff_view.open
-            && self.conv.git.current_diff_path.as_deref() == Some(commit.hash.as_str());
+        // The commit whose tab is in front.
+        let selected = matches!(
+            self.front_tab(),
+            Some((_, crate::app::layout::TabKey::Commit(hash))) if *hash == commit.hash
+        );
         let fill = if selected {
             c_row_active()
         } else if hovered {
@@ -370,10 +378,8 @@ impl OxiApp {
             c_text_muted(),
         );
         if response.clicked() {
-            self.request(GitOp::ShowCommit(commit.hash.clone()));
-            self.conv.diff_view.open = true;
-            // Open the commit diff as an editor tab, like working-tree file diffs.
-            self.conv.editor.diff_tab_active = true;
+            // A preview tab until double-clicked.
+            self.open_commit_tab(&commit.hash, !response.double_clicked());
         } else if response.secondary_clicked() {
             let hash = commit.hash.clone();
             ui.ctx().copy_text(hash);
@@ -384,7 +390,8 @@ impl OxiApp {
             response.on_hover_ui(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{}\n{} · {}\n\nClick: show full diff · Right-click: copy hash",
+                        "{}\n{} · {}\n\nClick: show full diff · Double-click: keep it open · \
+                         Right-click: copy hash",
                         commit.message, commit.author, commit.date
                     ))
                     .size(FS_SMALL)

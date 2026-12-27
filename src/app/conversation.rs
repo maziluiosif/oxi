@@ -13,6 +13,7 @@ use crate::ui::messages::{
     render_message, set_rendering_archived,
 };
 
+use super::state::SessionKey;
 use super::{OxiApp, PendingApproval};
 
 /// Extra vertical margin (in points) around the scroll viewport inside which transcript units
@@ -81,16 +82,17 @@ impl OxiApp {
     /// ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere): scroll the active transcript to the
     /// previous or next user prompt.
     pub(crate) fn request_user_prompt_step(&mut self, ctx: &egui::Context, back: bool) {
-        request_prompt_jump(
-            ctx,
-            self.conv.transcript.scroll_id,
-            PromptJump::Step { back },
-        );
+        let Some(key) = self.current_chat_key() else {
+            return;
+        };
+        let scroll_id = self.transcript_mut(key).scroll_id;
+        request_prompt_jump(ctx, scroll_id, PromptJump::Step { back });
     }
 
-    /// Notices about the app or the connection, pinned above the transcript: inside it they would
-    /// scroll away with the first message and go unseen at the end of a long chat.
-    pub(crate) fn render_status_banner(&mut self, ui: &mut Ui) {
+    /// Notices about the app or the connection, pinned above the transcript of the chat at `key`:
+    /// inside it they would scroll away with the first message and go unseen at the end of a long
+    /// chat.
+    pub(crate) fn render_status_banner(&mut self, ui: &mut Ui, key: SessionKey) {
         self.render_disk_full_banner(ui);
         self.render_update_probation_banner(ui);
         self.render_computer_use_access_banner(ui);
@@ -108,22 +110,26 @@ impl OxiApp {
                 true,
             ) {
                 Some(ErrorAction::Dismiss) => self.conn.connect_error = None,
-                Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
+                Some(ErrorAction::OpenSettings) => self.open_provider_settings_for(key),
                 _ => {}
             }
         }
     }
 
-    /// The failure the chat is stopped on: one oxi reported outside the transcript (which can be
-    /// dismissed), or the error note a failed reply ends with (which is part of the chat).
-    fn chat_error(&self) -> Option<ChatError> {
-        let reply = (!self.active_waiting_response())
-            .then(|| self.active_session().messages.last())
+    /// The failure the chat at `key` is stopped on: one oxi reported outside the transcript
+    /// (which can be dismissed), or the error note a failed reply ends with (which is part of
+    /// the chat).
+    fn chat_error(&self, key: SessionKey) -> Option<ChatError> {
+        let reply = (!self.waiting_response(key))
+            .then(|| self.session_by_key(key).messages.last())
             .flatten()
             .filter(|m| m.role == MsgRole::Assistant && !m.streaming)
             .and_then(|m| crate::model::last_answer(std::slice::from_ref(m)))
             .and_then(|answer| crate::ui::messages::split_error_tail(answer).1);
-        match (self.active_stream_error(), reply) {
+        let reported = self
+            .run_state(key)
+            .and_then(|run| run.stream_error.as_deref());
+        match (reported, reply) {
             (Some(text), reply) => Some(ChatError {
                 text: text.to_owned(),
                 dismissible: true,
@@ -139,14 +145,13 @@ impl OxiApp {
     }
 
     /// What went wrong with the last reply and the ways out of it, right after that reply.
-    fn render_chat_error(&mut self, ui: &mut Ui, error: ChatError) {
+    fn render_chat_error(&mut self, ui: &mut Ui, key: SessionKey, error: ChatError) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let e = error.text;
-        let key = self.active_session_key();
         {
-            let idle = !self.active_waiting_response()
+            let idle = !self.waiting_response(key)
                 && !self.compaction_active_for(key)
-                && self.last_user_prompt_index().is_some();
+                && self.last_user_prompt_index(key).is_some();
             let category = classify_error(&e);
             let actions = ErrorActions {
                 retry: idle,
@@ -167,16 +172,19 @@ impl OxiApp {
                 error.dismissible,
             ) {
                 Some(ErrorAction::Dismiss) => self.run_state_mut(key).stream_error = None,
-                Some(ErrorAction::Retry) => self.retry_last_prompt(),
-                Some(ErrorAction::Continue) => {
+                Some(ErrorAction::OpenSettings) => self.open_provider_settings_for(key),
+                Some(ErrorAction::OpenStorage) => self.open_storage_settings(),
+                // The rest send through the composer, which works on the active chat.
+                Some(ErrorAction::Retry) if self.focus_chat(key) => self.retry_last_prompt(),
+                Some(ErrorAction::Continue) if self.focus_chat(key) => {
                     let current = self.ensure_session_config(key).provider;
                     self.continue_with_agent(current, &e);
                 }
-                Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
-                Some(ErrorAction::SwitchAgent(kind)) => self.continue_with_agent(kind, &e),
-                Some(ErrorAction::CompactRetry) => self.compact_and_retry(),
-                Some(ErrorAction::OpenStorage) => self.open_storage_settings(),
-                None => {}
+                Some(ErrorAction::SwitchAgent(kind)) if self.focus_chat(key) => {
+                    self.continue_with_agent(kind, &e)
+                }
+                Some(ErrorAction::CompactRetry) if self.focus_chat(key) => self.compact_and_retry(),
+                _ => {}
             }
         }
     }
@@ -339,9 +347,8 @@ impl OxiApp {
         }
     }
 
-    /// Opens Settings → Providers on the provider the active chat uses.
-    fn open_provider_settings_for_active(&mut self) {
-        let key = self.active_session_key();
+    /// Opens Settings → Providers on the provider the chat at `key` uses.
+    fn open_provider_settings_for(&mut self, key: SessionKey) {
         let provider = self.ensure_session_config(key).provider;
         self.open_settings_page();
         self.conv.settings_page.tab = super::state::SettingsTab::Providers;
@@ -351,22 +358,28 @@ impl OxiApp {
 
     /// The parent's approval prompt under an open sub-chat transcript: a subagent's requests
     /// use the parent's approval channel.
-    pub(super) fn render_subagent_approval(&mut self, ui: &mut Ui, pa: PendingApproval) {
-        self.render_approval_card(ui, pa);
+    pub(super) fn render_subagent_approval(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        pa: PendingApproval,
+    ) {
+        self.render_approval_card(ui, key, pa);
     }
 
     /// Approve/deny prompt for a shell or built-in filesystem mutation tool.
     /// Rendered at the bottom of the transcript (above the floating composer) so it stays in
     /// view while the run is paused — `stick_to_bottom` keeps the tail visible during a run.
-    fn render_approval_card(&mut self, ui: &mut Ui, pa: PendingApproval) {
+    /// It answers the chat at `key`.
+    fn render_approval_card(&mut self, ui: &mut Ui, key: SessionKey, pa: PendingApproval) {
         if pa.elicitation.is_some() {
-            return self.render_elicitation_card(ui, pa);
+            return self.render_elicitation_card(ui, key, pa);
         }
         let danger = crate::agent::destructive_reason(&pa.name, &pa.summary);
         // Keys answer the card only once it has been on screen for a moment: an Enter meant for
         // something else (pressed as the card pops up) must not approve a command unseen.
         let settled = approval_card_settled(ui.ctx(), &pa);
-        let kb_ready = settled && self.approval_keys_free(ui.ctx());
+        let kb_ready = settled && self.approval_keys_free(ui.ctx(), key);
         let (enter_approve, esc_deny) = if kb_ready {
             ui.input_mut(|i| {
                 let none = egui::Modifiers::NONE;
@@ -380,11 +393,11 @@ impl OxiApp {
             (false, false)
         };
         if enter_approve {
-            self.respond_to_approval(ApprovalDecision::Approve);
+            self.respond_to_approval(key, ApprovalDecision::Approve);
             return;
         }
         if esc_deny {
-            self.respond_to_approval(ApprovalDecision::Deny);
+            self.respond_to_approval(key, ApprovalDecision::Deny);
             return;
         }
         let (card_fill, card_stroke, icon, icon_color) = match danger {
@@ -480,7 +493,7 @@ impl OxiApp {
                             .on_hover_text("Run this call; ask again next time (Enter)")
                     };
                     if allow.clicked() {
-                        self.respond_to_approval(ApprovalDecision::Approve);
+                        self.respond_to_approval(key, ApprovalDecision::Approve);
                     }
                     // A destructive call is a one-time decision: no turn-wide or standing
                     // allow next to it.
@@ -491,7 +504,7 @@ impl OxiApp {
                             )
                             .clicked()
                     {
-                        self.respond_to_approval(ApprovalDecision::ApproveRest);
+                        self.respond_to_approval(key, ApprovalDecision::ApproveRest);
                     }
                     if let Some(prefix) = pa.allow_prefix.as_ref().filter(|_| danger.is_none())
                         && crate::ui::chrome::ghost_button(
@@ -509,7 +522,10 @@ impl OxiApp {
                             self.conv.settings.bash_allowlist.push(prefix.clone());
                             self.save_settings_quietly();
                         }
-                        self.respond_to_approval(ApprovalDecision::AllowPrefix(prefix.clone()));
+                        self.respond_to_approval(
+                            key,
+                            ApprovalDecision::AllowPrefix(prefix.clone()),
+                        );
                     }
                     // Bash is allowed by command prefix instead: one rule for every command
                     // would be a blank cheque.
@@ -528,18 +544,21 @@ impl OxiApp {
                         .clicked()
                     {
                         let root = std::path::PathBuf::from(
-                            self.active_workspace().root_path.trim().to_owned(),
+                            self.conv.workspaces[key.workspace_idx]
+                                .root_path
+                                .trim()
+                                .to_owned(),
                         );
                         if self.conv.settings.allow_tool_in(&root, &pa.name) {
                             self.save_settings_quietly();
                         }
-                        self.respond_to_approval(ApprovalDecision::AllowTool(pa.name.clone()));
+                        self.respond_to_approval(key, ApprovalDecision::AllowTool(pa.name.clone()));
                     }
                     if crate::ui::chrome::ghost_button(ui, "Deny", true)
                         .on_hover_text("Skip this call; the agent is told it was denied (Esc)")
                         .clicked()
                     {
-                        self.respond_to_approval(ApprovalDecision::Deny);
+                        self.respond_to_approval(key, ApprovalDecision::Deny);
                     }
                 });
             });
@@ -547,25 +566,28 @@ impl OxiApp {
     }
 
     /// Enter / Escape answer the approval card only when nothing else would take them: no
-    /// focused field, popup, dropdown, modal, find bar, file picker or context menu. The card
-    /// is drawn before those overlays in a frame, so it would otherwise steal their keys.
-    fn approval_keys_free(&self, ctx: &egui::Context) -> bool {
+    /// focused field, popup, dropdown, modal, file picker or context menu, nor a find bar that
+    /// shows over its chat or the file in front. The card is drawn before those overlays in a
+    /// frame, so it would otherwise steal their keys. `key` is the chat whose card asks.
+    fn approval_keys_free(&self, ctx: &egui::Context, key: SessionKey) -> bool {
         !ctx.egui_wants_keyboard_input()
             && !self.confirm_prompt_open()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && !crate::ui::chrome::modal_shown_recently(ctx)
             && !self.conv.editor.file_picker_open
-            && !self.conv.editor.find_open
-            && self.conv.transcript.find.is_none()
-            && self.conv.transcript.message_menu.is_none()
+            && !self.file_in_front_shows_find(ctx)
+            && self
+                .transcript(key)
+                .is_none_or(|t| !t.find.bar.has_room() && t.message_menu.is_none())
             && self.conv.comment_draft.is_none()
     }
 
-    pub(crate) fn render_empty_state(&mut self, ui: &mut Ui, usable_h: f32) {
+    /// The greeting of the chat at `key` while it has no messages.
+    pub(crate) fn render_empty_state(&mut self, ui: &mut Ui, key: SessionKey, usable_h: f32) {
         let col_w = content_wrap_width(ui);
         let compact = col_w < 560.0;
-        let root = self.active_workspace().root_path.clone();
+        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
         let general = crate::app_dirs::is_general_chats_dir(&root);
         let assistant = crate::assistant::is_assistant_workspace(&root);
         let estimated_h = if general {
@@ -621,15 +643,17 @@ impl OxiApp {
             // Sending would fail right away without credentials: say so up front, with the fix
             // one click away, instead of leaving the user to discover it from an error. Agents
             // already installed and signed in on this computer are offered first.
-            self.first_run_pick_agent(ui.ctx());
-            let provider = self.conv.settings.active_provider;
-            let found_agents: Vec<crate::settings::LlmProviderKind> =
-                if self.active_provider_ready() {
-                    Vec::new()
-                } else {
-                    ready_alternatives(&self.cached_configured_providers(ui.ctx()), provider)
-                };
-            if !self.active_provider_ready() {
+            if key == self.active_session_key() {
+                self.first_run_pick_agent(ui.ctx());
+            }
+            let provider = self.chat_provider(key);
+            let ready = self.chat_provider_ready(key);
+            let found_agents: Vec<crate::settings::LlmProviderKind> = if ready {
+                Vec::new()
+            } else {
+                ready_alternatives(&self.cached_configured_providers(ui.ctx()), provider)
+            };
+            if !ready {
                 Frame::new()
                     .fill(crate::theme::c_warning_bg())
                     .stroke(Stroke::new(1.0, crate::theme::c_warning_stroke()))
@@ -700,7 +724,10 @@ impl OxiApp {
                                     picked = Some(*kind);
                                 }
                             }
-                            if let Some(kind) = picked {
+                            // The composer's agent is the active chat's.
+                            if let Some(kind) = picked
+                                && self.focus_chat(key)
+                            {
                                 self.set_active_session_provider(kind);
                                 self.save_settings_quietly();
                             }
@@ -802,8 +829,10 @@ impl OxiApp {
                             compact,
                         )
                         .clicked()
+                            // The prompt goes into the composer, the active chat's.
+                            && self.focus_chat(key)
                         {
-                            let draft = &mut self.conv.composer.input;
+                            let draft = &mut self.current_composer_mut().input;
                             if draft.trim().is_empty() {
                                 draft.clear();
                             } else if !draft.ends_with('\n') {
@@ -812,7 +841,7 @@ impl OxiApp {
                             draft.push_str(prompt);
                             // A suggestion is a starting point, not a terminal action: put
                             // the caret in the composer so the user can tailor it.
-                            self.conv.composer.focus_next_frame = true;
+                            self.conv.composers.focus_next_frame = true;
                         }
                     }
                 });
@@ -823,7 +852,7 @@ impl OxiApp {
 
     /// [`Self::render_status_banner`] in the chat column, taking no room when there is nothing
     /// to say.
-    fn render_pinned_banners(&mut self, ui: &mut Ui, column_center_w: f32) {
+    fn render_pinned_banners(&mut self, ui: &mut Ui, key: SessionKey, column_center_w: f32) {
         let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
         let pad = ((column_center_w - col_w) * 0.5).max(0.0);
         let area = ui.available_rect_before_wrap();
@@ -833,59 +862,64 @@ impl OxiApp {
             egui::pos2(area.left() + pad + col_w, area.bottom()),
         );
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        self.render_status_banner(&mut column);
+        self.render_status_banner(&mut column, key);
         let used = column.min_rect();
         if used.height() > 1.0 {
             ui.add_space(used.bottom() - area.top());
         }
     }
 
+    /// Draw the transcript of the chat at `key` (need not be the current one) from its own
+    /// view state in the per-chat store.
     pub(crate) fn render_conversation(
         &mut self,
         ui: &mut Ui,
+        key: SessionKey,
         column_center_w: f32,
         scroll_budget: f32,
         bottom_overlay_h: f32,
         allow_wheel_scroll: bool,
     ) {
-        // The secondary split column renders a conversation directly, without the composer.
-        if self.render_subagent_chat(ui, scroll_budget) {
+        if self.render_subagent_chat(ui, key, scroll_budget) {
             return;
         }
-        self.render_subagent_roster(ui);
-        self.render_pinned_banners(ui, column_center_w);
+        self.render_subagent_roster(ui, key);
+        self.render_pinned_banners(ui, key, column_center_w);
         let transcript_h = scroll_budget.min(ui.available_height()).max(40.0);
-        let copy_selection = self.hold_selection_for_message_menu(ui.ctx());
-        let wi = self.conv.active_workspace;
-        let si = self.conv.workspaces[wi].active;
+        let copy_selection = self.hold_selection_for_message_menu(ui.ctx(), key);
+        let SessionKey {
+            workspace_idx: wi,
+            session_idx: si,
+        } = key;
+        // The view state below is this chat's own entry (`chat_mut(chat)`), current or not.
+        let chat = self.session_by_key(key).chat_id;
         let is_assistant_ws = self.is_assistant_workspace(wi);
         if is_assistant_ws {
-            self.sync_chapter_history_for_active();
+            self.sync_chapter_history(key);
         }
         let mut request_load_prev_chapter = false;
 
         // A failure adds its card below the reply just as streaming (which kept the view at the
         // bottom) ends; without this the card would appear hidden behind the composer.
-        let chat_error = self.chat_error();
+        let chat_error = self.chat_error(key);
         crate::ui::messages::set_covered_error(
             ui.ctx(),
             chat_error
                 .as_ref()
                 .filter(|e| e.covers_reply)
-                .map(|_| self.active_session().messages.len()),
+                .map(|_| self.session_by_key(key).messages.len()),
         );
-        let error_shown = chat_error
-            .as_ref()
-            .map(|e| (self.active_session_key(), e.text.clone()));
-        if self.conv.transcript.error_shown != error_shown {
-            if error_shown.is_some() && self.conv.transcript.at_bottom {
-                self.conv.transcript.scroll_to_bottom_once = true;
+        let error_shown = chat_error.as_ref().map(|e| (key, e.text.clone()));
+        let transcript = self.conv.transcripts.chat_mut(chat);
+        if transcript.error_shown != error_shown {
+            if error_shown.is_some() && transcript.at_bottom {
+                transcript.scroll_to_bottom_once = true;
             }
-            self.conv.transcript.error_shown = error_shown;
+            transcript.error_shown = error_shown;
         }
 
         let scroll_outer_w = ui.available_width();
-        let force_scroll_bottom = self.conv.transcript.scroll_to_bottom_once;
+        let force_scroll_bottom = self.conv.transcripts.chat_mut(chat).scroll_to_bottom_once;
         // Suppress auto-stick whenever the user has an active text selection
         // (dragging or just holding one) so streaming growth doesn't yank the
         // viewport away from their selection.
@@ -932,7 +966,7 @@ impl OxiApp {
         });
 
         // Prompt navigation (keyboard steps and the turn outline) for this transcript.
-        let scroll_id = self.conv.transcript.scroll_id;
+        let scroll_id = self.conv.transcripts.chat_mut(chat).scroll_id;
         let now = ui.input(|input| input.time);
         let jump_request: Option<PromptJump> = ui.ctx().data_mut(|d| {
             let id = prompt_jump_request_id(scroll_id);
@@ -951,41 +985,54 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
         let mut prompt_marks: Vec<PromptMark> = Vec::new();
-        let find_open = self.conv.transcript.find.is_some();
+        // Not while it has no room to show.
+        let find_shows = self.conv.transcripts.chat_mut(chat).find.bar.has_room();
 
         // Hold stick-to-bottom for a few frames while a newly opened/session-loaded
         // conversation settles its layout.
-        let hold_stick = self.conv.transcript.stick_bottom_hold_frames > 0;
+        let hold_stick = self
+            .conv
+            .transcripts
+            .chat_mut(chat)
+            .stick_bottom_hold_frames
+            > 0;
         // While finding, the view belongs to the match, not to the streaming tail.
         let stick_bottom = !manual_layout_change
             && !user_has_selection
-            && !self.conv.transcript.chapter_history.awaiting_prepend_delta
-            && self.conv.transcript.find.is_none()
+            && !find_shows
+            && !self
+                .conv
+                .transcripts
+                .chat_mut(chat)
+                .chapter_history
+                .awaiting_prepend_delta
             && jump_request.is_none()
             && last_jump.is_none()
             && (force_scroll_bottom
                 || hold_stick
-                || self.active_waiting_response()
+                || self.waiting_response(key)
                 || self.conv.workspaces[wi].sessions[si]
                     .messages
                     .last()
                     .is_some_and(|m| m.role == MsgRole::Assistant && m.streaming));
 
-        let stall = self.active_stall();
-        let active_key = self.active_session_key();
-        let bg_tools = self.session_acp_background_tools(active_key);
+        let stall = self.stall_for(key);
+        let bg_tools = self.session_acp_background_tools(key);
         let bg_tool_ids: std::collections::HashSet<String> =
             bg_tools.iter().map(|t| t.tool_call_id.clone()).collect();
-        crate::ui::messages::set_turn_busy(ui.ctx(), self.active_waiting_response());
+        crate::ui::messages::set_turn_busy(ui.ctx(), self.waiting_response(key));
         crate::ui::messages::set_background_tools(ui.ctx(), bg_tool_ids);
         let mut painted_scroll_offset = 0.0;
-        let mut find_count = 0;
+        // Where Find's current match is.
+        let mut find_match = None;
         let scroll_output = ScrollArea::vertical()
             .max_width(scroll_outer_w)
-            .id_salt(self.conv.transcript.scroll_id)
+            .id_salt(scroll_id)
             .max_height(transcript_h)
             // Keep full height when the transcript is short so the composer stays bottom-anchored.
             .auto_shrink([false, false])
+            // The column leaves room for the bar (`chat_column_center_width`).
+            .content_margin(egui::Margin::ZERO)
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .scroll_source(egui::containers::scroll_area::ScrollSource {
                 drag: egui::containers::scroll_area::DragScroll::Never,
@@ -1009,6 +1056,8 @@ impl OxiApp {
                     }
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
+                        let transcript_id = super::transcripts::transcript_ui_id(chat);
+                        crate::ui::messages::set_transcript(ui.ctx(), transcript_id);
                         crate::ui::messages::set_display_root(
                             ui.ctx(),
                             &self.conv.workspaces[wi].root_path,
@@ -1027,10 +1076,18 @@ impl OxiApp {
                         crate::markdown::set_chat_file_context(ui.ctx(), chat_file_ctx);
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
                         let has_archived_chapters = is_assistant_ws
-                            && !self.conv.transcript.chapter_history.chapters.is_empty();
+                            && !self
+                                .conv
+                                .transcripts
+                                .chat_mut(chat)
+                                .chapter_history
+                                .chapters
+                                .is_empty();
                         if message_count == 0 && !has_archived_chapters {
+                            // For the bar, which also tells an invalid pattern.
+                            self.search_chat(key, &[]);
                             let usable_h = (transcript_h - bottom_overlay_h - 20.0).max(0.0);
-                            self.render_empty_state(ui, usable_h);
+                            self.render_empty_state(ui, key, usable_h);
                         } else {
                             // The whole history is walked every frame, but only units near the
                             // viewport are actually rendered; the rest advance the cursor by
@@ -1040,10 +1097,15 @@ impl OxiApp {
                                 .clip_rect()
                                 .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
                             let width_bits = col_w.round().to_bits();
+                            // A new width invalidates every cached height, and re-measuring the
+                            // whole history on each frame of a window resize drag made resizing
+                            // lag (~25 ms/frame at 300 turns). While the width keeps changing,
+                            // off-screen units reuse their height from the old width as an
+                            // estimate; once it settles they are all measured again in one frame.
                             let now = ui.input(|input| input.time);
                             let tool_detail = self.conv.settings.tool_detail;
                             crate::ui::messages::set_tool_detail(ui.ctx(), tool_detail);
-                            let transcript = &mut self.conv.transcript;
+                            let transcript = self.conv.transcripts.chat_mut(chat);
                             if transcript.tool_detail != tool_detail {
                                 transcript.tool_detail = tool_detail;
                                 transcript.heights.clear();
@@ -1061,6 +1123,21 @@ impl OxiApp {
                                         TRANSCRIPT_RESIZE_SETTLE,
                                     ));
                             }
+                            // Normally cull to keep per-frame cost O(visible). Two exceptions keep
+                            // text selection working:
+                            //   1. While a selection or drag-select exists, render every unit so
+                            //      egui does not drop an off-screen endpoint (it deselects the moment
+                            //      either endpoint's label is not rendered this frame).
+                            //   2. While the pointer rests over the transcript (not scrolling),
+                            //      never cull a unit that was rendered last frame. egui latches a
+                            //      press to a widget using the PREVIOUS frame's rects, so the
+                            //      message under the pointer must already be a real laid-out widget
+                            //      before the click; with stick-to-bottom nudging the offset every
+                            //      frame, plain culling made units near the margin flip between a
+                            //      label and an `add_space` placeholder. Keeping the rendered set
+                            //      sticky gives the same stability as rendering everything, at the
+                            //      cost of only the units that have actually been on screen —
+                            //      rendering the whole history cost ~27 ms/frame at 300 turns.
                             let cull_enabled = !user_has_selection;
                             let (pointer_over_transcript, scrolling) = ui.ctx().input(|input| {
                                 (
@@ -1073,7 +1150,7 @@ impl OxiApp {
                             });
                             let keep_rendered = pointer_over_transcript && !scrolling;
                             let previously_rendered =
-                                std::mem::take(&mut self.conv.transcript.rendered);
+                                std::mem::take(&mut self.conv.transcripts.chat_mut(chat).rendered);
 
                             // UI-only archived Assistant chapters + simple divider bar above the
                             // active chapter. Never concatenated into `session.messages`.
@@ -1082,7 +1159,8 @@ impl OxiApp {
                                     .previous_chapter
                                     .clone();
                                 let prefix_top = ui.cursor().min.y;
-                                let history = &mut self.conv.transcript.chapter_history;
+                                let history =
+                                    &mut self.conv.transcripts.chat_mut(chat).chapter_history;
                                 let oldest_prev = history
                                     .chapters
                                     .first()
@@ -1135,6 +1213,10 @@ impl OxiApp {
                                             render_chapter_divider(ui, divider_at);
                                         }
                                         let ch_id = history.chapters[ci].id.clone();
+                                        crate::ui::messages::set_transcript(
+                                            ui.ctx(),
+                                            transcript_id.with(&ch_id),
+                                        );
                                         let ch_units =
                                             transcript_units(&history.chapters[ci].messages);
                                         let hide_handoff = ci > 0
@@ -1169,29 +1251,24 @@ impl OxiApp {
                                             }
                                             let unit_id =
                                                 ui.id().with(("archived_chapter", &ch_id, start));
-                                            ui.scope_builder(
-                                                egui::UiBuilder::new().id(unit_id),
-                                                |ui| {
-                                                    if ch_msgs[start].role == MsgRole::Assistant {
-                                                        let previous_agent = ch_msgs[..start]
-                                                            .iter()
-                                                            .rev()
-                                                            .filter(|m| {
-                                                                m.role == MsgRole::Assistant
-                                                            })
-                                                            .find_map(|m| m.route.as_deref())
-                                                            .map(|r| r.provider);
-                                                        render_assistant_message_run(
-                                                            ui,
-                                                            start,
-                                                            &ch_msgs[start..end],
-                                                            previous_agent,
-                                                        );
-                                                    } else {
-                                                        render_message(ui, start, &ch_msgs[start]);
-                                                    }
-                                                },
-                                            );
+                                            in_column(ui, unit_id, |ui| {
+                                                if ch_msgs[start].role == MsgRole::Assistant {
+                                                    let previous_agent = ch_msgs[..start]
+                                                        .iter()
+                                                        .rev()
+                                                        .filter(|m| m.role == MsgRole::Assistant)
+                                                        .find_map(|m| m.route.as_deref())
+                                                        .map(|r| r.provider);
+                                                    render_assistant_message_run(
+                                                        ui,
+                                                        start,
+                                                        &ch_msgs[start..end],
+                                                        previous_agent,
+                                                    );
+                                                } else {
+                                                    render_message(ui, start, &ch_msgs[start]);
+                                                }
+                                            });
                                             let height = ui.cursor().min.y - top;
                                             history.heights.insert(
                                                 h_key,
@@ -1204,6 +1281,7 @@ impl OxiApp {
                                         }
                                     }
                                     set_rendering_archived(ui.ctx(), false);
+                                    crate::ui::messages::set_transcript(ui.ctx(), transcript_id);
                                     let fallback_at =
                                         history.chapters.last().map_or(0, |c| c.rotated_at);
                                     let active_divider_at = active_prev_link
@@ -1237,30 +1315,20 @@ impl OxiApp {
                                     .is_some_and(is_previous_chapter_handoff);
                             let units =
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
-                            let find_matches = self.chat_find_matches(&units);
-                            find_count = find_matches.len();
-                            let find_target = self
-                                .conv
-                                .transcript
-                                .find
-                                .as_ref()
-                                .and_then(|find| find_matches.get(find.current).copied());
-                            let mut find_reveal = self
-                                .conv
-                                .transcript
-                                .find
-                                .as_ref()
-                                .is_some_and(|find| find.reveal);
+                            self.search_chat(key, &units);
+                            let find = &self.conv.transcripts.chat_mut(chat).find;
+                            let find_target = find.current_match();
+                            let mut find_reveal = find.reveal;
+                            // What floats over the transcript's top.
+                            let clearance = if find_shows {
+                                find.bar.clearance()
+                            } else {
+                                SPACE_SM
+                            };
+                            let find_pattern = find.pattern();
                             // Find matches are marked inside the transcript's text only; the
-                            // query is cleared again right after the units are drawn.
-                            crate::theme::set_text_highlight_query(
-                                ui.ctx(),
-                                self.conv
-                                    .transcript
-                                    .find
-                                    .as_ref()
-                                    .map(|find| find.query.clone()),
-                            );
+                            // pattern is cleared again right after the units are drawn.
+                            crate::theme::set_text_highlight(ui.ctx(), find_pattern);
                             for (start, end) in units {
                                 if hide_active_handoff && start == 0 {
                                     continue;
@@ -1268,13 +1336,14 @@ impl OxiApp {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
                                     transcript_unit_fingerprint(&messages[start..end]);
-                                let key = (wi, si, start);
+                                let unit_key = (wi, si, start);
                                 let top = ui.cursor().min.y;
                                 let cached_height = self
                                     .conv
-                                    .transcript
+                                    .transcripts
+                                    .chat_mut(chat)
                                     .heights
-                                    .get(&key)
+                                    .get(&unit_key)
                                     .filter(|entry| {
                                         (entry.width_bits == width_bits || resizing)
                                             && entry.fingerprint == fingerprint
@@ -1286,7 +1355,7 @@ impl OxiApp {
                                     && !is_find_target
                                     && let Some(height) = cached_height
                                     && (top > viewport.bottom() || top + height < viewport.top())
-                                    && !(keep_rendered && previously_rendered.contains(&key))
+                                    && !(keep_rendered && previously_rendered.contains(&unit_key))
                                 {
                                     if is_prompt {
                                         prompt_marks.push(PromptMark { start, top, height });
@@ -1304,7 +1373,7 @@ impl OxiApp {
                                 // enough: egui salts a child's ids with the parent's running child
                                 // count, so every label's id shifted whenever culling changed —
                                 // which dropped a text selection the moment a drag began.
-                                let unit_id = ui.id().with(key);
+                                let unit_id = ui.id().with(unit_key);
                                 let find_slot =
                                     is_find_target.then(|| ui.painter().add(egui::Shape::Noop));
                                 let evidence: Vec<crate::evidence::EvidenceReport> = messages
@@ -1317,7 +1386,7 @@ impl OxiApp {
                                     && messages[start].role == MsgRole::Assistant)
                                     .then(|| super::review::review_followup(messages, start))
                                     .flatten();
-                                ui.scope_builder(egui::UiBuilder::new().id(unit_id), |ui| {
+                                in_column(ui, unit_id, |ui| {
                                     if messages[start].role == MsgRole::Assistant {
                                         let previous_agent = messages[..start]
                                             .iter()
@@ -1341,22 +1410,19 @@ impl OxiApp {
                                     }
                                 });
                                 if !evidence.is_empty() {
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().id(unit_id.with("evidence")),
-                                        |ui| {
-                                            for report in &evidence {
-                                                self.render_evidence(ui, report);
-                                            }
-                                        },
-                                    );
+                                    in_column(ui, unit_id.with("evidence"), |ui| {
+                                        let chat = self.conv.workspaces[wi].sessions[si].chat_id;
+                                        for report in &evidence {
+                                            self.render_evidence(ui, chat, report);
+                                        }
+                                    });
                                 }
                                 if let Some(followup) = review_followup
-                                    && !self.active_waiting_response()
+                                    && !self.waiting_response(key)
                                 {
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().id(unit_id.with("review")),
-                                        |ui| self.render_review_followup(ui, followup),
-                                    );
+                                    in_column(ui, unit_id.with("review"), |ui| {
+                                        self.render_review_followup(ui, key, followup)
+                                    });
                                 }
                                 let height = ui.cursor().min.y - top;
                                 if is_prompt {
@@ -1378,10 +1444,10 @@ impl OxiApp {
                                         egui::pos2(ui.max_rect().right(), top + height),
                                     );
                                     find::paint_match(ui, slot, rect);
+                                    find_match = Some(rect);
                                     if std::mem::take(&mut find_reveal) {
                                         // Land below the floating find bar, not under it.
-                                        let clear =
-                                            rect.with_min_y(rect.top() - find::BAR_CLEARANCE);
+                                        let clear = rect.with_min_y(rect.top() - clearance);
                                         ui.scroll_to_rect(clear, Some(Align::TOP));
                                     }
                                 }
@@ -1392,7 +1458,7 @@ impl OxiApp {
                                         egui::pos2(ui.max_rect().left(), top),
                                         egui::pos2(ui.max_rect().right(), top + height),
                                     );
-                                    self.detect_message_menu(ui, unit_rect, (wi, si), (start, end));
+                                    self.detect_message_menu(ui, unit_rect, key, (start, end));
                                 }
                                 // Sticky only if it was actually near the viewport: units rendered
                                 // just to measure a missing height (e.g. right after a session
@@ -1400,12 +1466,16 @@ impl OxiApp {
                                 let near_viewport =
                                     top <= viewport.bottom() && top + height >= viewport.top();
                                 if near_viewport
-                                    || (keep_rendered && previously_rendered.contains(&key))
+                                    || (keep_rendered && previously_rendered.contains(&unit_key))
                                 {
-                                    self.conv.transcript.rendered.insert(key);
+                                    self.conv
+                                        .transcripts
+                                        .chat_mut(chat)
+                                        .rendered
+                                        .insert(unit_key);
                                 }
-                                self.conv.transcript.heights.insert(
-                                    key,
+                                self.conv.transcripts.chat_mut(chat).heights.insert(
+                                    unit_key,
                                     super::state::TranscriptUnitHeight {
                                         width_bits,
                                         fingerprint,
@@ -1413,10 +1483,9 @@ impl OxiApp {
                                     },
                                 );
                             }
-                            crate::theme::set_text_highlight_query(ui.ctx(), None);
+                            crate::theme::set_text_highlight(ui.ctx(), None);
                             crate::markdown::set_chat_file_context(ui.ctx(), None);
                             if let Some(jump) = jump_request {
-                                let clearance = prompt_clearance(find_open);
                                 let at = ui.clip_rect().top() + clearance;
                                 let tops: Vec<f32> =
                                     prompt_marks.iter().map(|mark| mark.top).collect();
@@ -1460,7 +1529,7 @@ impl OxiApp {
                             if let Some((fork_start, fork_end)) =
                                 crate::ui::messages::take_fork_message(ui.ctx())
                             {
-                                self.fork_active_chat(fork_start, fork_end, false);
+                                self.fork_chat(key, fork_start, fork_end, false);
                                 crate::ui::chrome::show_toast(ui.ctx(), "Forked chat");
                             }
                             if let Some(act) =
@@ -1468,7 +1537,7 @@ impl OxiApp {
                             {
                                 match act {
                                     crate::ui::messages::UserMessageAction::Fork(idx) => {
-                                        self.fork_active_chat(idx, idx + 1, true);
+                                        self.fork_chat(key, idx, idx + 1, true);
                                         crate::ui::chrome::show_toast(ui.ctx(), "Forked chat");
                                     }
                                     crate::ui::messages::UserMessageAction::Rewind(index) => {
@@ -1482,21 +1551,19 @@ impl OxiApp {
                                 }
                             }
                             // The match was laid out (it is never culled), so its reveal is done.
-                            if let Some(find) = self.conv.transcript.find.as_mut() {
-                                find.reveal = find_reveal && find_target.is_none();
-                            }
+                            self.conv.transcripts.chat_mut(chat).find.reveal =
+                                find_reveal && find_target.is_none();
                             if let Some(quiet) = stall {
-                                self.render_stall_notice(ui, quiet);
-                            } else if !self.active_waiting_response() && !bg_tools.is_empty() {
-                                self.render_background_wait_notice(ui, &bg_tools);
+                                self.render_stall_notice(ui, key, quiet);
+                            } else if !self.waiting_response(key) && !bg_tools.is_empty() {
+                                self.render_background_wait_notice(ui, key, &bg_tools);
                             }
                             if let Some(chat_changes) = super::turn_changes::collect_chat_changes(
                                 &self.conv.workspaces[wi].sessions[si].messages,
                             ) {
-                                ui.scope_builder(
-                                    egui::UiBuilder::new().id(ui.id().with("chat_changes")),
-                                    |ui| self.render_chat_changes(ui, &chat_changes),
-                                );
+                                in_column(ui, ui.id().with("chat_changes"), |ui| {
+                                    self.render_chat_changes(ui, key, &chat_changes)
+                                });
                             }
                         }
                     });
@@ -1510,7 +1577,10 @@ impl OxiApp {
                 // Where the card landed this frame, for the "Question waiting" pill below.
                 ui.ctx()
                     .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)));
-                if let Some(pa) = self.active_pending_approval() {
+                if let Some(pa) = self
+                    .run_state(key)
+                    .and_then(|run| run.pending_approval.clone())
+                {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1519,7 +1589,7 @@ impl OxiApp {
                         }
                         let card = ui.vertical(|ui| {
                             ui.set_width(col_w);
-                            self.render_approval_card(ui, pa);
+                            self.render_approval_card(ui, key, pa);
                         });
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(egui::Id::new(PENDING_CARD_RECT), card.response.rect)
@@ -1539,7 +1609,7 @@ impl OxiApp {
                         }
                         ui.vertical(|ui| {
                             ui.set_width(col_w);
-                            self.render_chat_error(ui, error);
+                            self.render_chat_error(ui, key, error);
                         });
                     });
                 }
@@ -1574,13 +1644,13 @@ impl OxiApp {
                 }
             });
 
-        self.conv.transcript.viewport = Some((
+        self.conv.transcripts.chat_mut(chat).viewport = Some((
             ui.layer_id(),
             scroll_output.inner_rect.intersect(ui.clip_rect()),
         ));
 
         if request_load_prev_chapter {
-            self.load_previous_chapter();
+            self.load_previous_chapter(key);
             ui.ctx().request_repaint();
         }
 
@@ -1595,21 +1665,23 @@ impl OxiApp {
             ui.ctx().request_discard("transcript scroll changed");
         }
 
-        if self.conv.transcript.find.is_some() {
-            let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
-            let pad = ((column_center_w - col_w) * 0.5).max(0.0);
-            let anchor = egui::pos2(
-                scroll_output.inner_rect.left() + pad + col_w,
-                scroll_output.inner_rect.top() + SPACE_SM,
-            );
-            self.render_chat_find_bar(ui.ctx(), anchor, find_count);
-        }
+        // What floats over everything shows only where the transcript has room for it: in a small
+        // group it would cover the group's tabs or the group beside it.
+        let room = scroll_output.inner_rect.intersect(ui.clip_rect());
+        // Mirrors the real composer height (see `render_composer`).
+        let composer_h = self.composer(key).measured_full_h.max(80.0);
+        let above_composer = scroll_output.inner_rect.bottom() - composer_h - 6.0;
+        // Above the button to scroll to the bottom too.
+        let above = room.with_max_y(above_composer - FLOATING_BTN);
+        let scrolled = egui::vec2(0.0, painted_scroll_offset);
+        let find_match = find_match.map(|rect| rect.translate(scrolled));
+        self.render_chat_find_bar(ui.ctx(), key, room, above, find_match);
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
         let max_offset =
             (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         let from_bottom = max_offset - scroll_output.state.offset.y;
-        self.conv.transcript.at_bottom = from_bottom <= 80.0;
+        self.conv.transcripts.chat_mut(chat).at_bottom = from_bottom <= 80.0;
 
         if prompt_marks.len() >= turn_rail::RAIL_MIN_PROMPTS && bottom_overlay_h > 20.0 {
             let messages = &self.conv.workspaces[wi].sessions[si].messages;
@@ -1632,11 +1704,11 @@ impl OxiApp {
             ui.ctx()
                 .input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
         }
-        self.render_message_menu(ui.ctx());
+        self.render_message_menu(ui.ctx(), key);
 
         // A blocked agent (approval or question card at the tail) turns the plain arrow into an
         // accent pill that says why: otherwise a user scrolled up never learns the run is waiting.
-        let waiting_label = self.active_run_state().and_then(|run| {
+        let waiting_label = self.run_state(key).and_then(|run| {
             run.pending_approval.as_ref().map(|p| {
                 if p.elicitation.is_some() {
                     "Question waiting"
@@ -1646,10 +1718,7 @@ impl OxiApp {
             })
         });
         if from_bottom > 80.0 {
-            const BTN: f32 = 32.0;
-            // Sit the button docked just above the composer's top edge. Mirror the real composer
-            // height (see `render_composer` in sidebar.rs).
-            let composer_h = self.conv.composer.measured_full_h.max(80.0);
+            const BTN: f32 = FLOATING_BTN;
             // The pill only says why when the card is out of sight: over a card that is already
             // on screen it just covers the question it points at.
             let visible_bottom = scroll_output.inner_rect.bottom() - composer_h;
@@ -1660,12 +1729,14 @@ impl OxiApp {
                     r.top() < visible_bottom - 24.0 && r.bottom() > scroll_output.inner_rect.top()
                 });
             let waiting_label = waiting_label.filter(|_| !card_in_view);
-            let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 6.0;
+            // Sit the button docked just above the composer's top edge.
+            let bottom_y = above_composer;
             let center_x = scroll_output.inner_rect.center().x;
             let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
             let col_right = scroll_output.inner_rect.left()
                 + ((column_center_w - col_w) * 0.5).max(0.0)
                 + col_w;
+            let fits = |pos, size| room.contains_rect(egui::Rect::from_min_size(pos, size));
             let mut jump = false;
             if let Some(label) = waiting_label {
                 let galley = ui.painter().layout_no_wrap(
@@ -1675,51 +1746,53 @@ impl OxiApp {
                 );
                 let size = egui::vec2(galley.size().x + 14.0 + 12.0 + 6.0 + 12.0, BTN - 4.0);
                 let pos = egui::pos2(center_x - size.x * 0.5, bottom_y - size.y);
-                egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos)
-                    .show(ui.ctx(), |ui| {
-                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                        let rounding = CornerRadius::same((size.y * 0.5) as u8);
-                        ui.painter().add(
-                            egui::epaint::Shadow {
-                                offset: [0, 2],
-                                blur: 12,
-                                spread: 0,
-                                color: egui::Color32::from_black_alpha(110),
-                            }
-                            .as_shape(rect, rounding),
-                        );
-                        let fill = if resp.hovered() {
-                            c_accent().gamma_multiply(0.85)
-                        } else {
-                            c_accent()
-                        };
-                        ui.painter().rect_filled(rect, rounding, fill);
-                        let icon_pos = egui::pos2(rect.left() + 12.0 + 7.0, rect.center().y);
-                        ui.painter().text(
-                            icon_pos,
-                            egui::Align2::CENTER_CENTER,
-                            ICON_ARROW_DOWN,
-                            egui::FontId::new(FS_SMALL, crate::theme::icon_font()),
-                            c_on_accent(),
-                        );
-                        ui.painter().galley(
-                            egui::pos2(
-                                rect.left() + 12.0 + 14.0 + 6.0,
-                                rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            c_on_accent(),
-                        );
-                        let resp = resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("The agent is waiting for you. Jump to it");
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                if fits(pos, size) {
+                    egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos)
+                        .show(ui.ctx(), |ui| {
+                            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                            let rounding = CornerRadius::same((size.y * 0.5) as u8);
+                            ui.painter().add(
+                                egui::epaint::Shadow {
+                                    offset: [0, 2],
+                                    blur: 12,
+                                    spread: 0,
+                                    color: egui::Color32::from_black_alpha(110),
+                                }
+                                .as_shape(rect, rounding),
+                            );
+                            let fill = if resp.hovered() {
+                                c_accent().gamma_multiply(0.85)
+                            } else {
+                                c_accent()
+                            };
+                            ui.painter().rect_filled(rect, rounding, fill);
+                            let icon_pos = egui::pos2(rect.left() + 12.0 + 7.0, rect.center().y);
+                            ui.painter().text(
+                                icon_pos,
+                                egui::Align2::CENTER_CENTER,
+                                ICON_ARROW_DOWN,
+                                egui::FontId::new(FS_SMALL, crate::theme::icon_font()),
+                                c_on_accent(),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left() + 12.0 + 14.0 + 6.0,
+                                    rect.center().y - galley.size().y * 0.5,
+                                ),
+                                galley,
+                                c_on_accent(),
+                            );
+                            let resp = resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("The agent is waiting for you. Jump to it");
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                            });
+                            jump = resp.clicked();
                         });
-                        jump = resp.clicked();
-                    });
+                }
             } else {
                 // When the chat column has a right margin (normal/wide windows), park the jump
                 // button in that empty gutter beside the composer's top-right corner so it never
@@ -1734,77 +1807,88 @@ impl OxiApp {
                 } else {
                     egui::pos2(center_x - BTN * 0.5, bottom_y - BTN)
                 };
-                egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos)
-                    .show(ui.ctx(), |ui| {
-                        let look = crate::ui::chrome::IconButtonLook {
-                            fill: c_bg_elevated_2(),
-                            hover_fill: crate::theme::c_row_hover(),
-                            stroke: c_border(),
-                            hover_stroke: c_text_faint(),
-                            rounding: CornerRadius::same((BTN * 0.5) as u8),
-                            glyph: c_text(),
-                        };
-                        // Opaque backdrop + soft shadow so the button separates crisply from
-                        // whatever text, tables or code scroll underneath it.
-                        let shadow_rect = egui::Rect::from_min_size(pos, egui::vec2(BTN, BTN));
-                        ui.painter().add(
-                            egui::epaint::Shadow {
-                                offset: [0, 3],
-                                blur: 14,
-                                spread: 1,
-                                color: egui::Color32::from_black_alpha(135),
-                            }
-                            .as_shape(shadow_rect, CornerRadius::same((BTN * 0.5) as u8)),
-                        );
-                        ui.painter().rect_filled(
-                            shadow_rect.expand(1.5),
-                            CornerRadius::same(((BTN + 3.0) * 0.5) as u8),
-                            c_bg_main().gamma_multiply(0.92),
-                        );
-                        let resp = crate::ui::chrome::icon_button_core(
-                            ui,
-                            ICON_ARROW_DOWN,
-                            egui::vec2(BTN, BTN),
-                            FS_SMALL,
-                            false,
-                            &look,
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Jump to latest");
-                        jump = resp.clicked();
-                    });
+                if fits(pos, egui::Vec2::splat(BTN)) {
+                    egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos)
+                        .show(ui.ctx(), |ui| {
+                            jump = floating_round_button(ui, ICON_ARROW_DOWN, "Jump to latest")
+                                .on_hover_text("Jump to latest")
+                                .clicked();
+                        });
+                }
             }
             if jump {
-                self.conv.transcript.scroll_to_bottom_once = true;
+                self.conv.transcripts.chat_mut(chat).scroll_to_bottom_once = true;
                 ui.ctx().request_repaint();
             }
         }
 
         // Only clear the flag consumed this frame — the jump button above may have just
         // re-armed it for the next frame.
-        if force_scroll_bottom && self.conv.transcript.scroll_to_bottom_once {
-            self.conv.transcript.scroll_to_bottom_once = false;
+        let transcript = self.conv.transcripts.chat_mut(chat);
+        if force_scroll_bottom && transcript.scroll_to_bottom_once {
+            transcript.scroll_to_bottom_once = false;
             // Startup/session-load layout is not stable in one pass. Holding stick-to-bottom
             // briefly ensures the restored conversation opens at its actual final message.
-            self.conv.transcript.stick_bottom_hold_frames =
-                self.conv.transcript.stick_bottom_hold_frames.max(3);
+            transcript.stick_bottom_hold_frames = transcript.stick_bottom_hold_frames.max(3);
         }
-        if self.conv.transcript.stick_bottom_hold_frames > 0 && ui.ctx().current_pass_index() == 0 {
-            self.conv.transcript.stick_bottom_hold_frames -= 1;
+        if transcript.stick_bottom_hold_frames > 0 && ui.ctx().current_pass_index() == 0 {
+            transcript.stick_bottom_hold_frames -= 1;
             ui.ctx().request_repaint();
         }
     }
 }
 
-/// Room kept above a prompt reached by a jump, for the overlays at the transcript's top.
-fn prompt_clearance(find_open: bool) -> f32 {
-    if find_open {
-        find::BAR_CLEARANCE
-    } else {
-        SPACE_SM
-    }
+/// Draws a part of the transcript that may be wider than the chat column, without widening the
+/// column. Otherwise the text after it would wrap at another width whenever that part is drawn,
+/// and it is skipped while out of view.
+fn in_column(ui: &mut Ui, id: egui::Id, add_contents: impl FnOnce(&mut Ui)) {
+    let right = ui.max_rect().right();
+    let mut part = ui.new_child(egui::UiBuilder::new().id(id));
+    add_contents(&mut part);
+    let drawn = part.min_rect();
+    ui.advance_cursor_after_rect(drawn.with_max_x(drawn.right().min(right)));
+}
+
+/// Size of the round button floating over the transcript.
+const FLOATING_BTN: f32 = 32.0;
+
+/// A round button floating over the transcript ("Jump to latest"), at the
+/// cursor of `ui` (an `Area`'s). An opaque backdrop and soft shadow separate it crisply from
+/// whatever text, tables or code scroll underneath it.
+fn floating_round_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
+    let size = egui::vec2(FLOATING_BTN, FLOATING_BTN);
+    let rounding = CornerRadius::same((FLOATING_BTN * 0.5) as u8);
+    let look = crate::ui::chrome::IconButtonLook {
+        fill: c_bg_elevated_2(),
+        hover_fill: crate::theme::c_row_hover(),
+        stroke: c_border(),
+        hover_stroke: c_text_faint(),
+        rounding,
+        glyph: c_text(),
+    };
+    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    ui.painter().add(
+        egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 14,
+            spread: 1,
+            color: egui::Color32::from_black_alpha(135),
+        }
+        .as_shape(rect, rounding),
+    );
+    ui.painter().rect_filled(
+        rect.expand(1.5),
+        CornerRadius::same(((FLOATING_BTN + 3.0) * 0.5) as u8),
+        c_bg_main().gamma_multiply(0.92),
+    );
+    let response = crate::ui::chrome::icon_button_core(ui, icon, size, FS_SMALL, false, &look)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
 }
 
 /// The modifiers of the prompt-step keys: ⌥⇧⌘ on macOS, Ctrl+Shift+Alt elsewhere.
@@ -2514,6 +2598,13 @@ pub(crate) fn conversation_selection_scroll_delta(ui: &Ui) -> (egui::Vec2, bool)
 #[cfg(test)]
 #[path = "conversation/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "conversation/chat_view_tests.rs"]
+mod chat_view_tests;
+#[cfg(test)]
+#[path = "conversation/find_tests.rs"]
+pub(crate) mod find_tests;
 
 fn messages_streaming(messages: &[crate::model::ChatMessage]) -> bool {
     messages.iter().any(|m| m.streaming)

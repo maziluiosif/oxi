@@ -1226,10 +1226,22 @@ impl Server {
     }
 
     fn notify_assistant_context(&self, root: &str, chat_id: Option<&str>) {
+        self.notify_assistant_chapter(root, chat_id, None);
+    }
+
+    /// The same, saying that `chat_id` is a new chapter that takes over from `rotated_from`.
+    /// Compacting a chat names that chat too, so clients can't tell from `chat` alone.
+    fn notify_assistant_chapter(
+        &self,
+        root: &str,
+        chat_id: Option<&str>,
+        rotated_from: Option<&str>,
+    ) {
         self.notify(
             "assistant_context",
             json!({
                 "chat": chat_id,
+                "rotated_from": rotated_from,
                 "context": self.assistant_context_wire(root, chat_id),
             }),
         );
@@ -1582,7 +1594,7 @@ impl Server {
         // Work still running for the old chapter reports to the new one.
         self.rehome_assistant_tasks(&new_id, &new_parent);
         self.notify("chats_changed", json!({"root": root}));
-        self.notify_assistant_context(root, Some(&new_id));
+        self.notify_assistant_chapter(root, Some(&new_id), Some(prev_id));
         log::info!("assistant: rotated chapter {prev_id} -> {new_id}");
     }
 

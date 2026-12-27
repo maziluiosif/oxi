@@ -13,9 +13,9 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, FontId, RichText, Sense, Ui};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 use crate::git::{CompareFile, GitOp};
-use crate::model::{ChatMessage, TurnChanges};
+use crate::model::{ChatId, ChatMessage, TurnChanges};
 use crate::settings::LlmProviderKind;
 use crate::theme::*;
 
@@ -229,29 +229,37 @@ impl OxiApp {
         changes: &TurnChanges,
         author: Option<LlmProviderKind>,
     ) {
-        if let Some(chat) = ChatChanges::from_single(changes, author) {
-            self.render_chat_changes(ui, &chat);
+        if let Some(chat_changes) = ChatChanges::from_single(changes, author) {
+            let key = self.active_session_key();
+            self.render_chat_changes(ui, key, &chat_changes);
         }
     }
 
-    /// Render the single consolidated "N files changed" card for the active chat.
-    pub(crate) fn render_chat_changes(&mut self, ui: &mut Ui, changes: &ChatChanges) {
+    /// Render the single consolidated "N files changed" card of the chat at `session`.
+    pub(crate) fn render_chat_changes(
+        &mut self,
+        ui: &mut Ui,
+        session: SessionKey,
+        changes: &ChatChanges,
+    ) {
         if changes.turns.is_empty() || changes.before() == changes.after() {
             return;
         }
+        let chat = self.session_by_key(session).chat_id;
         let key = chat_cache_key(changes);
-        if !self.conv.transcript.turn_changes.entries.contains_key(&key) {
+        let repo = self.turn_repo(&changes.repo);
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
+        if !cache.entries.contains_key(&key) {
             let files = changes.single_turn_files.clone().map(Ok);
             if files.is_none() {
-                let repo = self.turn_repo(&changes.repo);
                 let turns = changes.turns.clone();
                 let rx = spawn(ui.ctx(), move || compute_chat_changed_files(&repo, &turns));
-                self.conv.transcript.turn_changes.jobs.push(Job::Load {
+                cache.jobs.push(Job::Load {
                     key: key.clone(),
                     rx,
                 });
             }
-            self.conv.transcript.turn_changes.entries.insert(
+            cache.entries.insert(
                 key.clone(),
                 TurnEntry {
                     files,
@@ -261,7 +269,7 @@ impl OxiApp {
                 },
             );
         }
-        let entry = &self.conv.transcript.turn_changes.entries[&key];
+        let entry = &cache.entries[&key];
         let files = match &entry.files {
             Some(Ok(files)) if !files.is_empty() => files.clone(),
             None => {
@@ -279,10 +287,9 @@ impl OxiApp {
         let reviewers = if all_reverted {
             Vec::new()
         } else {
-            let session = self.active_session_key();
             self.review_candidates(session, author)
         };
-        let busy = self.active_waiting_response();
+        let busy = self.waiting_response(session);
         let (added, deleted) = files
             .iter()
             .fold((0, 0), |(a, d), f| (a + f.added, d + f.deleted));
@@ -518,7 +525,8 @@ impl OxiApp {
 
         match action {
             Some(CardAction::Toggle) => {
-                if let Some(entry) = self.conv.transcript.turn_changes.entries.get_mut(&key) {
+                let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
+                if let Some(entry) = cache.entries.get_mut(&key) {
                     entry.expanded = !entry.expanded;
                 }
             }
@@ -529,41 +537,38 @@ impl OxiApp {
                     changes.before()
                 );
                 let source = crate::app::file_explorer::DiffSource::Compare {
-                    base: base.clone(),
+                    base,
                     old_path: None,
                 };
-                if !self.open_diff_editor(&path, source, None) {
-                    self.request(GitOp::ShowCompareDiff {
-                        base,
-                        path,
-                        old_path: None,
-                    });
-                    self.conv.diff_view.open = true;
-                    self.conv.editor.diff_tab_active = true;
-                }
+                // Beside the chat while split.
+                self.routed_from_chat(|app| app.open_diff_tab(&path, source, None, false));
             }
             Some(CardAction::RevertFile(path)) => {
-                self.revert_chat_changes(ui.ctx(), changes, &key, Some(path));
+                self.revert_chat_changes(ui.ctx(), chat, changes, &key, Some(path));
             }
-            Some(CardAction::RevertAll) => self.revert_chat_changes(ui.ctx(), changes, &key, None),
-            Some(CardAction::Review(reviewer)) => {
+            Some(CardAction::RevertAll) => {
+                self.revert_chat_changes(ui.ctx(), chat, changes, &key, None)
+            }
+            // The review is sent through the composer, which works on the active chat.
+            Some(CardAction::Review(reviewer)) if self.focus_chat(session) => {
                 let merged = changes.as_turn_changes(Some(files));
                 self.review_turn_changes(&merged, author, reviewer)
             }
-            None => {}
+            _ => {}
         }
     }
 
-    /// Put back the files of a chat (or one of them) in the background; the card shows the
-    /// outcome once [`Self::drain_turn_changes`] sees it.
+    /// Put back the files of `chat`'s card (or one of them) in the background; the card shows
+    /// the outcome once [`Self::drain_turn_changes`] sees it.
     fn revert_chat_changes(
         &mut self,
         ctx: &egui::Context,
+        chat: ChatId,
         changes: &ChatChanges,
         key: &str,
         only: Option<String>,
     ) {
-        let cache = &mut self.conv.transcript.turn_changes;
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
         let Some(entry) = cache.entries.get_mut(key) else {
             return;
         };
@@ -577,23 +582,71 @@ impl OxiApp {
         let rx = spawn(ctx, move || {
             crate::git::checkpoint::restore_turns(&repo, &turns, path.as_deref())
         });
-        self.conv.transcript.turn_changes.jobs.push(Job::Revert {
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
+        cache.jobs.push(Job::Revert {
             key: key.to_string(),
             only,
             rx,
         });
     }
 
-    /// Apply finished background diffs and reverts. A diffed file list is also stored on the
-    /// turns it belongs to, so the chat's next save keeps it.
+    /// Apply finished background diffs and reverts, in every chat's cards: a job keeps running
+    /// while its chat is not on screen. A diffed file list is also stored on the turns it
+    /// belongs to, so the chat's next save keeps it.
     pub(crate) fn drain_turn_changes(&mut self) {
-        let cache = &mut self.conv.transcript.turn_changes;
-        if cache.jobs.is_empty() {
+        let mut lists = Vec::new();
+        let mut reverts = Vec::new();
+        for transcript in self.conv.transcripts.iter_mut() {
+            transcript
+                .turn_changes
+                .apply_finished(&mut lists, &mut reverts);
+        }
+        for (key, files) in lists {
+            for workspace in &mut self.conv.workspaces {
+                for session in &mut workspace.sessions {
+                    for message in &mut session.messages {
+                        if let Some(changes) = message.changes.as_deref_mut()
+                            && changes.files.is_none()
+                            && cache_key(changes) == key
+                        {
+                            changes.files = Some(files.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for result in reverts {
+            match result {
+                Ok(()) => {
+                    self.conv.explorer.cache.invalidate();
+                    self.request(GitOp::Refresh);
+                    self.notify_composer("Changes reverted.");
+                }
+                Err(e) => self.notify_composer(format!("Revert failed: {e}")),
+            }
+        }
+    }
+}
+
+impl TurnChangesCache {
+    /// A diff or revert started from these cards is still running.
+    pub(crate) fn is_busy(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    /// Show the outcome of finished jobs on the cards. Adds each diffed file list (by cache
+    /// key) to `lists` and each finished revert's outcome to `reverts`.
+    fn apply_finished(
+        &mut self,
+        lists: &mut Vec<(String, Vec<CompareFile>)>,
+        reverts: &mut Vec<Result<(), String>>,
+    ) {
+        if self.jobs.is_empty() {
             return;
         }
         let mut loaded = Vec::new();
-        let mut reverts = Vec::new();
-        cache.jobs.retain(|job| match job {
+        let mut reverted = Vec::new();
+        self.jobs.retain(|job| match job {
             Job::Load { key, rx } => {
                 let result = match rx.try_recv() {
                     Ok(result) => result,
@@ -609,44 +662,26 @@ impl OxiApp {
                     Err(TryRecvError::Empty) => return true,
                     Err(TryRecvError::Disconnected) => Err("The revert stopped".to_string()),
                 };
-                reverts.push((key.clone(), only.clone(), result));
+                reverted.push((key.clone(), only.clone(), result));
                 false
             }
         });
         for (key, result) in loaded {
             if let Ok(files) = &result {
-                for workspace in &mut self.conv.workspaces {
-                    for session in &mut workspace.sessions {
-                        for message in &mut session.messages {
-                            if let Some(changes) = message.changes.as_deref_mut()
-                                && changes.files.is_none()
-                                && cache_key(changes) == key
-                            {
-                                changes.files = Some(files.clone());
-                            }
-                        }
-                    }
-                }
+                lists.push((key.clone(), files.clone()));
             }
-            if let Some(entry) = self.conv.transcript.turn_changes.entries.get_mut(&key) {
+            if let Some(entry) = self.entries.get_mut(&key) {
                 entry.files = Some(result);
             }
         }
-        for (key, only, result) in reverts {
-            if let Some(entry) = self.conv.transcript.turn_changes.entries.get_mut(&key) {
+        for (key, only, result) in reverted {
+            if let Some(entry) = self.entries.get_mut(&key) {
                 entry.reverting = false;
                 if result.is_ok() {
                     entry.reverted.insert(only.unwrap_or_else(|| "*".into()));
                 }
             }
-            match result {
-                Ok(()) => {
-                    self.conv.explorer.cache.invalidate();
-                    self.request(GitOp::Refresh);
-                    self.notify_composer("Changes reverted.");
-                }
-                Err(e) => self.notify_composer(format!("Revert failed: {e}")),
-            }
+            reverts.push(result);
         }
     }
 }
@@ -799,14 +834,21 @@ mod tests {
         };
         frame(&mut app);
         assert!(
-            app.conv.transcript.turn_changes.entries[&cache_key(&changes)]
+            app.transcript_mut(app.active_session_key())
+                .turn_changes
+                .entries[&cache_key(&changes)]
                 .files
                 .is_none(),
             "the first frame only starts the diff"
         );
         for _ in 0..500 {
             app.drain_turn_changes();
-            if app.conv.transcript.turn_changes.jobs.is_empty() {
+            if app
+                .transcript_mut(app.active_session_key())
+                .turn_changes
+                .jobs
+                .is_empty()
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -821,6 +863,69 @@ mod tests {
         let json =
             serde_json::to_value(app.active_session().messages[0].changes.as_deref()).unwrap();
         assert_eq!(json["files"][0]["path"], "a.txt");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_diff_started_in_one_chat_finishes_while_another_is_open() {
+        crate::secrets::use_mock_store();
+        let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-turn-switch", "d");
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let before = crate::git::checkpoint::snapshot(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let after = crate::git::checkpoint::snapshot(&root).unwrap();
+        let changes = TurnChanges {
+            repo: before.repo.to_string_lossy().into_owned(),
+            before: before.tree,
+            after: after.tree,
+            files: None,
+        };
+
+        let mut app = OxiApp::new();
+        let mut reply = ChatMessage::streaming_assistant(None);
+        reply.blocks.push(AssistantBlock::Answer("done".into()));
+        reply.finish_streaming();
+        reply.changes = Some(Box::new(changes.clone()));
+        app.active_session_mut().messages = vec![reply];
+        let first = app.active_session_key();
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            app.render_turn_changes(ui, &changes, None);
+        });
+        app.active_workspace_mut()
+            .sessions
+            .push(OxiApp::blank_session("Other"));
+        let other = app.active_workspace().sessions.len() - 1;
+        app.select_session_in_workspace(first.workspace_idx, other);
+        assert_eq!(app.active_session().title, "Other");
+
+        let saved = |app: &OxiApp| {
+            app.session_by_key(first).messages[0]
+                .changes
+                .as_deref()
+                .and_then(|c| c.files.clone())
+        };
+        for _ in 0..500 {
+            app.drain_turn_changes();
+            if saved(&app).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(saved(&app).expect("the diff finished").len(), 1);
+
+        app.select_session_in_workspace(first.workspace_idx, first.session_idx);
+        assert!(
+            app.transcript_mut(app.active_session_key())
+                .turn_changes
+                .entries[&cache_key(&changes)]
+                .files
+                .is_some(),
+            "the first chat's card shows the list"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -910,8 +1015,7 @@ mod tests {
                     .response
                     .rect;
                 let expanded = app
-                    .conv
-                    .transcript
+                    .transcript_mut(app.active_session_key())
                     .turn_changes
                     .entries
                     .get(&key)

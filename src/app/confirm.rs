@@ -1,6 +1,7 @@
 //! Shared confirmation flow for destructive actions: one pending [`ConfirmAction`]
 //! app-wide, rendered as a centered modal over everything (see `chrome::confirm_modal`).
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui;
 
 use eframe::egui::RichText;
@@ -10,8 +11,10 @@ use crate::theme::{FS_SMALL, FS_TINY, c_error_fg, c_text, c_text_muted, c_warnin
 use crate::ui::chrome::{ModalOutcome, confirm_modal};
 
 use super::OxiApp;
+use super::layout::ConfirmItem;
 use super::rewind::RewindCheck;
 use super::state::ConfirmAction;
+use super::workspace_removal::RemovalStops;
 use super::worktrees::WorktreeRiskCheck;
 
 impl OxiApp {
@@ -68,6 +71,32 @@ impl OxiApp {
         self.conv.confirm_prompt = Some(action);
     }
 
+    /// Workspace `gone` was removed, which shifts the ones after it: the open dialog stays on
+    /// the workspace it names, and closes if that is the one that went.
+    pub(super) fn confirm_after_workspace_removed(&mut self, gone: usize) {
+        if let Some(check) = &mut self.conv.rewind_check
+            && check.key.workspace_idx > gone
+        {
+            check.key.workspace_idx -= 1;
+        }
+        let Some(wi) = self
+            .conv
+            .confirm_prompt
+            .as_mut()
+            .and_then(ConfirmAction::workspace_mut)
+        else {
+            return;
+        };
+        if *wi > gone {
+            *wi -= 1;
+        } else if *wi == gone {
+            self.conv.confirm_prompt = None;
+            self.conv.worktree_risk = None;
+            self.conv.project_removal = None;
+            self.conv.rewind_check = None;
+        }
+    }
+
     /// True while the confirmation modal is up — used to suppress Enter-to-send in
     /// the composer, which would otherwise fire together with Enter-to-confirm.
     pub(crate) fn confirm_prompt_open(&self) -> bool {
@@ -87,6 +116,13 @@ impl OxiApp {
             || self.remote.admin.terminal_job.is_some()
             || self.conv.comment_draft.is_some()
             || crate::ui::chrome::modal_shown_recently(ctx)
+    }
+
+    /// Whether a dialog, a picker or the shortcuts sheet is open: nothing else may open over it.
+    pub(crate) fn dialog_or_picker_open(&self, ctx: &egui::Context) -> bool {
+        self.any_modal_open(ctx)
+            || self.conv.editor.file_picker_open
+            || self.conv.shortcuts_query.is_some()
     }
 
     pub(crate) fn render_confirm_prompt(&mut self, ctx: &egui::Context) {
@@ -147,6 +183,8 @@ impl OxiApp {
             .worktree_risk
             .take()
             .filter(|c| Some(&c.root) == check_root.as_ref());
+        let unsaved_files = self.unsaved_files_removed_by(&action);
+        let stops = self.removal_stops_of(&action);
         let mut project = self
             .conv
             .project_removal
@@ -176,6 +214,15 @@ impl OxiApp {
                 if let Some(rewind) = rewind.as_ref() {
                     render_rewind_files(ui, rewind, option_value);
                     return;
+                }
+                // Deleting a chat drops its workspace only with the work tree.
+                let drops_workspace = !matches!(action, ConfirmAction::DeleteSession { .. })
+                    || (option_value && option_label.is_some());
+                if drops_workspace && !unsaved_files.is_empty() {
+                    render_unsaved_files(ui, &unsaved_files);
+                }
+                if drops_workspace && !stops.is_empty() {
+                    render_removal_stops(ui, &stops);
                 }
                 let removing = matches!(action, ConfirmAction::RemoveWorktree { .. })
                     || (worktree_option && option_value && option_label.is_some());
@@ -224,9 +271,54 @@ impl OxiApp {
         }
     }
 
+    /// Removes project `wi`, stopping what runs in it, and keeps it off the lists of the phone
+    /// app and the assistant, which show folders with chats too. Its folder stays.
+    fn remove_project_from_oxi(&mut self, wi: usize) {
+        let Some(root) = self.conv.workspaces.get(wi).map(|w| w.root_path.clone()) else {
+            return;
+        };
+        self.remove_workspace(wi);
+        if crate::remote::is_remote(&root)
+            || self.conv.workspaces.iter().any(|w| w.root_path == root)
+        {
+            return;
+        }
+        crate::workspace_removal::unregister(&mut self.conv.settings, &root);
+        self.sync_workspaces_to_settings();
+    }
+
+    /// The unsaved files open in the workspaces the action would remove.
+    fn unsaved_files_removed_by(&self, action: &ConfirmAction) -> Vec<std::path::PathBuf> {
+        match action {
+            ConfirmAction::DeleteSession { wi, .. }
+            | ConfirmAction::DeleteWorkspace { wi, .. }
+            | ConfirmAction::RemoveWorktree { wi } => self.unsaved_files_in_workspace(*wi),
+            ConfirmAction::RemoveServer { host } => (0..self.conv.workspaces.len())
+                .filter(|&wi| {
+                    crate::remote::host_of(&self.conv.workspaces[wi].root_path)
+                        == Some(host.as_str())
+                })
+                .flat_map(|wi| self.unsaved_files_in_workspace(wi))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What removing the workspace the action removes stops: its running chats (but the one a
+    /// Delete removes anyway) and terminal programs.
+    fn removal_stops_of(&self, action: &ConfirmAction) -> RemovalStops {
+        match *action {
+            ConfirmAction::DeleteSession { wi, si, .. } => self.removal_stops(wi, Some(si)),
+            ConfirmAction::DeleteWorkspace { wi, .. } | ConfirmAction::RemoveWorktree { wi } => {
+                self.removal_stops(wi, None)
+            }
+            _ => RemovalStops::default(),
+        }
+    }
+
     /// Checkbox offered next to the action, if any: deleting a chat in a work tree can take
     /// the work tree with it, unless another of its chats is still running; so can removing
-    /// the work tree workspace (the sidebar only offers that while none of its chats run).
+    /// the work tree workspace, which stops its running chats.
     fn confirm_option_label(&self, action: &ConfirmAction) -> Option<String> {
         if let ConfirmAction::Rewind { .. } = action {
             let check = self.conv.rewind_check.as_ref()?;
@@ -473,6 +565,26 @@ impl OxiApp {
                     "Remove".to_string(),
                 )
             }
+            ConfirmAction::CloseTabs { wi, confirm } => {
+                // Terminals alone get 18's wording; chats, files and bulk closes, 10's and 11's.
+                let terminals_only = confirm.archives.is_empty()
+                    && confirm
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, ConfirmItem::RunningTerminal(_)));
+                if terminals_only {
+                    close_terminals_texts(confirm.items.len())
+                } else {
+                    self.close_confirm_texts(*wi, confirm)
+                }
+            }
+            ConfirmAction::RestartTerminal { .. } => (
+                "Restart terminal?".to_string(),
+                "A program is still running in this terminal. Restarting the shell stops it."
+                    .to_string(),
+                None,
+                "Restart".to_string(),
+            ),
         }
     }
 
@@ -489,10 +601,10 @@ impl OxiApp {
                 si,
                 remove_worktree,
             } => {
-                // Sessions can only be deleted from the active workspace (the sidebar
-                // enforces this); guard anyway in case state moved under the modal. The work
-                // tree goes only with its chat: a chat that started a turn meanwhile stays.
-                if wi == self.conv.active_workspace && self.delete_session(si) && remove_worktree {
+                // History deletes chats of any worktree; the sidebar, those of the active one.
+                // The work tree goes only with its chat: a chat that started a turn meanwhile
+                // stays.
+                if self.delete_chat(self.session_key(wi, si)) && remove_worktree {
                     self.remove_worktree(wi, worktree);
                 }
             }
@@ -504,8 +616,10 @@ impl OxiApp {
                     .is_some_and(|w| w.worktree.is_some());
                 match (is_worktree, remove_folder) {
                     (true, true) => self.remove_worktree(wi, worktree),
-                    (true, false) => self.delete_workspace(wi),
-                    (false, _) => self.remove_project(wi, remove_folder, allow_unversioned),
+                    (true, false) => self.remove_workspace(wi),
+                    // The dialog named what these stop.
+                    (false, true) => self.stop_and_trash_project(wi, allow_unversioned),
+                    (false, false) => self.remove_project_from_oxi(wi),
                 }
             }
             ConfirmAction::RemoveWorktree { wi } => self.remove_worktree(wi, worktree),
@@ -544,8 +658,25 @@ impl OxiApp {
             }
             ConfirmAction::ReplaceInFiles { .. } => self.replace_in_files(),
             ConfirmAction::RemoveServer { host } => self.remove_saved_server(&host),
+            ConfirmAction::CloseTabs { wi, confirm } => self.close_tabs(wi, confirm.then),
+            ConfirmAction::RestartTerminal { wi, tab } => self.restart_terminal_tab(ctx, wi, tab),
         }
     }
+}
+
+/// The prompt before closing `terminals` terminal tabs that run a program.
+fn close_terminals_texts(terminals: usize) -> (String, String, Option<String>, String) {
+    let body = if terminals == 1 {
+        "A program is still running in this terminal. Closing the tab stops it.".to_string()
+    } else {
+        format!("Programs are still running in {terminals} terminals. Closing stops them.")
+    };
+    (
+        "Close terminal?".to_string(),
+        body,
+        None,
+        "Close".to_string(),
+    )
 }
 
 /// The "also remove the work tree" flag of actions that offer it.
@@ -692,6 +823,77 @@ fn render_rewind_files(ui: &mut egui::Ui, check: &RewindCheck, restore: bool) {
             ),
             c_text_muted(),
         ),
+    }
+}
+
+/// The open files whose unsaved changes removing a workspace drops.
+fn render_unsaved_files(ui: &mut egui::Ui, files: &[std::path::PathBuf]) {
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(format!(
+            "{} unsaved changes that will be lost:",
+            plural(files.len(), "open file has", "open files have")
+        ))
+        .size(FS_SMALL)
+        .color(c_warning_fg()),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt("confirm_unsaved_files")
+        .max_height(120.0)
+        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
+            for path in files {
+                ui.label(
+                    RichText::new(path.display().to_string())
+                        .size(FS_TINY)
+                        .color(c_text()),
+                );
+            }
+        });
+}
+
+/// The chats and terminal programs removing a workspace stops.
+fn render_removal_stops(ui: &mut egui::Ui, stops: &RemovalStops) {
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Removing it stops:")
+            .size(FS_SMALL)
+            .color(c_warning_fg()),
+    );
+    let line = |ui: &mut egui::Ui, text: String| {
+        ui.label(
+            RichText::new(format!("\u{2022} {text}"))
+                .size(FS_TINY)
+                .color(c_text()),
+        );
+    };
+    if !stops.chats.is_empty() {
+        let titles: Vec<String> = stops
+            .chats
+            .iter()
+            .map(|title| format!("\u{201c}{title}\u{201d}"))
+            .collect();
+        line(
+            ui,
+            format!(
+                "{}: {}",
+                plural(titles.len(), "running chat", "running chats"),
+                names(&titles)
+            ),
+        );
+    }
+    if stops.terminals > 0 {
+        line(
+            ui,
+            format!(
+                "the {} running in {}",
+                if stops.terminals == 1 {
+                    "program"
+                } else {
+                    "programs"
+                },
+                plural(stops.terminals, "terminal", "terminals")
+            ),
+        );
     }
 }
 

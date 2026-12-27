@@ -95,7 +95,7 @@ pub enum AgentEvent {
     /// A message sent into the running turn did not reach it (the turn had just ended, or the
     /// agent refused it); it goes back to the front of the chat's queue.
     SteerReturned,
-    /// A command PTY to attach to this workspace's terminal panel.
+    /// The terminal of a command the agent runs, to show in a tab.
     AcpTerminal(crate::terminal::PendingTerminal),
     TextStart,
     TextDelta(String),

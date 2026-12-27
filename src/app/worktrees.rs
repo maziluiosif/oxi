@@ -51,6 +51,17 @@ pub(crate) enum WorktreeResult {
 }
 
 impl OxiApp {
+    /// "New work tree chat": a work tree off the active project's main checkout, then a chat in
+    /// it, which becomes the active worktree. Splits stay within one worktree.
+    pub(crate) fn new_worktree_chat(&mut self) {
+        let workspace = self.active_workspace();
+        let root = match &workspace.worktree {
+            Some(info) => info.main_root.clone(),
+            None => PathBuf::from(&workspace.root_path),
+        };
+        self.start_worktree_chat_at(root);
+    }
+
     /// Create a work tree off workspace `wi`'s repository in the background, then open a chat
     /// in it.
     pub(crate) fn start_worktree_chat(&mut self, wi: usize) {
@@ -150,12 +161,14 @@ impl OxiApp {
             return;
         }
         let root = PathBuf::from(&workspace.root_path);
-        for si in 0..workspace.sessions.len() {
+        // Its running chats and terminal programs stop first: the prompt named them.
+        self.stop_workspace(wi);
+        for si in 0..self.conv.workspaces[wi].sessions.len() {
             let key = self.session_key(wi, si);
             let acp_key = self.acp_session_key(key);
             self.acp.close(&acp_key);
         }
-        self.delete_workspace(wi);
+        self.drop_workspace(wi);
         // Deleting the folder can take seconds (build output, node_modules).
         self.spawn_chore("Could not remove the work tree", move || {
             crate::git::worktree::remove(&root, opts)
@@ -189,7 +202,6 @@ impl OxiApp {
             match result {
                 WorktreeResult::Created(Ok(path)) => self.open_worktree_workspace(path),
                 WorktreeResult::Created(Err(e)) => {
-                    self.conv.pending_split = None;
                     self.notify_composer(format!("Could not create a work tree: {e}"));
                 }
                 WorktreeResult::Merged(Ok(summary)) => {
@@ -231,21 +243,15 @@ impl OxiApp {
             worktree,
         });
         let wi = self.conv.workspaces.len() - 1;
-        self.conv.composer.notice = None;
+        self.current_composer_mut().notice = None;
+        self.new_worktree_layout(wi);
         self.select_workspace(wi);
         self.sync_workspaces_to_settings();
         let root = self.conv.workspaces[wi].root_path.clone();
         self.start_worktree_setup(&root);
         if self.conv.active_workspace == wi {
             self.reveal_chat_view();
-            if self.conv.sidebar.open {
-                self.conv.sidebar.mode = super::state::SidebarMode::Chats;
-            }
-            self.conv.composer.focus_next_frame = true;
-            self.finish_pending_split();
-        } else {
-            // Switching can be blocked by an unsaved editor document.
-            self.conv.pending_split = None;
+            self.conv.composers.focus_next_frame = true;
         }
     }
 }
@@ -256,13 +262,21 @@ const VANISHED_WORKTREE_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Whether `ws` is a work tree on this computer whose folder is gone: removed with
 /// `git worktree remove`, deleted by hand, or cleaned up after a worker or the assistant
 /// merged it. A project's own checkout never counts (a missing project folder keeps its row
-/// and says so in the composer, see `missing_workspace_folder`), nor does a remote one.
+/// and says so in the composer, see `missing_workspace_folder`), nor does a remote one, nor one
+/// on a drive that is not there right now: the folder it was in is gone too, or can't be read.
 fn is_vanished_worktree(ws: &Workspace, worktrees_dir: &Path) -> bool {
     if ws.root_path.is_empty() || crate::remote::is_remote(&ws.root_path) {
         return false;
     }
     let root = Path::new(&ws.root_path);
-    (ws.worktree.is_some() || root.starts_with(worktrees_dir)) && !root.is_dir()
+    (ws.worktree.is_some() || root.starts_with(worktrees_dir))
+        && matches!(root.try_exists(), Ok(false))
+        && if root.starts_with(worktrees_dir) {
+            // The workspace can be a subfolder of its work tree, so its parent went with it.
+            worktrees_dir.is_dir()
+        } else {
+            root.parent().is_some_and(Path::is_dir)
+        }
 }
 
 impl OxiApp {
@@ -284,12 +298,16 @@ impl OxiApp {
 
     /// Remove every work tree whose folder is gone from the sidebar (and so from the saved
     /// workspace list). Its chats stay on disk. One that can't go yet, because a chat in it is
-    /// still running, is hidden from the sidebar and removed on a later check.
+    /// still running, is hidden from the sidebar and removed on a later check. One holding
+    /// unsaved work stays listed until the user removes it: dropping it deletes its drafts.
     pub(crate) fn drop_vanished_worktrees(&mut self, worktrees_dir: &Path) {
         let mut hidden = HashSet::new();
         // Last first: removing a workspace shifts the indices after it.
         for wi in (0..self.conv.workspaces.len()).rev() {
             if !is_vanished_worktree(&self.conv.workspaces[wi], worktrees_dir) {
+                continue;
+            }
+            if self.has_unsaved_work(wi) {
                 continue;
             }
             let root = self.conv.workspaces[wi].root_path.clone();
@@ -304,6 +322,17 @@ impl OxiApp {
             }
         }
         self.conv.sidebar.vanished_worktrees = hidden;
+    }
+
+    /// Whether dropping workspace `wi` would lose something the user wrote or runs: a file with
+    /// unsaved changes, an unsent message, or a program in a terminal tab.
+    pub(super) fn has_unsaved_work(&self, wi: usize) -> bool {
+        !self.unsaved_files_in_workspace(wi).is_empty()
+            || self.removal_stops(wi, None).terminals > 0
+            || self.conv.workspaces[wi]
+                .sessions
+                .iter()
+                .any(|session| self.composer_of(session).has_draft())
     }
 }
 
@@ -481,6 +510,25 @@ mod vanished_tests {
     }
 
     #[test]
+    fn a_vanished_work_tree_with_an_unsent_message_stays_until_the_user_removes_it() {
+        let dirs = Dirs::new("vanished-worktree-draft");
+        let mut app = app(&dirs);
+        let gone = dirs.path("worktrees/gone");
+        app.composer_mut(app.session_key(2, 0)).input = "not sent yet".into();
+
+        app.drop_vanished_worktrees(&dirs.worktrees());
+        assert_eq!(app.conv.workspaces[2].root_path, gone);
+        assert!(
+            roots(&app, &app.sidebar_worktrees(0)).contains(&gone),
+            "listed, so the user can get at the draft"
+        );
+
+        app.composer_mut(app.session_key(2, 0)).input.clear();
+        app.drop_vanished_worktrees(&dirs.worktrees());
+        assert!(app.conv.workspaces.iter().all(|w| w.root_path != gone));
+    }
+
+    #[test]
     fn only_work_trees_count_as_vanished() {
         let dirs = Dirs::new("vanished-worktree-kinds");
         let worktrees = dirs.worktrees();
@@ -506,6 +554,16 @@ mod vanished_tests {
         // Opened after its folder was gone, so git couldn't say it's a work tree.
         assert!(super::is_vanished_worktree(
             &workspace(&gone, None, &[]),
+            &worktrees
+        ));
+        // A project in a subfolder of its repository: the folder it was in went with it.
+        assert!(super::is_vanished_worktree(
+            &workspace(&dirs.path("worktrees/gone/sub/dir"), Some("/x"), &[]),
+            &worktrees
+        ));
+        // Its drive is not mounted.
+        assert!(!super::is_vanished_worktree(
+            &workspace(&dirs.path("no-volume/tree"), Some("/x"), &[]),
             &worktrees
         ));
         // A remote one lives on another machine.

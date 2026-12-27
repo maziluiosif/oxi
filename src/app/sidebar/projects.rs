@@ -1,4 +1,4 @@
-//! Project sections: Pinned (in drag order) and Projects; how projects, work trees and chats
+//! The Projects list: pinned projects (in drag order), then the others; its title row; how projects, work trees and chats
 //! sort (by date created or last activity), labels and the workspace actions.
 //!
 //! Order and pins are display only. Running chats, pending actions and every `SessionKey`
@@ -31,11 +31,58 @@ pub(super) struct ProjectDrag {
     pub pinned: bool,
 }
 
-/// One of the sidebar's two project sections.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum ProjectSection {
-    Pinned,
-    Projects,
+/// An icon button on the Projects title row, `slot` places from its right end: faint until the
+/// row is hovered or its menu is open.
+fn title_button(
+    ui: &Ui,
+    title: egui::Rect,
+    slot: usize,
+    icon: &str,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    const BUTTON_W: f32 = 22.0;
+    let right = title.right() - 2.0 - BUTTON_W * slot as f32;
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(right - BUTTON_W, title.top()),
+        egui::pos2(right, title.bottom()),
+    );
+    let response = ui.interact(
+        rect,
+        ui.id().with(("sidebar_projects_button", label)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
+    let highlighted = open || response.hovered() || response.has_focus();
+    let row_hovered = ui.rect_contains_pointer(title) && !dragging;
+    if highlighted {
+        ui.painter().rect_filled(
+            rect.shrink2(egui::vec2(0.0, 2.0)),
+            CornerRadius::same(RADIUS_CHIP),
+            if open { c_row_active() } else { c_row_hover() },
+        );
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_CHIP));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        FontId::new(FS_TINY, icon_font()),
+        if highlighted {
+            c_accent()
+        } else if row_hovered {
+            c_text_muted()
+        } else {
+            c_text_faint().gamma_multiply(0.65)
+        },
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
 }
 
 /// The main workspace linked checkout `wi` is drawn under (`None` for a top-level row).
@@ -114,16 +161,25 @@ impl OxiApp {
             })
             .collect();
         let now = SystemTime::now();
+        // A project's rows: its own checkout and its work trees.
+        let parents = &parents;
+        let rows =
+            |wi: usize| (0..parents.len()).filter(move |&w| w == wi || parents[w] == Some(wi));
+        let activity = |wi: usize| {
+            rows(wi)
+                .filter_map(|w| self.sidebar_row_activity(w, now))
+                .max()
+        };
         // Every sort is stable: ties keep the order projects were added in.
-        projects.sort_by_cached_key(|&wi| {
-            Reverse(match self.conv.settings.sidebar_sort {
-                SidebarSort::DateCreated => added_time(workspaces[wi].added_at),
-                SidebarSort::LastActivity => (0..parents.len())
-                    .filter(|&w| w == wi || parents[w] == Some(wi))
-                    .filter_map(|w| self.sidebar_row_activity(w, now))
-                    .max(),
-            })
-        });
+        match self.conv.settings.sidebar_sort {
+            SidebarSort::DateCreated => {
+                projects.sort_by_cached_key(|&wi| Reverse(added_time(workspaces[wi].added_at)));
+            }
+            SidebarSort::LastActivity => projects.sort_by_cached_key(|&wi| Reverse(activity(wi))),
+            SidebarSort::Smart => projects.sort_by_cached_key(|&wi| {
+                Reverse(self.roll_up_rows(rows(wi)).smart_key(activity(wi)))
+            }),
+        }
         if let Some(held) = &self.conv.sidebar.held_order {
             projects.sort_by_key(|&wi| held_rank(&held.projects, Some(&workspaces[wi].root_path)));
         }
@@ -137,40 +193,13 @@ impl OxiApp {
         projects
     }
 
-    /// The projects the sidebar lists now: all of them, or in History the one it is filtered to.
-    /// History and search also list the assistant's past conversations.
-    pub(super) fn sidebar_listed_projects(&self) -> Vec<usize> {
-        let mut projects = self.sidebar_projects();
-        if self.conv.sidebar.history || !self.conv.sidebar.search.trim().is_empty() {
-            projects.extend(self.assistant_workspace());
-        }
-        if let Some(root) = self.sidebar_history_project() {
-            projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
-        }
-        projects
-    }
-
-    /// The only project History lists, when it is open and filtered to one.
-    pub(super) fn sidebar_history_project(&self) -> Option<&str> {
-        self.conv
-            .sidebar
-            .history_project
-            .as_deref()
-            .filter(|_| self.conv.sidebar.history)
-    }
-
-    /// The stand-in workspace open while the user has none of their own.
-    fn is_scratch_workspace(&self, wi: usize) -> bool {
-        self.conv.no_workspace && wi == 0
-    }
-
     /// The chats of checkout `wi` in sidebar order, each with its group: pinned first, then
     /// the rest, then archived ones (listed only in History and search). Within a group,
     /// newest first by `settings.sidebar_sort`, or as held under the pointer.
     pub(super) fn sidebar_session_order(&self, wi: usize) -> Vec<(usize, SidebarGroup)> {
         let ws = &self.conv.workspaces[wi];
         let mut order: Vec<(usize, SidebarGroup)> = (0..ws.sessions.len())
-            .map(|si| (si, SidebarGroup::of(ws, si)))
+            .map(|si| (si, SidebarGroup::of(ws, si, self.chat_pinned(wi, si))))
             .collect();
         let sort = self.conv.settings.sidebar_sort;
         let now = SystemTime::now();
@@ -178,7 +207,7 @@ impl OxiApp {
             let session = &ws.sessions[si];
             let time = match sort {
                 SidebarSort::DateCreated => chat_created(session, now),
-                SidebarSort::LastActivity => session.modified,
+                SidebarSort::LastActivity | SidebarSort::Smart => session.modified,
             };
             (group, Reverse(time))
         });
@@ -239,9 +268,10 @@ impl OxiApp {
         let mut newest = added_time(workspace.added_at);
         for (si, session) in workspace.sessions.iter().enumerate() {
             let live = self.session_row_is_running(wi, si)
+                || self.chat_unseen(wi, si)
                 || self
                     .run_state(self.session_key(wi, si))
-                    .is_some_and(|run| run.completion_unseen || run.pending_approval.is_some());
+                    .is_some_and(|run| run.pending_approval.is_some());
             if live {
                 return Some(now);
             }
@@ -294,12 +324,19 @@ impl OxiApp {
         let workspaces = &self.conv.workspaces;
         let now = SystemTime::now();
         let mut children: Vec<usize> = self.sidebar_worktree_rows(wi).collect();
-        children.sort_by_cached_key(|&child| {
-            Reverse(match self.conv.settings.sidebar_sort {
-                SidebarSort::DateCreated => added_time(workspaces[child].added_at),
-                SidebarSort::LastActivity => self.sidebar_row_activity(child, now),
-            })
-        });
+        let activity = |child: usize| self.sidebar_row_activity(child, now);
+        match self.conv.settings.sidebar_sort {
+            SidebarSort::DateCreated => {
+                children
+                    .sort_by_cached_key(|&child| Reverse(added_time(workspaces[child].added_at)));
+            }
+            SidebarSort::LastActivity => {
+                children.sort_by_cached_key(|&child| Reverse(activity(child)))
+            }
+            SidebarSort::Smart => children.sort_by_cached_key(|&child| {
+                Reverse(self.roll_up_rows([child]).smart_key(activity(child)))
+            }),
+        }
         if let Some(held) = self
             .conv
             .sidebar
@@ -313,12 +350,11 @@ impl OxiApp {
     }
 
     /// Where workspace `wi` is listed: the project row above it (itself for a project), and
-    /// whether its chats sit under a checkout row of their own there, beside work trees.
+    /// whether its chats sit under a checkout row of their own there: a project's main checkout
+    /// always has one.
     pub(super) fn sidebar_row_place(&self, wi: usize) -> (usize, bool) {
         let top = self.sidebar_top_project(wi);
-        let checkout_row = wi == top
-            && self.conv.workspaces[wi].worktree.is_none()
-            && self.sidebar_worktree_rows(wi).next().is_some();
+        let checkout_row = wi == top && self.conv.workspaces[wi].worktree.is_none();
         (top, checkout_row)
     }
 
@@ -344,11 +380,8 @@ impl OxiApp {
     /// Open checkout `wi` at its last chat, as clicking its row does.
     pub(super) fn open_checkout(&mut self, wi: usize) {
         self.select_workspace(wi);
-        // Switching is refused while a file has unsaved changes; the editor stays then.
-        if self.conv.active_workspace == wi {
-            self.reveal_chat_view();
-            self.focus_active_view_next_frame();
-        }
+        self.reveal_chat_view();
+        self.focus_active_view_next_frame();
     }
 
     /// Notes the open checkout as its project's last one. Called just before the open
@@ -498,14 +531,14 @@ impl OxiApp {
         }
     }
 
-    /// A section title in small caps, like "Needs you" and "Running". Projects has its
-    /// options button (Sort by) at the right edge. While a project is dragged and none is
-    /// pinned yet, the Pinned title reads "Pinned · Drop here to pin". Returns the title
-    /// row's rect, for the section's drop target.
-    pub(super) fn render_sidebar_section_header(
+    /// The Projects title in small caps, like "Needs you" and "Running", with its buttons at
+    /// the right edge: sort (`sortable`: with projects to sort), then add a project. While a
+    /// project is dragged and none is pinned yet (`drop_hint`), it reads "Projects · Drop here
+    /// to pin" instead. Returns the title row's rect, for its drop target.
+    pub(super) fn render_projects_header(
         &mut self,
         ui: &mut Ui,
-        section: ProjectSection,
+        sortable: bool,
         drop_hint: bool,
     ) -> egui::Rect {
         ui.add_space(SPACE_XS);
@@ -513,10 +546,7 @@ impl OxiApp {
             egui::vec2(ui.available_width(), SIDEBAR_HEADER_H),
             Sense::hover(),
         );
-        let title = match section {
-            ProjectSection::Pinned => "Pinned",
-            ProjectSection::Projects => "Projects",
-        };
+        let title = "Projects";
         response.widget_info(|| {
             let label = if drop_hint {
                 format!("{title} · Drop here to pin")
@@ -548,62 +578,86 @@ impl OxiApp {
             );
             return rect;
         }
-        if section == ProjectSection::Projects {
+        self.render_add_project(ui, rect);
+        if sortable {
             self.render_projects_options(ui, rect);
         }
         rect
     }
 
-    /// The options button at the right of the Projects title, and its menu: "Sort by", which
-    /// orders unpinned projects and every project's work trees and chats. It shows while the
-    /// title is hovered or its menu is open.
+    /// "Add a project" at the right end of the Projects title, and its menu: a folder on the
+    /// current server, or another machine.
+    fn render_add_project(&mut self, ui: &mut Ui, title: egui::Rect) {
+        let response = title_button(
+            ui,
+            title,
+            0,
+            ICON_FOLDER_PLUS,
+            "Add a project",
+            "Add a project: a folder here, or one on another machine",
+        );
+        crate::ui::chrome::button_menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                        let active_remote = self.conv.servers.active.host().map(str::to_string);
+                        if let Some(host) = active_remote {
+                            let label = self.conv.servers.display_name(&host);
+                            if ui
+                                .button(format!("Open folder on {label}…"))
+                                .on_hover_text("Browse folders on this remote server")
+                                .clicked()
+                            {
+                                self.open_remote_dialog_for(&host);
+                                ui.close();
+                            }
+                            if ui
+                                .button("Add another server (SSH)…")
+                                .on_hover_text(
+                                    "Connect to another machine over SSH; its oxi server runs the agents there.",
+                                )
+                                .clicked()
+                            {
+                                self.open_remote_dialog();
+                                ui.close();
+                            }
+                        } else {
+                            if ui
+                                .button("Open folder…")
+                                .on_hover_text(
+                                    "Add a project folder. Each project has its own chats; \
+                                     tools run with that folder as cwd.",
+                                )
+                                .clicked()
+                            {
+                                self.open_workspace_folder();
+                                ui.close();
+                            }
+                            if ui
+                                .button("Connect to remote host (SSH)…")
+                                .on_hover_text(
+                                    "Open a folder on another machine over SSH; \
+                                     its oxi server runs the agents there.",
+                                )
+                                .clicked()
+                            {
+                                self.open_remote_dialog();
+                                ui.close();
+                            }
+                        }
+            });
+    }
+
+    /// The options button left of "Add a project", and its menu: "Sort by", which orders
+    /// unpinned projects and every project's work trees and chats.
     fn render_projects_options(&mut self, ui: &mut Ui, title: egui::Rect) {
-        const BUTTON_W: f32 = 22.0;
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(title.right() - 2.0 - BUTTON_W, title.top()),
-            egui::pos2(title.right() - 2.0, title.bottom()),
-        );
-        let response = ui.interact(
-            rect,
-            ui.id().with("sidebar_projects_options"),
-            Sense::click(),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                "Projects options",
-            )
-        });
-        let popup_id = egui::Popup::default_response_id(&response);
-        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-        let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
-        let highlighted = open || response.hovered() || response.has_focus();
-        let row_hovered = ui.rect_contains_pointer(title) && !dragging;
-        if highlighted {
-            ui.painter().rect_filled(
-                rect.shrink2(egui::vec2(0.0, 2.0)),
-                CornerRadius::same(RADIUS_CHIP),
-                if open { c_row_active() } else { c_row_hover() },
-            );
-        }
-        crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_CHIP));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+        let response = title_button(
+            ui,
+            title,
+            1,
             ICON_SLIDERS,
-            FontId::new(FS_TINY, icon_font()),
-            if highlighted {
-                c_accent()
-            } else if row_hovered {
-                c_text_muted()
-            } else {
-                c_text_faint().gamma_multiply(0.65)
-            },
+            "Projects options",
+            "Sort projects, work trees and chats",
         );
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Sort projects, work trees and chats");
         crate::ui::chrome::button_menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -626,8 +680,8 @@ impl OxiApp {
             });
     }
 
-    /// The Pinned title takes drops for the top of the pinned projects.
-    pub(super) fn pinned_header_drop(&mut self, ui: &Ui, title: egui::Rect) -> bool {
+    /// The Projects title takes drops for the top of the pinned projects.
+    pub(super) fn projects_header_drop(&mut self, ui: &Ui, title: egui::Rect) -> bool {
         let target = ui.interact(title, ui.id().with("sidebar_pinned_drop"), Sense::hover());
         self.project_drop_target(ui, &target, title.bottom(), Some(ProjectSlot::Start))
     }
@@ -643,24 +697,26 @@ impl OxiApp {
         self.project_drop_target(ui, &target, rect.top() + 1.0, Some(ProjectSlot::End))
     }
 
-    /// The whole Projects section, title to end, takes a pinned project to unpin it, marked
-    /// by a line under the title: the sort decides where it lands, so there is no slot.
-    pub(super) fn projects_section_drop(&mut self, ui: &mut Ui, title: egui::Rect) -> bool {
+    /// The unpinned projects, from `top` to the end of the list, take a pinned project to
+    /// unpin it, marked by a line above them: the sort decides where it lands, so there is no
+    /// slot.
+    pub(super) fn unpinned_projects_drop(&mut self, ui: &mut Ui, top: f32) -> bool {
         if !egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx()) {
             return false;
         }
-        // Room below the last project, so the section is easy to hit.
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
+        // Room below the last project, so the area is easy to hit.
+        let (room, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
         let section = egui::Rect::from_min_max(
-            title.left_top(),
-            egui::pos2(title.right(), ui.cursor().min.y),
+            egui::pos2(room.left(), top),
+            egui::pos2(room.right(), ui.cursor().min.y),
         );
         let target = ui.interact(
             section,
             ui.id().with("sidebar_projects_drop"),
             Sense::hover(),
         );
-        self.project_drop_target(ui, &target, title.bottom(), None)
+        self.project_drop_target(ui, &target, top, None)
     }
 
     /// Drop target over the chats of unfolded pinned project `wi`: a project released there
@@ -714,7 +770,7 @@ impl OxiApp {
 
     /// Shared drop handling: an accent line at `line_y` while a project hovers `target`, and
     /// the move on release. `slot` places it among the pinned projects; `None` unpins it,
-    /// and the Projects sort decides where it goes. Returns whether anything moved.
+    /// and the sort decides where it goes. Returns whether anything moved.
     pub(super) fn project_drop_target(
         &mut self,
         ui: &Ui,
@@ -725,7 +781,7 @@ impl OxiApp {
         let excluded = |drag: &ProjectDrag| match &slot {
             Some(ProjectSlot::Before(root) | ProjectSlot::After(root)) => *root == drag.root,
             Some(ProjectSlot::Start | ProjectSlot::End) => false,
-            // Projects has no order of its own to drop into.
+            // Unpinned projects have no order of their own to drop into.
             None => !drag.pinned,
         };
         if target

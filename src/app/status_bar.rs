@@ -1,6 +1,5 @@
-//! Persistent bottom status bar: thin strip below the terminal panel with quick
-//! toggles for the chats/explorer/search sidebar, Settings, terminal/git panels, the active chat's
-//! context and usage limits, and the current git branch.
+//! Persistent bottom status bar: thin strip with buttons for Settings and the Git panel, the active
+//! chat's context and usage limits, and the current git branch.
 
 use eframe::egui::{self, Align, Layout, Stroke};
 
@@ -11,105 +10,36 @@ use super::OxiApp;
 const STATUS_BAR_H: f32 = 24.0;
 
 impl OxiApp {
-    /// Render the bottom status bar (call before the terminal panel / `CentralPanel`
-    /// so it claims the very bottom strip of the window).
+    /// Render the bottom status bar (call before the `CentralPanel` so it claims the very bottom
+    /// strip of the window).
     pub(crate) fn render_status_bar(&mut self, ui: &mut egui::Ui) {
         use crate::app::git_panel::GitTab;
 
-        egui::Panel::bottom("status_bar")
+        let bar = egui::Panel::bottom("status_bar")
             .resizable(false)
+            // Its own top line is drawn below, in the sidebars' border color.
+            .show_separator_line(false)
             .exact_size(STATUS_BAR_H)
             .frame(
                 egui::Frame::new()
                     .fill(c_bg_sidebar())
-                    .stroke(Stroke::new(1.0, c_border_subtle()))
-                    .inner_margin(egui::Margin::symmetric(6, 0)),
+                    .inner_margin(egui::Margin::symmetric(7, 1)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let file_shown = self.conv.editor.active.is_some()
                         && !self.conv.settings_page.open
-                        && !self.conv.editor.diff_tab_active;
-                    let key_b =
-                        super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::B);
-                    let key_e =
-                        super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E);
-                    let key_sf = super::commands::shortcut_label(
-                        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-                        egui::Key::F,
-                    );
-                    let key_sb = super::commands::shortcut_label(
-                        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-                        egui::Key::B,
-                    );
+                        && self.patch_in_front().is_none();
                     let key_comma =
                         super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::Comma);
-                    let key_term = super::commands::shortcut_label(
-                        if cfg!(target_os = "macos") {
-                            egui::Modifiers::CTRL
-                        } else {
-                            egui::Modifiers::COMMAND
-                        },
-                        egui::Key::Backtick,
-                    );
 
                     self.render_server_picker(ui);
                     status_bar_divider(ui);
 
-                    // Settings takes over the window, so no sidebar view reads as active.
                     let settings_on = self.conv.settings_page.open;
-                    let sidebar_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Chats;
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_MENU, 20.0, sidebar_on)
-                        .on_hover_text(if sidebar_on {
-                            format!("Chats view active — click to hide ({key_b})")
-                        } else {
-                            format!("Chats view ({key_b})")
-                        })
-                        .clicked()
-                    {
-                        self.request_settings_exit(
-                            crate::app::state::SettingsExitAction::ToggleSidebar,
-                        );
-                    }
-
-                    let explorer_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Explorer;
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_EXPLORER, 20.0, explorer_on)
-                        .on_hover_text(if explorer_on {
-                            format!("Files explorer active — click to hide ({key_e})")
-                        } else {
-                            format!("Files explorer ({key_e})")
-                        })
-                        .clicked()
-                    {
-                        self.request_settings_exit(
-                            crate::app::state::SettingsExitAction::ToggleExplorer,
-                        );
-                    }
-
-                    let search_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Search;
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 20.0, search_on)
-                        .on_hover_text(if search_on {
-                            format!("Search view active — click to hide ({key_sf})")
-                        } else {
-                            format!("Search in files ({key_sf})")
-                        })
-                        .clicked()
-                    {
-                        self.request_settings_exit(
-                            crate::app::state::SettingsExitAction::ShowSearch { toggle: true },
-                        );
-                    }
-
-                    // Settings sits with the views it replaces, VS Code's gear at the foot
-                    // of the activity bar: reachable from every view, even with the
-                    // sidebar hidden.
+                    // VS Code's gear at the foot of the activity bar: reachable from every
+                    // view, even with the sidebar hidden.
                     let settings_btn =
                         crate::ui::chrome::icon_button_plain(ui, ICON_SETTINGS, 20.0, settings_on)
                             .on_hover_text(if settings_on {
@@ -180,44 +110,6 @@ impl OxiApp {
                         {
                             super::activity_window::toggle_activity_window(ui.ctx());
                         }
-                        let term_on = self.conv.terminal_panel.open;
-                        if crate::ui::chrome::icon_button_plain(ui, ICON_TERMINAL, 20.0, term_on)
-                            .on_hover_text(format!("Toggle terminal panel ({key_term})"))
-                            .clicked()
-                        {
-                            self.request_settings_exit(
-                                crate::app::state::SettingsExitAction::ToggleTerminal,
-                            );
-                        }
-                        let key_browser = super::commands::shortcut_label(
-                            egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
-                            egui::Key::B,
-                        );
-                        let browser_snap = crate::browser::BrowserManager::shared().ui_snapshot();
-                        let browser_on = !settings_on && self.right_sidebar_browser_shown();
-                        let browser_hover = if browser_snap.error_count > 0 {
-                            format!(
-                                "Toggle built-in browser ({key_browser}) · {} error(s)",
-                                browser_snap.error_count
-                            )
-                        } else if browser_snap.running {
-                            format!("Toggle built-in browser ({key_browser}) · running")
-                        } else {
-                            format!("Toggle built-in browser ({key_browser})")
-                        };
-                        if crate::ui::chrome::icon_button_plain(
-                            ui,
-                            ICON_GLOBE,
-                            20.0,
-                            browser_on || browser_snap.agent_activity.is_some(),
-                        )
-                        .on_hover_text(browser_hover)
-                        .clicked()
-                        {
-                            self.request_settings_exit(
-                                crate::app::state::SettingsExitAction::ToggleBrowserPanel,
-                            );
-                        }
                         if file_shown || self.conv.git.repo || self.update_available().is_some() {
                             status_bar_divider(ui);
                         }
@@ -231,7 +123,7 @@ impl OxiApp {
 
                         if self.conv.git.repo {
                             self.render_pr_pill(ui);
-                            let branches_on = self.right_sidebar_git_shown()
+                            let branches_on = self.source_control_shown()
                                 && self.conv.git_ui.tab == GitTab::Branches;
                             let mut label = self.conv.git.branch.clone();
                             if self.conv.git.ahead > 0 {
@@ -274,9 +166,9 @@ impl OxiApp {
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if branches_on {
-                                    format!("{label}\nHide git panel ({key_sb})")
+                                    format!("{label}\nHide Source Control")
                                 } else {
-                                    format!("{label}\nOpen git branches ({key_sb})")
+                                    format!("{label}\nShow branches in Source Control")
                                 });
                             crate::ui::chrome::paint_status_bar_hover(
                                 ui,
@@ -294,6 +186,12 @@ impl OxiApp {
                     });
                 });
             });
+        let rect = bar.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0, c_border()),
+        );
     }
 }
 

@@ -61,9 +61,9 @@ fn render_gallery() {
     run_gallery(&mut rec);
 }
 
-/// Renders the extra staged README & website screenshots (Orchestrator, Evidence, Browser,
-/// Connectors, Document viewers, and Multi-server / Server picker) into `OXI_DEMO_STILLS`
-/// in the exact same stage style as `record_demo`.
+/// Renders the extra staged README & website screenshots (Orchestrator, Evidence, Connectors,
+/// Document viewers, and Multi-server / Server picker) into `OXI_DEMO_STILLS` in the exact same
+/// stage style as `record_demo`.
 #[test]
 #[ignore = "renders staged README and website feature screenshots; set OXI_DEMO_STILLS"]
 fn render_readme_extras() {
@@ -71,7 +71,6 @@ fn render_readme_extras() {
     let mut rec = setup(Some(stills), None, Vec::new());
     render_orchestrator_stage(&mut rec);
     render_evidence_stage(&mut rec);
-    render_browser_stage(&mut rec);
     render_connectors_stage(&mut rec);
     render_documents_stage(&mut rec);
     render_servers_stage(&mut rec);
@@ -143,8 +142,14 @@ fn setup(
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         },
     }
+}
+
+/// The view state of the chat on screen (the active one) in the per-chat transcript store.
+fn shown_transcript(app: &mut OxiApp) -> &mut super::state::TranscriptState {
+    app.transcript_mut(app.active_session_key())
 }
 
 fn run_gallery(rec: &mut Recorder<'_>) {
@@ -517,7 +522,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
 
     // 2. Ask for a fix.
@@ -555,8 +560,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.framed_still("agent");
     if gallery {
         for id in ["call_1", "call_2"] {
-            let persist =
-                crate::ui::preview_expand::expand_persist_id(egui::Id::new(("tool_pill", id)));
+            let persist = crate::ui::preview_expand::expand_persist_id(
+                crate::ui::messages::item_id(&rec.harness.ctx, ("tool_pill", id)),
+            );
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_persisted(persist, true));
@@ -564,8 +570,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("agent-run-expanded");
         for id in ["call_1", "call_2"] {
-            let persist =
-                crate::ui::preview_expand::expand_persist_id(egui::Id::new(("tool_pill", id)));
+            let persist = crate::ui::preview_expand::expand_persist_id(
+                crate::ui::messages::item_id(&rec.harness.ctx, ("tool_pill", id)),
+            );
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_persisted(persist, false));
@@ -595,11 +602,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         // The notice after a crash last time.
         let crash = "oxi hit an internal error last time. The crash log has the details.";
         rec.app().conv.sidebar.notice = Some(crash.to_owned());
-        rec.app().conv.sidebar.notice_file = Some(super::state::NoticeFile {
+        rec.app().conv.sidebar.notice_action = Some(super::state::NoticeAction {
             for_text: crash.to_owned(),
             label: "Open crash log",
-            path: crate::logging::crash_log_path(),
-            reveal: false,
+            does: super::state::NoticeDoes::Open(crate::logging::crash_log_path()),
         });
         rec.harness.run_steps(3);
         rec.still("sidebar-notice");
@@ -772,7 +778,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.active_session_mut().messages = heavy_transcript(300);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         rec.harness.run_steps(4);
         rec.still("chat-heavy");
@@ -784,9 +790,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.profile_composer_typing("composer typing");
         println!(
             "PROFILE composer received {} chars",
-            rec.app().conv.composer.input.len()
+            rec.app().current_composer().input.len()
         );
-        rec.app().conv.composer.input.clear();
+        rec.app().current_composer_mut().input.clear();
         for streaming in [false, true] {
             let selected = rec.drag_select_label("That is the whole story for turn", streaming);
             println!(
@@ -808,7 +814,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(20);
         let selected = rec.drag_select_label("That is the whole story for turn", false);
         println!("PROFILE text selection after scrolling up a 300-turn chat: {selected}");
-        rec.app().conv.transcript.scroll_to_bottom_once = true;
+        shown_transcript(rec.app()).scroll_to_bottom_once = true;
         rec.harness.run_steps(4);
         // A long chat history in the sidebar.
         {
@@ -822,7 +828,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 app.conv.workspaces[wi].sessions.push(session);
             }
             // The daily list stops at ten; History lists them all.
-            app.conv.sidebar.history = true;
+            app.show_history();
         }
         rec.harness.run_steps(3);
         assert!(
@@ -833,22 +839,22 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             "the long history is listed"
         );
         rec.still("sidebar-400");
-        rec.app().conv.sidebar.search = "csv".into();
+        rec.app().conv.history.query = "csv".into();
         rec.harness.run_steps(3);
         rec.still("sidebar-search");
-        rec.app().conv.sidebar.search.clear();
+        rec.app().conv.history.query.clear();
         rec.profile("400 chats idle", false);
         rec.profile("400 chats hover", true);
         {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             app.conv.workspaces[wi].sessions.truncate(5);
-            app.conv.sidebar.history = false;
+            app.toggle_right_sidebar();
         }
         {
             let app = rec.app();
             app.active_session_mut().messages.truncate(2);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         rec.harness.run_steps(4);
     }
@@ -859,7 +865,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let path = std::fs::canonicalize(project.join("stats.py")).unwrap();
         app.open_editor_file(path.clone());
         app.conv.editor.git_full_highlight_path = Some(path);
-        app.conv.git_ui.open = true;
+        app.conv.right_sidebar.open = true;
     }
     rec.hold(4.0);
     rec.still("editor-git");
@@ -880,20 +886,25 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("git-branches");
         rec.app().conv.git_ui.tab = GitTab::Changes;
-        rec.app().conv.editor.find_open = true;
-        rec.app().conv.editor.find_query = "ordered".into();
+        let ctx = rec.harness.ctx.clone();
+        let app = rec.app();
+        app.conv.editor.followed.find.bar.query = "ordered".into();
+        let pane = app.followed_pane().expect("the file is in front");
+        app.conv.editor.open_find(&ctx, &pane, false);
         rec.harness.run_steps(4);
         rec.still("editor-find");
-        rec.app().conv.editor.find_replace_open = true;
-        rec.app().conv.editor.find_options.whole_word = true;
-        rec.app().conv.editor.replace_query = "sorted".into();
+        let group = &mut rec.app().conv.editor.followed;
+        group.find.bar.replace_open = true;
+        group.find.bar.replacement = "sorted".into();
+        group.find.options.whole_word = true;
         rec.harness.run_steps(4);
         rec.still("editor-find-replace");
-        rec.app().conv.editor.find_query = "no such text".into();
+        rec.app().conv.editor.followed.find.bar.query = "no such text".into();
         rec.harness.run_steps(4);
         rec.still("editor-find-none");
-        rec.app().conv.editor.find_open = false;
-        rec.app().conv.editor.find_replace_open = false;
+        let find = &mut rec.app().conv.editor.followed.find.bar;
+        find.close();
+        find.replace_open = false;
         // Sublime-style editor preferences: bigger font, caret line, white space, no minimap.
         {
             let prefs = &mut rec.app().conv.settings.editor;
@@ -907,16 +918,24 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("editor-prefs");
         rec.app().conv.settings.editor = crate::settings::EditorSettings::default();
         rec.harness.run_steps(2);
-        // Chat beside the editor, git panel open and closed.
-        rec.app().conv.editor.split_with_chat = true;
+        // Chat beside the editor (the file's tab in a group of its own), right sidebar open and
+        // closed.
+        {
+            let app = rec.app();
+            let wi = app.conv.active_workspace;
+            if let Some(tab) = app.front_tab().map(|(tab, _)| tab) {
+                app.apply_layout(wi, super::layout::Command::MoveToOther(tab));
+                app.focus_next_group();
+            }
+        }
         rec.harness.run_steps(4);
         rec.still("editor-split-chat");
-        let git_was_open = rec.app().conv.git_ui.open;
-        rec.app().conv.git_ui.open = false;
+        let git_was_open = rec.app().conv.right_sidebar.open;
+        rec.app().conv.right_sidebar.open = false;
         rec.harness.run_steps(4);
         rec.still("editor-split-chat-wide");
-        rec.app().conv.git_ui.open = git_was_open;
-        rec.app().conv.editor.split_with_chat = false;
+        rec.app().conv.right_sidebar.open = git_was_open;
+        rec.app().merge_groups();
         rec.harness.run_steps(2);
         rec.check_sublime_keys();
         // Scroll past end: the last line can reach the top of the view.
@@ -936,7 +955,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let app = rec.app();
             let content = app.conv.editor.active_document().unwrap().content.clone();
             let byte = content.find("def median").unwrap() + 5;
-            app.conv.editor.navigation_cursor_char = content[..byte].chars().count();
+            app.conv.editor.followed.navigation_cursor_char = content[..byte].chars().count();
         }
         let ctx = rec.harness.ctx.clone();
         rec.app().find_references_at_caret(&ctx);
@@ -945,7 +964,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         rec.still("search-references");
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
+        rec.app().show_explorer();
         rec.app().open_file_picker();
         rec.harness.run_steps(4);
         rec.still("file-picker");
@@ -1024,18 +1043,17 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(2);
         rec.still("diff-selection");
         rec.profile("diff split idle", false);
-        rec.app().conv.git_ui.open = false;
+        rec.app().conv.right_sidebar.open = false;
         rec.harness.run_steps(4);
         rec.still("diff-split-wide");
-        rec.app().conv.git_ui.open = true;
+        rec.app().conv.right_sidebar.open = true;
         rec.app().conv.editor.diff_inline = true;
         rec.harness.run_steps(4);
         rec.still("diff-inline");
         rec.app().conv.editor.diff_inline = false;
         let hash = rec.app().conv.git.log.first().map(|c| c.hash.clone());
         if let Some(hash) = hash {
-            rec.app()
-                .request(crate::git::GitOp::ShowCommit(hash.clone()));
+            rec.app().open_commit_tab(&hash, false);
             rec.wait_for_git_diff(&format!("Commit {hash}"));
             rec.still("diff-commit");
             // The commit being shown is highlighted in the History list.
@@ -1088,7 +1106,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 // Clicking a gutter marker opens the diff at that change.
                 if let Some(index) = rec.app().conv.editor.active {
                     let source = rec.app().gutter_diff_source();
-                    rec.app().open_document_diff(index, source);
+                    rec.app().open_document_diff(index, source, None);
                 }
                 rec.wait_for_diff_editor();
                 rec.app().conv.editor.diff_inline = true;
@@ -1120,6 +1138,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     let document = &mut app.conv.editor.documents[index];
                     let revision = document.content_revision;
                     let left = document
+                        .tab
                         .diff
                         .as_mut()
                         .and_then(|diff| diff.decor_at(revision, &document.content))
@@ -1133,13 +1152,13 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     document.saved_content = original;
                     document.dirty = false;
                     document.content_revision += 1;
-                    document.diff = None;
+                    document.tab.diff = None;
                 }
                 rec.app().conv.editor.diff_inline = false;
             }
             rec.app().conv.git_ui.tab = crate::app::git_panel::GitTab::Changes;
         }
-        rec.app().close_editor_git_diff();
+        close_diff_tabs(rec.app());
         rec.harness.run_steps(2);
         // An image's diff: the staged picture next to the changed one, then under the divider.
         {
@@ -1185,9 +1204,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_temp(egui::Id::new("oxi_image_diff_swipe"), false));
-            if let Some(index) = rec.app().conv.editor.active {
-                rec.app().request_close_editor_tab(index);
-            }
+            rec.app().close_active_editor_tab();
             git(&["rm", "-q", "-f", "--cached", "logo.png"]);
             std::fs::remove_file(&logo).unwrap();
             rec.harness.run_steps(4);
@@ -1254,8 +1271,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     .insert(std::fs::canonicalize(project.join(dir)).unwrap());
             }
             app.conv.explorer.cache.invalidate();
-            app.conv.sidebar.open = true;
-            app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+            app.show_explorer();
             app.open_editor_file(deep);
             app.request(crate::git::GitOp::Refresh);
         }
@@ -1263,16 +1279,16 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("explorer-tree");
     }
     if gallery {
-        rec.app().conv.terminal_panel.open = true;
+        rec.app().open_terminal_tab();
         rec.hold(1.5);
         rec.still("terminal");
+        close_terminal_tab(rec);
         crate::theme::apply_theme(&rec.harness.ctx, "light");
         rec.harness.run_steps(3);
         rec.still("editor-light");
         {
             let app = rec.app();
-            app.conv.terminal_panel.open = false;
-            app.conv.git_ui.open = false;
+            app.conv.right_sidebar.open = false;
             app.conv.editor.documents.clear();
             app.conv.editor.active = None;
         }
@@ -1336,12 +1352,13 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.framed_still("plan");
         assert!(rec.harness.query_by_label("Implement plan").is_some());
         let message_count = rec.app().active_session().messages.len();
-        rec.app().conv.composer.editing_last_prompt = Some(super::state::PromptEditState {
-            previous_input: String::new(),
-            previous_images: Vec::new(),
-            previous_texts: Vec::new(),
-        });
-        rec.app().conv.composer.input = "Revise the CSV plan".into();
+        rec.app().current_composer_mut().editing_last_prompt =
+            Some(super::state::PromptEditState {
+                previous_input: String::new(),
+                previous_images: Vec::new(),
+                previous_texts: Vec::new(),
+            });
+        rec.app().current_composer_mut().input = "Revise the CSV plan".into();
         rec.harness.run_steps(3);
         assert!(rec.harness.query_by_label("Implement plan").is_none());
         rec.still("plan-editing");
@@ -1379,7 +1396,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
             {
                 let app = rec.app();
                 app.conv.settings.dictation.enabled = true;
-                app.conv.composer.input =
+                app.current_composer_mut().input =
                     "A draft that wraps as the window gets narrower. ".repeat(3);
                 app.active_session_mut().messages = heavy_transcript(100);
                 let mut answer = message(MsgRole::Assistant, "", vec![AssistantBlock::Answer(
@@ -1389,7 +1406,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 app.active_session_mut().messages.push(answer);
                 let key = app.active_session_key();
                 app.run_state_mut(key).waiting_response = true;
-                app.conv.transcript.scroll_to_bottom_once = true;
+                shown_transcript(app).scroll_to_bottom_once = true;
             }
             rec.harness.run_steps(6);
             for width in [
@@ -1408,12 +1425,8 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 rec.harness.set_size(egui::vec2(width, 680.0));
                 rec.harness.step();
                 let presented = tail_rect(rec);
-                let input = rec
-                    .harness
-                    .ctx
-                    .read_response(egui::Id::new("composer_input"))
-                    .unwrap()
-                    .rect;
+                let input_id = current_input(rec.app());
+                let input = rec.harness.ctx.read_response(input_id).unwrap().rect;
                 let resized = rec.harness.render().unwrap();
                 let provider = rec.model_center();
                 let send = rec.label_center("Queue message").expect("queue button");
@@ -1429,11 +1442,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 );
                 assert_eq!(
                     input,
-                    rec.harness
-                        .ctx
-                        .read_response(egui::Id::new("composer_input"))
-                        .unwrap()
-                        .rect,
+                    rec.harness.ctx.read_response(input_id).unwrap().rect,
                     "{theme} {scale} {width}: composer moves after resize"
                 );
                 let idle = rec.harness.render().unwrap();
@@ -1518,7 +1527,7 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         ] {
             rec.app()
                 .conv
-                .composer
+                .composers
                 .stash
                 .push(super::compaction::QueuedSend {
                     text: text.into(),
@@ -1528,27 +1537,32 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(4);
         rec.still(&format!("inline-stash-{theme}"));
-        rec.app().conv.composer.stash.clear();
+        rec.app().conv.composers.stash.clear();
         rec.harness.run_steps(2);
     }
+}
+
+/// The text field of the current chat's composer.
+fn current_input(app: &OxiApp) -> egui::Id {
+    app.composer_input_id(app.active_session_key())
 }
 
 /// Visual review of the actual composer at three widths in every built-in palette.
 /// Run with OXI_POLISH_REVIEW=1 OXI_GALLERY=/tmp/oxi-polish cargo test --release
 /// --locked --lib render_gallery -- --ignored --nocapture.
 fn review_ui_polish(rec: &mut Recorder<'_>) {
-    let input_id = egui::Id::new("composer_input");
+    let input_id = current_input(rec.app());
     rec.app().conv.settings.dictation.enabled = true;
     for theme in ["dark", "light", "midnight", "sublime", "mariana"] {
         rec.app().conv.settings.theme_id = theme.into();
         crate::theme::apply_theme(&rec.harness.ctx, theme);
         for width in [1240.0, 760.0, 520.0] {
             rec.harness.set_size(egui::vec2(width, 680.0));
-            rec.app().conv.composer.input.clear();
+            rec.app().current_composer_mut().input.clear();
             rec.harness.ctx.memory_mut(|m| m.request_focus(input_id));
             rec.harness.run_steps(5);
             rec.still(&format!("polish-{theme}-{width}-empty"));
-            rec.app().conv.composer.input = "Review the changes and explain the tradeoffs.\nKeep the interface responsive on smaller windows.".into();
+            rec.app().current_composer_mut().input = "Review the changes and explain the tradeoffs.\nKeep the interface responsive on smaller windows.".into();
             rec.harness.run_steps(5);
             rec.still(&format!("polish-{theme}-{width}-draft"));
             assert!(rec.harness.query_by_label("Send message").is_some());
@@ -1738,7 +1752,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
     rec.chapter(
         2,
@@ -1762,7 +1776,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         // Wide enough for the split view.
-        app.conv.git_ui.open = false;
+        app.conv.right_sidebar.open = false;
         assert!(app.open_diff_editor(
             "stats.py",
             crate::app::file_explorer::DiffSource::WorkTree,
@@ -1795,7 +1809,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         app.conv.editor.diff_inline = false;
-        app.set_right_sidebar_mode(super::state::RightSidebarMode::Git);
+        app.conv.right_sidebar.open = true;
     }
 
     // 5. Stage and commit from the Git panel.
@@ -1841,13 +1855,13 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         app.conv.git_ui.tab = crate::app::git_panel::GitTab::Changes;
-        app.conv.git_ui.open = false;
+        app.conv.right_sidebar.open = false;
         app.conv.editor.documents.clear();
         app.conv.editor.active = None;
         app.new_chat();
         let key = app.active_session_key();
         app.run_state_mut(key).plan_mode = true;
-        app.conv.composer.focus_next_frame = true;
+        app.conv.composers.focus_next_frame = true;
     }
     rec.chapter(
         5,
@@ -2141,7 +2155,7 @@ impl Recorder<'_> {
             );
             reply.streaming = true;
             app.active_session_mut().messages.push(reply);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         let grow = |rec: &mut Self| {
             if !streaming {
@@ -2534,7 +2548,7 @@ impl Recorder<'_> {
         self.harness.run_steps(4);
         let caret_line = {
             let app = self.app();
-            let caret = app.conv.editor.navigation_cursor_char;
+            let caret = app.conv.editor.followed.navigation_cursor_char;
             let content = &app.conv.editor.active_document().unwrap().content;
             content.chars().take(caret).filter(|c| *c == '\n').count()
         };
@@ -2567,7 +2581,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .extra
             .len();
         self.still("editor-multi-cursor");
@@ -2598,7 +2612,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .extra
             .is_empty();
         // egui groups undo by time; wait past its stable interval so one Cmd+Z undoes the typing.
@@ -2695,7 +2709,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .completion
             .as_ref()
             .map(|open| open.items.clone())
@@ -2761,12 +2775,12 @@ impl Recorder<'_> {
         let (regions, texts) = {
             let document = self.app().conv.editor.active_document().unwrap();
             let texts: Vec<String> = document
-                .view
+                .tab
                 .extra
                 .iter()
                 .map(|sel| document.content[sel.range()].to_owned())
                 .collect();
-            (1 + document.view.extra.len(), texts)
+            (1 + document.tab.extra.len(), texts)
         };
         self.still("editor-column-select");
         println!("CHECK Alt+drag makes {regions} column selections: {texts:?}");
@@ -2776,7 +2790,7 @@ impl Recorder<'_> {
             .editor
             .active_document_mut()
             .unwrap()
-            .view
+            .tab
             .extra
             .clear();
         self.harness.run_steps(1);
@@ -2869,7 +2883,7 @@ impl Recorder<'_> {
                 .conv
                 .editor
                 .active_document()
-                .and_then(|document| document.diff.as_ref())
+                .and_then(|document| document.tab.diff.as_ref())
                 .is_some_and(|diff| diff.ready());
             if ready {
                 self.harness.run_steps(6);
@@ -2887,7 +2901,7 @@ impl Recorder<'_> {
             .conv
             .editor
             .active_document()
-            .and_then(|document| document.diff.as_ref())
+            .and_then(|document| document.tab.diff.as_ref())
             .expect("diff mode");
         let (top, _) = diff.frame_new_span(index).expect("change on screen");
         let clip = diff.frame_new_clip();
@@ -3057,8 +3071,8 @@ impl Recorder<'_> {
         if app.active_session().messages.is_empty() {
             app.active_session_mut().title = crate::model::make_session_title(text);
         }
-        app.conv.composer.input.clear();
-        app.conv.transcript.scroll_to_bottom_once = true;
+        app.current_composer_mut().input.clear();
+        shown_transcript(app).scroll_to_bottom_once = true;
         {
             let run = app.run_state_mut(key);
             run.begin_waiting_response();
@@ -3310,7 +3324,7 @@ fn review_evidence_ui(rec: &mut Recorder<'_>) {
         "the in-flight response must see the composer toggle immediately"
     );
     rec.still("evidence-enabled-during-response");
-    rec.app().conv.composer.input = "/evidence".into();
+    rec.app().current_composer_mut().input = "/evidence".into();
     rec.app().send_message();
     assert!(
         !running_mode.enabled(),
@@ -3405,8 +3419,9 @@ fn review_selection_flicker(rec: &mut Recorder<'_>) {
     println!("CHECK right-press inside a chat selection repaints {changed} pixels");
     hooked(rec, button(middle, Secondary, false));
     rec.harness.run_steps(2);
-    let menu = rec.app().conv.transcript.message_menu.is_some();
-    let held = rec.app().conv.transcript.held_selection.is_some();
+    let shown = shown_transcript(rec.app());
+    let menu = shown.message_menu.is_some();
+    let held = shown.held_selection.is_some();
     println!(
         "CHECK the message menu opens with Copy selection: {}",
         menu && held
@@ -3564,10 +3579,10 @@ fn review_streaming_ui(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(4);
     rec.still("stream-done");
     {
-        let persist = crate::ui::preview_expand::expand_persist_id(egui::Id::new((
-            "activity_summary",
-            1usize,
-        )));
+        let persist = crate::ui::preview_expand::expand_persist_id(crate::ui::messages::item_id(
+            &rec.harness.ctx,
+            ("activity_summary", 1usize),
+        ));
         rec.harness
             .ctx
             .data_mut(|d| d.insert_persisted(persist, true));
@@ -3625,12 +3640,13 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
     }
     let mut command =
         portable_pty::CommandBuilder::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+    // It keeps running: the tab of a command that ended would close before it is shown.
     if cfg!(windows) {
-        command.args(["/C", "echo ACP terminal ready"]);
+        command.args(["/C", "echo ACP terminal ready& ping -n 60 127.0.0.1 >nul"]);
     } else {
         command.args([
             "-c",
-            "printf 'ACP terminal ready\nLive output is shown here.\n'",
+            "printf 'ACP terminal ready\nLive output is shown here.\n'; exec sleep 60",
         ]);
     }
     let (terminal, _process) =
@@ -3647,8 +3663,10 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
         app.conv.sidebar.open = false;
     }
     rec.harness.run_steps(5);
-    assert!(rec.app().conv.terminal_panel.open);
-    assert_eq!(rec.app().terminals.len(), 1);
+    let layout = rec.app().active_layout().expect("the tabs have loaded");
+    let tab = layout.find(&super::layout::TabKey::Terminal);
+    let tab = tab.expect("the agent's terminal has a tab");
+    rec.app().show_terminal_tab(tab);
     for scale in [1.0, 1.25, 1.5] {
         rec.harness.set_pixels_per_point(scale);
         for width in [760.0, 420.0] {
@@ -3735,7 +3753,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         reply.streaming = true;
         app.conv.workspaces[api].sessions[1].messages.push(reply);
         let key = app.session_key(blog, 1);
-        app.run_state_mut(key).completion_unseen = true;
+        // Unseen is kept on the chat's tab: the blog gets its tabs first.
+        app.layout_chats_changed(blog);
+        app.set_chat_unseen(key, true);
         let api_root = app.conv.workspaces[api].root_path.clone();
         app.conv.settings.pinned_projects = vec![api_root];
     }
@@ -3744,9 +3764,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         println!(
-            "SIDEBAR open={} mode_chats={} active={} activity={:?}",
+            "SIDEBAR open={} active={} activity={:?}",
             app.conv.sidebar.open,
-            app.conv.sidebar.mode == super::state::SidebarMode::Chats,
             app.conv.active_workspace,
             app.sidebar_offscreen_activity()
         );
@@ -3757,13 +3776,21 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             "visible: {label}"
         );
     }
-    // Pinned and Projects have titles, like "Needs you" and "Running".
-    for label in ["Pinned", "Projects"] {
-        assert!(
-            rec.harness.query_all_by_label(label).count() > 0,
-            "section title: {label}"
-        );
-    }
+    // One Projects title, like "Needs you" and "Running", with pinned projects first under it.
+    assert!(rec.harness.query_all_by_label("Projects").count() > 0);
+    assert_eq!(rec.harness.query_all_by_label("Pinned").count(), 0);
+    assert!(
+        rec.harness.get_by_label("Project api-server").rect().top()
+            < rec.harness.get_by_label("Project blog").rect().top(),
+        "the pinned project leads"
+    );
+    // Its "Add a project" menu.
+    rec.harness.get_by_label("Add a project").click();
+    rec.harness.run_steps(3);
+    assert!(rec.harness.query_all_by_label("Open folder…").count() > 0);
+    rec.still("projects-add-menu");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
     // The Projects options: how projects, work trees and chats sort.
     rec.harness.get_by_label("Projects").hover();
     rec.harness.run_steps(3);
@@ -3788,55 +3815,25 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "picking closes the menu"
     );
 
-    // The search field stands in for the toolbar: its button or the shortcut opens it,
-    // Escape clears it and brings the toolbar back.
-    assert_eq!(rec.harness.query_all_by_label("Search chats…").count(), 0);
-    rec.harness.get_by_label("Search chats").click();
-    rec.harness.run_steps(3);
-    assert!(
-        rec.app().conv.sidebar.search_open,
-        "search button opens the field"
-    );
-    assert_eq!(
-        rec.harness
-            .query_all_by_label("More ways to start a chat")
-            .count(),
-        0
-    );
-    rec.harness.key_press(egui::Key::Escape);
-    rec.harness.run_steps(3);
-    assert!(
-        !rec.app().conv.sidebar.search_open,
-        "Escape closes the field"
-    );
+    // Chat search is History's, in the right sidebar: the shortcut opens it with the
+    // field focused, and Escape clears the query.
     rec.harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::E,
     );
     rec.harness.run_steps(3);
-    assert!(
-        rec.app().conv.sidebar.search_open,
-        "the shortcut opens the field"
-    );
+    assert!(rec.app().history_shown(), "the shortcut opens History");
     rec.harness.event(egui::Event::Text("api".into()));
     rec.harness.run_steps(3);
-    assert_eq!(rec.app().conv.sidebar.search, "api", "the field has focus");
+    assert_eq!(rec.app().conv.history.query, "api", "the field has focus");
     rec.still("projects-search");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
-    assert!(!rec.app().conv.sidebar.search_open);
     assert!(
-        rec.app().conv.sidebar.search.is_empty(),
+        rec.app().conv.history.query.is_empty(),
         "Escape clears the query"
     );
-    rec.harness
-        .get_by_label("More ways to start a chat")
-        .click();
-    rec.harness.run_steps(3);
-    assert!(rec.harness.query_all_by_label("New general chat").count() > 0);
-    rec.still("projects-new-chat-menu");
-    rec.harness.key_press(egui::Key::Escape);
-    rec.harness.run_steps(3);
+    rec.app().toggle_right_sidebar();
     assert!(
         rec.harness
             .query_all_by_label(&format!("Project mirror/{name}"))
@@ -3875,7 +3872,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     // With a project pinned, a drag adds no hint: the rows stay where they were.
     assert_eq!(
         rec.harness
-            .query_all_by_label("Pinned · Drop here to pin")
+            .query_all_by_label("Projects · Drop here to pin")
             .count(),
         0
     );
@@ -3897,9 +3894,13 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     );
     rec.still("projects-dropped");
 
-    // Dragged back into Projects, it is unpinned; the sort places it.
+    // Dragged onto the unpinned projects, it is unpinned; the sort places it.
     let from = rec.harness.get_by_label("Project blog").rect().center();
-    let target = rec.harness.get_by_label("Projects").rect().center();
+    let target = rec
+        .harness
+        .get_by_label(&format!("Project mirror/{name}"))
+        .rect()
+        .center();
     rec.drag_to(from, target);
     rec.still("projects-unpinning");
     rec.drop_at(target);
@@ -3987,8 +3988,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "no sticky row while the project row is on screen"
     );
     // In this short window the project row can start below the list, over the footer: scroll
-    // from the first caption, which is always on screen.
-    let over_sidebar = rec.harness.get_by_label("Pinned").rect().center();
+    // from the list's title, which is always on screen.
+    let over_sidebar = rec.harness.get_by_label("Projects").rect().center();
     rec.harness.event(egui::Event::PointerMoved(over_sidebar));
     for _ in 0..6 {
         rec.harness.event(egui::Event::MouseWheel {
@@ -4046,7 +4047,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     assert_eq!(
         pins.get(1),
         Some(&app.conv.workspaces[twin].root_path),
-        "dropped right after api-server, inside Pinned"
+        "dropped right after api-server, pinned"
     );
 
     // "Go to Project…" lists projects with their Ctrl+N shortcuts.
@@ -4058,23 +4059,23 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
 }
 
 /// Real sidebar rendering with linked checkouts, in the isolated gallery process.
-/// Split view: two chats side by side, "Send to both", swapping focus by clicking the other
-/// pane, and a general chat.
+/// Two groups: two chats side by side, "Send to both", swapping focus by clicking the other
+/// group, a narrow window, and a general chat.
 fn review_split_view(rec: &mut Recorder<'_>) {
     rec.harness.set_size(egui::vec2(1500.0, 900.0));
     rec.harness.run_steps(4);
     let chats = rec.app().active_workspace().sessions.len();
     println!("SPLIT chats in workspace: {chats}");
-    {
+    let partner = {
         let app = rec.app();
         // The newest seeded chat next to the blank one `setup` opened.
         let partner = app.session_key(app.conv.active_workspace, 1);
-        app.ensure_session_loaded(partner);
-        app.open_split_with(partner);
-    }
+        app.open_chat_beside(partner);
+        partner
+    };
     rec.harness.run_steps(6);
     rec.still("split-view");
-    rec.app().toggle_split_mirror();
+    rec.app().toggle_send_to_all();
     rec.harness.run_steps(3);
     rec.still("split-mirror");
     // "Send to both": one prompt lands in both chats.
@@ -4087,9 +4088,8 @@ fn review_split_view(rec: &mut Recorder<'_>) {
             .count()
     };
     let active = rec.app().active_session_key();
-    let partner = rec.app().split_partner_key().unwrap();
     let before = (count(rec, active), count(rec, partner));
-    rec.app().conv.composer.input = "Summarize the README".into();
+    rec.app().current_composer_mut().input = "Summarize the README".into();
     rec.app().send_message();
     rec.harness.run_steps(4);
     let after = (count(rec, active), count(rec, partner));
@@ -4100,7 +4100,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         "the prompt went to both chats"
     );
     assert_eq!(rec.app().active_session_key(), active);
-    assert!(rec.app().conv.composer.input.is_empty());
+    assert!(rec.app().current_composer().input.is_empty());
     rec.still("split-mirror-sent");
     for key in [active, partner] {
         if let Some(run) = rec.app().flow.sessions.get_mut(&key) {
@@ -4109,7 +4109,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         }
     }
     rec.harness.run_steps(3);
-    // Click the unfocused (right) pane: it becomes the active chat, the left one the preview.
+    // Click the other (right) group: its chat becomes the current one, the left one the preview.
     let before = rec.app().active_session_key();
     let click = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -4127,13 +4127,13 @@ fn review_split_view(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(6);
     let after = rec.app().active_session_key();
     println!("SPLIT focus {before:?} -> {after:?}");
-    assert_ne!(before, after, "clicking the other pane focuses it");
+    assert_ne!(before, after, "clicking the other group focuses it");
     rec.still("split-focus-swapped");
     rec.harness.set_size(egui::vec2(900.0, 700.0));
     rec.harness.run_steps(4);
     rec.still("split-narrow");
     rec.harness.set_size(egui::vec2(1500.0, 900.0));
-    rec.app().close_split();
+    rec.app().merge_groups();
     rec.app().new_general_chat();
     rec.harness.run_steps(6);
     println!(
@@ -4313,9 +4313,9 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         );
     }
     rec.still("sidebar-daily");
-    rec.harness.get_by_label("History").click();
+    rec.app().show_history();
     rec.harness.run_steps(3);
-    assert!(rec.app().conv.sidebar.history);
+    assert!(rec.app().history_shown());
     assert!(
         rec.harness
             .query_all_by_label("Hidden history example")
@@ -4329,7 +4329,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             > 0
     );
     rec.still("sidebar-history");
-    rec.app().conv.sidebar.history_days = Some(1);
+    rec.app().conv.history.days = Some(1);
     rec.harness.run_steps(3);
     assert_eq!(
         rec.harness
@@ -4337,9 +4337,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .count(),
         0
     );
-    rec.app().conv.sidebar.history_days = None;
-    rec.harness.get_by_label("Back to recent chats").click();
-    rec.app().conv.sidebar.search = "hidden history".into();
+    rec.app().conv.history.days = None;
+    rec.app().conv.history.query = "hidden history".into();
     rec.harness.run_steps(4);
     assert!(
         rec.harness
@@ -4348,7 +4347,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             > 0
     );
     rec.still("sidebar-history-search");
-    rec.app().conv.sidebar.search.clear();
+    rec.app().conv.history.query.clear();
+    rec.app().toggle_right_sidebar();
 
     let hidden_si = rec.app().conv.workspaces[0]
         .sessions
@@ -4356,12 +4356,14 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         .position(|session| session.title == "Hidden history example")
         .unwrap();
     let hidden_key = rec.app().session_key(0, hidden_si);
-    rec.app()
-        .flow
-        .sessions
-        .entry(hidden_key)
-        .or_default()
-        .completion_unseen = true;
+    // An old chat past the five listed ones shows while it needs you. (A chat without a tab
+    // can't be unseen: the flag is kept on its tab.)
+    rec.app().run_state_mut(hidden_key).pending_approval = Some(super::state::PendingApproval {
+        name: "bash".into(),
+        summary: "cargo test".into(),
+        allow_prefix: None,
+        elicitation: None,
+    });
     rec.harness.run_steps(3);
     assert!(
         rec.harness
@@ -4369,12 +4371,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .count()
             > 0
     );
-    rec.app()
-        .flow
-        .sessions
-        .get_mut(&hidden_key)
-        .unwrap()
-        .completion_unseen = false;
+    rec.app().run_state_mut(hidden_key).pending_approval = None;
     let mut streaming = message(MsgRole::Assistant, "Working", vec![]);
     streaming.streaming = true;
     rec.app().conv.workspaces[0].sessions[hidden_si]
@@ -4435,23 +4432,17 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     );
     rec.still("worktrees-listed");
     {
-        rec.harness.get_by_label_contains("Hide sidebar").click();
+        rec.harness
+            .get_by_label_contains("Hide left sidebar")
+            .click();
         rec.harness.run_steps(3);
         assert!(!rec.app().conv.sidebar.open);
         rec.still("titlebar-sidebar-hidden");
-        rec.harness.get_by_label_contains("Show sidebar").click();
+        rec.harness
+            .get_by_label_contains("Show left sidebar")
+            .click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
-        // Hiding Files must preserve that view when it is shown again.
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
-        rec.harness.run_steps(3);
-        rec.harness.get_by_label_contains("Hide sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(!rec.app().conv.sidebar.open);
-        rec.harness.get_by_label_contains("Show sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(rec.app().conv.sidebar.mode == super::state::SidebarMode::Explorer);
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Chats;
     }
     for scale in [1.0, 1.25, 1.5] {
         rec.harness.set_pixels_per_point(scale);
@@ -4495,7 +4486,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         "one fresh chat per worktree"
     );
     assert_eq!(rec.app().active_session().title, "New chat");
-    assert!(rec.app().conv.composer.notice.is_none());
+    assert!(rec.app().current_composer().notice.is_none());
     rec.still("worktree-created");
 
     // Right-click targets the checkout under the pointer, even with another one active.
@@ -4644,7 +4635,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
             app.conv.workspaces[app.conv.active_workspace].active,
         )
     };
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(3);
     let start = active(rec);
     let titles: Vec<String> = rec.app().conv.workspaces[start.0]
@@ -4672,9 +4663,9 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
         "Enter on an empty query goes to the previous chat"
     );
 
-    rec.app().conv.composer.focus_next_frame = true;
+    rec.app().conv.composers.focus_next_frame = true;
     rec.harness.run_steps(2);
-    let draft_before = rec.app().conv.composer.input.clone();
+    let draft_before = rec.app().current_composer().input.clone();
     rec.harness.key_press_modifiers(Modifiers::CTRL, Key::Tab);
     rec.harness.run_steps(3);
     let next = active(rec);
@@ -4684,7 +4675,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(3);
     assert_eq!(active(rec), switched, "Ctrl+Shift+Tab comes back");
     assert_eq!(
-        rec.app().conv.composer.input,
+        rec.app().current_composer().input,
         draft_before,
         "the composer never receives the Tab"
     );
@@ -4707,7 +4698,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     assert_eq!(rec.app().conv.workspaces[wi].sessions[si].title, wanted);
 
     // Hot exit: an unsent draft reaches disk once typing pauses.
-    rec.app().conv.composer.input = "An unsent idea about the CSV export".into();
+    rec.app().current_composer_mut().input = "An unsent idea about the CSV export".into();
     rec.harness.run_steps(2);
     let drafts = crate::app_dirs::data_dir().join("drafts.json");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -4724,9 +4715,9 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     // Cmd+F: type, step through matches with Enter, close with Escape.
     {
         let app = rec.app();
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
         app.active_session_mut().messages = heavy_transcript(60);
-        app.conv.transcript.scroll_to_bottom_once = true;
+        shown_transcript(app).scroll_to_bottom_once = true;
     }
     rec.harness.run_steps(6);
     let on_screen = |rec: &Recorder<'_>, text: &str| {
@@ -4741,7 +4732,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
     rec.harness.run_steps(3);
     assert!(
-        rec.app().conv.transcript.find.is_some(),
+        shown_transcript(rec.app()).find.is_open(),
         "Cmd+F opens chat find"
     );
     rec.harness.event(egui::Event::Text("Question 1".into()));
@@ -4753,7 +4744,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.still("chat-find");
     rec.harness.key_press(Key::Enter);
     rec.harness.run_steps(6);
-    assert_eq!(rec.app().conv.transcript.find.as_ref().unwrap().current, 1);
+    assert_eq!(shown_transcript(rec.app()).find.current, 1);
     assert!(
         on_screen(rec, "Question 10:"),
         "Enter moves to the next match"
@@ -4762,11 +4753,11 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press(Key::Escape);
     rec.harness.run_steps(3);
     assert!(
-        rec.app().conv.transcript.find.is_none(),
+        !shown_transcript(rec.app()).find.is_open(),
         "Escape closes chat find"
     );
 
-    // Distraction Free: Sublime's binding hides the panels and brings back the same ones.
+    // Distraction Free: Sublime's binding hides the sidebars and brings back the same ones.
     let (mods, key) = if cfg!(target_os = "macos") {
         (
             Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::CTRL,
@@ -4903,11 +4894,19 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.still("pickers-row-narrow");
     rec.harness.set_size(SIZE);
     rec.harness.run_steps(2);
-    let model_popup = egui::Id::new(("model_picker", "composer_model")).with("popup");
+    let selectors = {
+        let app = rec.app();
+        super::composer::selectors_id(app.active_session().chat_id)
+    };
+    let model_popup = egui::Id::new(("model_picker", selectors.with("model"))).with("popup");
+    let permission_popup = crate::ui::select_menu::popup_id(selectors.with("permission"));
     for (name, id) in [
-        ("mode", crate::ui::select_menu::popup_id("permission")),
+        ("mode", permission_popup),
         ("model", model_popup),
-        ("effort", crate::ui::select_menu::popup_id("effort")),
+        (
+            "effort",
+            crate::ui::select_menu::popup_id(selectors.with("effort")),
+        ),
     ] {
         egui::Popup::open_id(&rec.harness.ctx, id);
         rec.harness.run_steps(3);
@@ -4970,16 +4969,10 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.app()
         .set_active_session_provider(LlmProviderKind::OpenRouter);
     rec.harness.run_steps(3);
-    egui::Popup::open_id(
-        &rec.harness.ctx,
-        crate::ui::select_menu::popup_id("permission"),
-    );
+    egui::Popup::open_id(&rec.harness.ctx, permission_popup);
     rec.harness.run_steps(3);
     rec.still("pickers-oxi-permissions");
-    egui::Popup::close_id(
-        &rec.harness.ctx,
-        crate::ui::select_menu::popup_id("permission"),
-    );
+    egui::Popup::close_id(&rec.harness.ctx, permission_popup);
     rec.app()
         .set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
     rec.harness.run_steps(2);
@@ -5022,7 +5015,7 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
             changes: None,
             evidence: None,
         });
-        app.conv.composer.pending_images = (0..12)
+        app.current_composer_mut().pending_images = (0..12)
             .map(|i| ("image/png".to_string(), png(800, 600, (i * 20) as u8)))
             .collect();
     }
@@ -5034,7 +5027,7 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
 /// Run with OXI_COMPOSER_REVIEW=1 OXI_GALLERY=/tmp/oxi-composer cargo test
 /// --locked --bin oxi render_gallery -- --ignored --nocapture.
 fn review_composer_typing(rec: &mut Recorder<'_>) {
-    let input_id = egui::Id::new("composer_input");
+    let input_id = current_input(rec.app());
     for theme in ["dark", "light"] {
         rec.app().conv.settings.theme_id = theme.into();
         crate::theme::apply_theme(&rec.harness.ctx, theme);
@@ -5042,7 +5035,7 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
             .ctx
             .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            rec.app().conv.composer.input.clear();
+            rec.app().current_composer_mut().input.clear();
             rec.harness.set_pixels_per_point(scale);
             rec.harness.ctx.memory_mut(|m| m.request_focus(input_id));
             rec.harness.run_steps(4);
@@ -5061,7 +5054,7 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
                 }
                 rec.harness.step();
                 rec.harness.input_mut().modifiers = egui::Modifiers::NONE;
-                let input = &rec.harness.state().conv.composer.input;
+                let input = &rec.harness.state().current_composer().input;
                 let text = rec
                     .harness
                     .output()
@@ -5101,10 +5094,10 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
             }
             // Deleting the final character must preserve the single-line field's anchor
             // on the input frame itself, not only after an extra idle frame.
-            rec.app().conv.composer.input = "x".into();
+            rec.app().current_composer_mut().input = "x".into();
             rec.harness.run_steps(4);
             let before = rec.harness.ctx.read_response(input_id).unwrap().rect;
-            let height = rec.app().conv.composer.measured_full_h;
+            let height = rec.app().current_composer().measured_full_h;
             rec.harness.event(Event::Key {
                 key: egui::Key::Backspace,
                 physical_key: None,
@@ -5113,13 +5106,13 @@ fn review_composer_typing(rec: &mut Recorder<'_>) {
                 modifiers: egui::Modifiers::NONE,
             });
             rec.harness.step();
-            assert!(rec.app().conv.composer.input.is_empty());
+            assert!(rec.app().current_composer().input.is_empty());
             let deleted = rec.harness.ctx.read_response(input_id).unwrap().rect;
             assert_eq!(
                 deleted, before,
                 "{theme} {scale}: final deletion moves the composer"
             );
-            assert_eq!(rec.app().conv.composer.measured_full_h, height);
+            assert_eq!(rec.app().current_composer().measured_full_h, height);
             let placeholder = rec
                 .harness
                 .output()
@@ -5215,7 +5208,8 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
         .unwrap_or(LlmProviderKind::ClaudeCodeAcp);
     rec.app().new_chat();
     rec.app().set_active_session_provider(provider);
-    rec.app().conv.composer.input = "Reply with exactly the word pong and nothing else.".into();
+    rec.app().current_composer_mut().input =
+        "Reply with exactly the word pong and nothing else.".into();
     rec.app().send_message();
     rec.harness.run_steps(2);
     rec.still("remote-turn-running");
@@ -5244,7 +5238,7 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
     assert!(answer.to_lowercase().contains("pong"), "answer: {answer}");
 
     // A follow-up uses the same chat: the transcripts agree, so no history goes along.
-    rec.app().conv.composer.input = "And now reply with exactly: ping".into();
+    rec.app().current_composer_mut().input = "And now reply with exactly: ping".into();
     rec.app().send_message();
     wait_for(rec, "second turn", 180, &|app| {
         !app.run_state(key).is_some_and(|r| r.waiting_response)
@@ -5267,6 +5261,17 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
     rec.harness.run_steps(5);
 }
 
+/// Closes the terminal tab in front, whatever runs in it.
+fn close_terminal_tab(rec: &mut Recorder<'_>) {
+    let app = rec.app();
+    let wi = app.conv.active_workspace;
+    let root = app.layout_root(wi);
+    let tab = app.terminal_tab_in_front().expect("a terminal is in front");
+    // First its shell, so closing the tab doesn't ask.
+    app.terminal_tabs.kill(&root, tab);
+    app.close_tabs(wi, super::layout::Command::close(tab));
+}
+
 /// The editor side of a remote workspace: explorer, a file opened and saved, Cmd+P, Find in
 /// Files, the Git panel and a terminal, all on the host. `root` holds a git repository with a
 /// committed `README.md` that has one uncommitted line, and `src/main.rs`.
@@ -5283,10 +5288,8 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
         let app = rec.app();
         app.conv.explorer.expanded.insert(root_path.join("src"));
         app.conv.explorer.cache.invalidate();
-        app.conv.sidebar.open = true;
-        app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+        app.show_explorer();
         app.open_editor_file(root_path.join("README.md"));
-        app.conv.git_ui.open = true;
         app.request(crate::git::GitOp::Refresh);
     }
     step_for(rec, 3.0);
@@ -5355,22 +5358,23 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
     );
     rec.still("remote-search");
 
-    rec.app().conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
-    rec.app().conv.terminal_panel.open = true;
+    rec.app().show_explorer();
+    rec.app().open_terminal_tab();
     step_for(rec, 4.0);
-    assert!(
-        rec.app().terminals.first().is_some_and(|t| t.is_alive()),
-        "remote terminal started"
-    );
-    if let Some(terminal) = rec.app().terminals.first_mut() {
-        terminal.type_text("pwd; git status --short\r");
-    }
+    let app = rec.app();
+    let tab = app
+        .terminal_tab_in_front()
+        .expect("the terminal is in front");
+    let root = app.layout_root(app.conv.active_workspace);
+    let terminal = app.terminal_tabs.session_mut(&root, tab);
+    let terminal = terminal.filter(|terminal| terminal.is_alive());
+    terminal
+        .expect("remote terminal started")
+        .type_text("pwd; git status --short\r");
     step_for(rec, 2.0);
     rec.still("remote-terminal");
-    let app = rec.app();
-    app.conv.terminal_panel.open = false;
-    app.conv.git_ui.open = false;
-    app.terminals.clear();
+    close_terminal_tab(rec);
+    rec.app().conv.right_sidebar.open = false;
     // Leave the folder as it was.
     let _ = std::process::Command::new("ssh")
         .args([host, &format!("cd '{path}' && git checkout -q README.md && printf '\\nAn uncommitted line.\\n' >> README.md")])
@@ -5926,347 +5930,11 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Render a crisp 2× Retina web dashboard viewport for the Browser panel stage (instant,
-/// deterministic, real typography).
-fn render_browser_dashboard_frame() -> crate::browser::FrameImage {
-    use eframe::egui::{Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, vec2};
-    let mut harness = Harness::builder()
-        .with_size(vec2(520.0, 620.0))
-        .with_pixels_per_point(2.0)
-        .wgpu()
-        .build_ui(|ui| {
-            let bg = Color32::from_rgb(16, 19, 25);
-            let card = Color32::from_rgb(23, 27, 35);
-            let border = Color32::from_rgb(40, 47, 59);
-            let text = Color32::from_rgb(236, 239, 244);
-            let muted = Color32::from_rgb(142, 153, 170);
-            let rust = Color32::from_rgb(226, 106, 44);
-            let rust_hi = Color32::from_rgb(244, 146, 63);
-            let ok = Color32::from_rgb(63, 185, 122);
-            ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
-            Frame::NONE.inner_margin(Margin::same(20)).show(ui, |ui| {
-                // Header row
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("STATS KIT")
-                                .font(FontId::proportional(10.0))
-                                .strong()
-                                .color(rust_hi),
-                        );
-                        ui.label(
-                            RichText::new("Weekly Report")
-                                .font(FontId::proportional(20.0))
-                                .strong()
-                                .color(text),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        Frame::NONE
-                            .fill(rust)
-                            .stroke(Stroke::new(2.0, rust_hi.gamma_multiply(0.55)))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::symmetric(14, 7))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Export CSV")
-                                        .font(FontId::proportional(12.0))
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                );
-                            });
-                    });
-                });
-                ui.add_space(16.0);
-                // KPI cards
-                ui.columns(3, |cols| {
-                    let kpis = [
-                        ("Mean latency", "38.4 ms", "-11.2% vs last wk"),
-                        ("Median (p50)", "24.5 ms", "Even-length fixed"),
-                        ("p95 latency", "81.0 ms", "Within SLA"),
-                    ];
-                    for (col, (label, val, sub)) in cols.iter_mut().zip(kpis) {
-                        Frame::NONE
-                            .fill(card)
-                            .stroke(Stroke::new(1.0, border))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(11))
-                            .show(col, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(label)
-                                        .font(FontId::proportional(10.5))
-                                        .color(muted),
-                                );
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(val)
-                                        .font(FontId::proportional(17.0))
-                                        .strong()
-                                        .color(text),
-                                );
-                                ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new(sub)
-                                        .font(FontId::proportional(10.0))
-                                        .color(ok),
-                                );
-                            });
-                    }
-                });
-                ui.add_space(16.0);
-                // Table
-                Frame::NONE
-                    .fill(card)
-                    .stroke(Stroke::new(1.0, border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::Grid::new("browser_demo_table")
-                            .num_columns(4)
-                            .spacing([18.0, 10.0])
-                            .show(ui, |ui| {
-                                for h in ["Endpoint", "Samples", "p50", "Status"] {
-                                    ui.label(
-                                        RichText::new(h)
-                                            .font(FontId::proportional(11.0))
-                                            .strong()
-                                            .color(muted),
-                                    );
-                                }
-                                ui.end_row();
-                                for (ep, samples, p50, st) in [
-                                    ("/api/v2/reports", "14,820", "22 ms", "200 OK"),
-                                    ("/api/v2/export.csv", "1,940", "31 ms", "200 OK"),
-                                    ("/api/v2/metrics", "42,110", "19 ms", "200 OK"),
-                                    ("/api/v2/health", "96,000", "4 ms", "200 OK"),
-                                    ("/api/v2/ingest", "8,430", "28 ms", "200 OK"),
-                                ] {
-                                    ui.label(
-                                        RichText::new(ep).font(FontId::monospace(11.5)).color(text),
-                                    );
-                                    ui.label(
-                                        RichText::new(samples)
-                                            .font(FontId::proportional(11.5))
-                                            .color(muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(p50)
-                                            .font(FontId::proportional(11.5))
-                                            .color(muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(st)
-                                            .font(FontId::proportional(11.5))
-                                            .color(ok),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                ui.add_space(14.0);
-                // Success toast
-                Frame::NONE
-                    .fill(Color32::from_rgb(20, 48, 35))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(46, 125, 84)))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(
-                                "✓  Exported weekly-report.csv (5 rows · 0 console errors)",
-                            )
-                            .font(FontId::proportional(11.5))
-                            .color(Color32::from_rgb(184, 240, 208)),
-                        );
-                    });
-            });
-        });
-    harness.ctx.set_fonts(crate::theme::font_definitions(
-        &crate::theme::FontSelection::default(),
-    ));
-    harness.run_steps(2);
-    let rgba = harness.render().expect("render browser dashboard frame");
-    crate::browser::FrameImage {
-        width: rgba.width() as usize,
-        height: rgba.height() as usize,
-        rgba: rgba.into_raw(),
-    }
-}
-
-/// Staged screenshot of the built-in Browser panel in the unified right sidebar alongside an
-/// agent inspecting and clicking controls on a live local web app.
-fn render_browser_stage(rec: &mut Recorder<'_>) {
-    use crate::browser::{AgentBrowserActivity, BrowserManager, TabInfo};
-    use std::sync::Arc;
-
-    let frame = render_browser_dashboard_frame();
-
-    crate::router::quota::set_snapshot_for_tests(
-        LlmProviderKind::ClaudeCodeAcp,
-        crate::router::quota::QuotaSnapshot {
-            windows: vec![crate::router::quota::UsageWindow {
-                label: "5h".into(),
-                used_pct: 28.0,
-                resets_at: Some(crate::router::quota::now_secs() + 6_200),
-                model_scope: None,
-            }],
-            plan: Some("max".into()),
-            source: "Claude Code".into(),
-            updated_at: crate::router::quota::now_secs(),
-            ..Default::default()
-        },
-    );
-    crate::router::quota::set_snapshot_for_tests(
-        LlmProviderKind::CodexAcp,
-        crate::router::quota::QuotaSnapshot {
-            windows: vec![crate::router::quota::UsageWindow {
-                label: "5h".into(),
-                used_pct: 14.0,
-                resets_at: Some(crate::router::quota::now_secs() + 11_000),
-                model_scope: None,
-            }],
-            plan: Some("pro".into()),
-            source: "Codex".into(),
-            updated_at: crate::router::quota::now_secs(),
-            ..Default::default()
-        },
-    );
-
-    {
-        let mgr = BrowserManager::shared();
-        let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
-        ui.running = true;
-        ui.starting = false;
-        ui.using_native_webview = false;
-        ui.url = "http://localhost:5173/reports".into();
-        ui.title = "Stats Kit · Weekly Report".into();
-        ui.can_go_back = true;
-        ui.can_go_forward = false;
-        ui.tabs = vec![
-            TabInfo {
-                id: "tab-1".into(),
-                title: "Stats Kit · Weekly Report".into(),
-                url: "http://localhost:5173/reports".into(),
-                active: true,
-            },
-            TabInfo {
-                id: "tab-2".into(),
-                title: "API Docs".into(),
-                url: "http://localhost:5173/docs".into(),
-                active: false,
-            },
-        ];
-        ui.active_tab_id = Some("tab-1".into());
-        ui.frame_seq = 1;
-        ui.frame = Some(Arc::new(frame));
-        ui.agent_activity = Some(AgentBrowserActivity {
-            label: "browser_click [e12] Export CSV".into(),
-            updated_at: Instant::now(),
-        });
-        ui.error_count = 0;
-        ui.last_error = None;
-    }
-
-    {
-        let app = rec.app();
-        app.conv.settings_page.open = false;
-        app.conv.settings_page.original = None;
-        app.conv.editor.documents.clear();
-        app.conv.editor.active = None;
-        app.conv.editor.split_with_chat = false;
-        app.new_chat();
-        app.conv.sidebar.open = true;
-        app.conv.sidebar.width = 225.0;
-        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
-        app.active_session_mut().title = "Verify CSV export in browser".into();
-        let answer = "Tested **Export CSV** on `/reports`:\n\n\
-            - Clicked `[e12] Export CSV` and verified `weekly-report.csv` (5 rows)\n\
-            - **0** console errors and **0** failed network requests";
-        app.active_session_mut().messages = vec![
-            message(
-                MsgRole::User,
-                "Open http://localhost:5173/reports, click Export CSV, and check for console errors",
-                vec![],
-            ),
-            message(
-                MsgRole::Assistant,
-                answer,
-                vec![
-                    AssistantBlock::Tool {
-                        tool_call_id: "b1".into(),
-                        name: "browser_navigate".into(),
-                        args_summary: Some(r#"{"url":"http://localhost:5173/reports"}"#.into()),
-                        output: "Navigated to http://localhost:5173/reports".into(),
-                        diff: None,
-                        is_error: Some(false),
-                        full_output_path: None,
-                        output_truncated: false,
-                        metadata: None,
-                    },
-                    AssistantBlock::Tool {
-                        tool_call_id: "b2".into(),
-                        name: "browser_snapshot".into(),
-                        args_summary: Some("{}".into()),
-                        output: "[e12] button Export CSV · [e14] table weekly_metrics (4 rows)"
-                            .into(),
-                        diff: None,
-                        is_error: Some(false),
-                        full_output_path: None,
-                        output_truncated: false,
-                        metadata: None,
-                    },
-                    AssistantBlock::Tool {
-                        tool_call_id: "b3".into(),
-                        name: "browser_click".into(),
-                        args_summary: Some(r#"{"ref":"e12"}"#.into()),
-                        output: "Clicked [e12] Export CSV — 0 console errors".into(),
-                        diff: None,
-                        is_error: Some(false),
-                        full_output_path: None,
-                        output_truncated: false,
-                        metadata: None,
-                    },
-                    AssistantBlock::Answer(answer.into()),
-                ],
-            ),
-        ];
-        app.conv.browser_ui.width = 470.0;
-        app.conv.browser_ui.url_draft = "http://localhost:5173/reports".into();
-        app.conv.browser_ui.last_synced_url = "http://localhost:5173/reports".into();
-        app.conv.browser_ui.last_refresh = Some(Instant::now());
-        app.set_right_sidebar_mode(super::state::RightSidebarMode::Browser);
-    }
-
-    rec.harness.run_steps(6);
-    rec.still("browser-panel");
-    rec.staged_still(
-        "browser",
-        "Browse and test live, together",
-        "Built-in WebView & Chromium browser shared by you and your agents.",
-    );
-
-    // Clean up browser state for subsequent stages.
-    {
-        let mgr = BrowserManager::shared();
-        let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
-        *ui = Default::default();
-    }
-    let app = rec.app();
-    app.conv.git_ui.open = false;
-    app.conv.browser_ui.texture = None;
-    app.conv.browser_ui.uploaded_frame_seq = 0;
-}
-
 /// Staged screenshot of Settings → Connectors (55+ MCP connectors with 1-click sign-in).
 fn render_connectors_stage(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
-        app.conv.git_ui.open = false;
-        app.conv.editor.documents.clear();
-        app.conv.editor.active = None;
-        app.conv.editor.split_with_chat = false;
+        app.conv.right_sidebar.open = false;
         app.conv.settings.mcp_servers = vec![
             crate::settings::McpServerConfig {
                 name: "github".into(),
@@ -6359,7 +6027,7 @@ fn write_demo_spreadsheet(path: &Path) {
     writer.finish().unwrap();
 }
 
-/// Staged screenshot of the in-app Document & Spreadsheet viewer opened beside Chat in Split View.
+/// Staged screenshot of the in-app Document & Spreadsheet viewer in a group beside the chat.
 fn render_documents_stage(rec: &mut Recorder<'_>) {
     let ods_path = rec.project.join("reports").join("q4-metrics.ods");
     write_demo_spreadsheet(&ods_path);
@@ -6367,9 +6035,7 @@ fn render_documents_stage(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.git_ui.open = false;
-        app.conv.editor.documents.clear();
-        app.conv.editor.active = None;
+        app.conv.right_sidebar.open = false;
         app.new_chat();
         app.conv.sidebar.open = false;
         app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
@@ -6392,8 +6058,12 @@ fn render_documents_stage(rec: &mut Recorder<'_>) {
         ];
         app.open_editor_file_only(ods_path);
         app.conv.sidebar.open = false;
-        app.conv.editor.split_with_chat = true;
-        app.conv.editor.split_ratio = 0.41;
+        // The sheet in a group beside the chat, which gets the focus back.
+        let wi = app.conv.active_workspace;
+        if let Some((tab, _)) = app.front_tab() {
+            app.apply_layout(wi, super::layout::Command::MoveToOther(tab));
+            app.focus_next_group();
+        }
     }
     // Let the background spreadsheet parser finish and paint the grid.
     for _ in 0..25 {
@@ -6417,13 +6087,10 @@ fn render_servers_stage(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.open = false;
         app.conv.settings_page.original = None;
-        app.conv.git_ui.open = false;
-        app.conv.editor.documents.clear();
-        app.conv.editor.active = None;
-        app.conv.editor.split_with_chat = false;
+        app.conv.right_sidebar.open = false;
         app.conv.sidebar.open = true;
         app.conv.sidebar.width = 240.0;
-        app.conv.sidebar.mode = super::state::SidebarMode::Chats;
+        app.merge_groups();
         app.new_chat();
         app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
         app.active_session_mut().title = "Run benchmark on GPU box".into();
@@ -6481,4 +6148,25 @@ fn render_servers_stage(rec: &mut Recorder<'_>) {
         "Switch SSH hosts from the status bar, manage remote agents, and pair your phone.",
     );
     egui::Popup::close_all(&rec.harness.ctx);
+}
+
+/// Closes the active worktree's diff and commit tabs, and keeps its files.
+fn close_diff_tabs(app: &mut OxiApp) {
+    use crate::app::layout::TabKey;
+    let Some(layout) = app.active_layout() else {
+        return;
+    };
+    let tabs: Vec<_> = layout
+        .groups()
+        .into_iter()
+        .flat_map(|group| layout.group(group).map_or(&[][..], |g| g.tabs()).to_vec())
+        .filter(|&tab| {
+            layout
+                .tab(tab)
+                .is_some_and(|t| matches!(t.key(), TabKey::Diff { .. } | TabKey::Commit(_)))
+        })
+        .collect();
+    for tab in tabs {
+        app.request_close_tab(tab);
+    }
 }

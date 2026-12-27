@@ -1,4 +1,4 @@
-//! Searching what was said in every chat, not only in the ones already loaded. The sidebar's
+//! Searching what was said in every chat, not only in the ones already loaded. History's
 //! search box filters by title and loaded messages right away; this finds the rest by reading
 //! the chat files on a background thread (a pause in typing starts it, a newer query cancels
 //! it), and gives each chat that matches a one-line excerpt around its first match.
@@ -18,7 +18,7 @@ const SEARCH_AFTER: Duration = Duration::from_millis(250);
 /// Characters of context kept on each side of a match.
 const CONTEXT: usize = 36;
 
-/// The search over chat files for the sidebar's query.
+/// The search over chat files for History's query.
 #[derive(Default)]
 pub(crate) struct ContentSearch {
     /// The query the hits are for (lowercased, trimmed).
@@ -113,9 +113,9 @@ fn search_file(path: &str, query: &str) -> Option<String> {
 }
 
 impl OxiApp {
-    /// Once per frame: start a search when the sidebar's query settles, take finished results.
+    /// Once per frame: start a search when History's query settles, take finished results.
     pub(crate) fn poll_content_search(&mut self, ctx: &eframe::egui::Context) {
-        let query = self.conv.sidebar.search.trim().to_lowercase();
+        let query = self.history_query();
         let search = &mut self.content_search;
         search.set_query(&query, Instant::now());
         if let Some(rx) = search.rx.as_ref() {
@@ -167,7 +167,7 @@ impl OxiApp {
             });
     }
 
-    /// The excerpt of chat `(wi, si)`'s first match of `query` (the sidebar's, lowercased and
+    /// The excerpt of chat `(wi, si)`'s first match of `query` (History's, lowercased and
     /// trimmed), once its search finished.
     pub(crate) fn content_search_hit(&self, wi: usize, si: usize, query: &str) -> Option<&str> {
         if self.content_search.query != query {

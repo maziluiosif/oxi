@@ -118,3 +118,5 @@ pub fn content_wrap_width(ui: &Ui) -> f32 {
 
 pub const MAX_IMAGE_ATTACHMENT_BYTES: usize = 6 * 1024 * 1024;
 pub const MAX_PENDING_IMAGES: usize = 8;
+/// Text attached to a chat, whether a file's or what Add to Chat takes from a surface.
+pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 512 * 1024;

@@ -4,6 +4,7 @@
 //! so a new command or a changed key shows up here by itself; only the keys that depend on
 //! where focus is (composer, editor gestures) are listed by hand below.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Key, Modifiers, RichText, TextEdit, Ui};
 
 use crate::theme::*;
@@ -19,7 +20,7 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
     } else {
         ("Ctrl+", "Shift+", "Alt+")
     };
-    vec![
+    let mut rows = vec![
         ("Composer", "Enter".into(), "Send the message"),
         ("Composer", format!("{shift}Enter"), "New line"),
         ("Composer", "↑ / ↓".into(), "Previous / next sent message"),
@@ -79,9 +80,19 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
             "Column selection",
         ),
         (
-            "Editor",
+            "Navigation",
             if mac { "⌘1…9" } else { "Alt+1…9" }.into(),
-            "Switch to editor tab 1…9",
+            "Switch to tab 1…9 (9 is the last)",
+        ),
+        (
+            "Navigation",
+            if mac {
+                "⇧⌘] / ⇧⌘["
+            } else {
+                "Ctrl+Tab / Ctrl+Shift+Tab"
+            }
+            .into(),
+            "Next / previous tab",
         ),
         (
             "Editor",
@@ -114,7 +125,23 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
             .into(),
             "Switch server (or Settings scope while Settings is open)",
         ),
-    ]
+    ];
+    // The menu lists ⌘T and ⌘W on macOS. Elsewhere Ctrl+T and Ctrl+W mean more than one thing.
+    if !mac {
+        rows.extend([
+            (
+                "Terminal",
+                "Ctrl+T".into(),
+                "New terminal tab (Transpose in the editor, the shell's own in a terminal)",
+            ),
+            (
+                "Terminal",
+                "Ctrl+Shift+W".into(),
+                "Close the terminal tab (Ctrl+W goes to the shell)",
+            ),
+        ]);
+    }
+    rows
 }
 
 /// (section, keys, label) for every row of the sheet.
@@ -305,7 +332,7 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32, reset_scroll: bool, steer_f
     scroll
         .max_height(max_h)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
             if rows.is_empty() {
                 ui.label(
                     RichText::new("No shortcut matches")
@@ -414,6 +441,9 @@ mod tests {
         );
         assert!(rows.iter().any(|(_, _, l)| l == "Send the message"));
         assert!(rows.iter().any(|(s, _, _)| s == "Chat"));
+        let add_to_chat = rows.iter().filter(|(_, _, l)| l.ends_with("to Chat"));
+        let add_to_chat: Vec<_> = add_to_chat.map(|(_, _, l)| l.as_str()).collect();
+        assert_eq!(add_to_chat, ["Go to Chat", "Add to Chat"]);
         // No row twice.
         for (i, row) in rows.iter().enumerate() {
             assert!(!rows[i + 1..].contains(row), "{row:?} listed twice");

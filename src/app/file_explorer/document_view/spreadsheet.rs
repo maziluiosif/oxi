@@ -1,5 +1,6 @@
 //! Fixed-pitch grid so a scroll only lays out the visible cells, even on very wide sheets.
 use super::*;
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::ops::Range;
 
 const ROW: f32 = 24.0;
@@ -71,7 +72,7 @@ impl View {
         if edited || prev != self.active {
             area = area.vertical_scroll_offset(0.0);
         }
-        area.show_viewport(ui, |ui, viewport| {
+        area.show_both_ways(ui, |ui, viewport| {
             let origin = ui.max_rect().min;
             let width = GUTTER + self.columns as f32 * COL;
             ui.set_min_size(egui::vec2(width, (rows + 1) as f32 * ROW));

@@ -75,6 +75,13 @@ impl Role {
         format!("{base}#{}", self.slug())
     }
 
+    /// The chat's plain key, without a role.
+    pub fn plain_key(key: &str) -> &str {
+        key.strip_suffix("#lead")
+            .or_else(|| key.strip_suffix("#worker"))
+            .unwrap_or(key)
+    }
+
     pub fn of_session_key(key: &str) -> Option<Role> {
         if key.ends_with("#lead") {
             Some(Role::Lead)

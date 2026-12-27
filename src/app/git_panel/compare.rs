@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
 };
 
-use crate::git::{CompareFile, GitCompare, GitLineChange, GitOp, GitState};
+use crate::git::{CompareFile, GitCompare, GitLineChange, GitState};
 use crate::theme::*;
 
 use super::super::OxiApp;
@@ -129,7 +130,7 @@ impl OxiApp {
     /// Line markers for the editor gutter: changes since the compare base while the Compare
     /// tab is showing, otherwise the uncommitted changes.
     pub(crate) fn git_gutter_line_changes(&self, relative: &str) -> Option<&Vec<GitLineChange>> {
-        if self.right_sidebar_git_shown()
+        if self.source_control_shown()
             && self.conv.git_ui.tab == GitTab::Compare
             && let Some(data) = &self.conv.git_ui.compare.data
             && data.error.is_none()
@@ -209,7 +210,7 @@ impl OxiApp {
         }
         ui.add_space(6.0);
         crate::ui::chrome::hairline(ui);
-        ui.add_space(4.0);
+        ui.add_space(crate::app::right_sidebar::LIST_GAP);
 
         let Some(data) = self.conv.git_ui.compare.data.take() else {
             ui.add_space(10.0);
@@ -236,7 +237,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if data.commits.is_empty() && data.files.is_empty() {
                     ui.add_space(10.0);
                     ui.label(
@@ -264,7 +265,7 @@ impl OxiApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(strong_rich("Base", FS_TINY, c_text_muted()));
-            let refresh_w = 22.0 + ui.spacing().item_spacing.x;
+            let refresh_w = crate::app::right_sidebar::BUTTON + ui.spacing().item_spacing.x;
             // The same dropdown as the composer and Settings (searchable, which helps in a
             // repository with many branches).
             let shown = if shown_base.is_empty() {
@@ -291,9 +292,14 @@ impl OxiApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if loading {
                     crate::theme::spinner(ui, 12.0, c_text_muted());
-                } else if crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false)
-                    .on_hover_text("Compare again")
-                    .clicked()
+                } else if crate::ui::chrome::icon_button_plain(
+                    ui,
+                    ICON_REFRESH,
+                    crate::app::right_sidebar::BUTTON,
+                    false,
+                )
+                .on_hover_text("Compare again")
+                .clicked()
                 {
                     self.request_git_compare();
                 }
@@ -482,20 +488,11 @@ impl OxiApp {
         let file = &data.files[index];
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
-        let selected = match self.active_diff_target() {
-            Some((path, crate::app::file_explorer::DiffSource::Compare { base, .. })) => {
-                path == file.path && *base == data.base
-            }
-            Some(_) => false,
-            None => {
-                self.conv.diff_view.open
-                    && self.conv.editor.diff_tab_active
-                    && self.conv.git.current_diff_path.as_deref() == Some(file.path.as_str())
-                    && self.conv.git.diff.as_ref().is_some_and(|(title, _)| {
-                        title.starts_with(crate::git::COMPARE_TITLE_PREFIX)
-                    })
-            }
-        };
+        let selected = matches!(
+            self.active_diff_target(),
+            Some((path, crate::app::file_explorer::DiffSource::Compare { base, .. }))
+                if path == file.path && base == data.base
+        );
         let uncommitted = self
             .conv
             .git
@@ -632,7 +629,15 @@ impl OxiApp {
             if uncommitted {
                 text.push_str("\nIncludes uncommitted changes");
             }
-            text.push_str("\n\nClick: diff · Double-click: open file to edit");
+            let beside = if cfg!(target_os = "macos") {
+                "⌥-click"
+            } else {
+                "Alt+click"
+            };
+            text.push_str(&format!(
+                "\n\nClick: diff · {beside}: diff in the other group · Double-click: open file \
+                 to edit"
+            ));
             ui.label(RichText::new(text).size(FS_SMALL).color(c_text()));
         });
         if open_clicked || (response.double_clicked() && can_open) {
@@ -642,14 +647,11 @@ impl OxiApp {
                 base: data.base.clone(),
                 old_path: file.old_path.clone(),
             };
-            if !self.open_diff_editor(&file.path, source, None) {
-                self.request(GitOp::ShowCompareDiff {
-                    base: data.base.clone(),
-                    path: file.path.clone(),
-                    old_path: file.old_path.clone(),
-                });
-                self.conv.diff_view.open = true;
-                self.conv.editor.diff_tab_active = true;
+            // A preview: the next single click replaces it.
+            if ui.input(|i| i.modifiers.alt) {
+                self.preview_diff_beside(&file.path, source);
+            } else {
+                self.open_diff_tab(&file.path, source, None, true);
             }
         }
         if response.hovered() {

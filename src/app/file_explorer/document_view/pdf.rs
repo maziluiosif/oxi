@@ -1,6 +1,7 @@
 //! One renderer per tab, one page in flight. All page bounds are known before rasterization,
 //! so the scrollbar and navigation cover the entire file even when only one page is cached.
 use super::*;
+use crate::ui::scrollbar::{LANE, ScrollAreaExt as _};
 use eframe::egui::{Color32, ColorImage, TextureHandle, TextureOptions, Vec2};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -212,7 +213,7 @@ impl Viewer {
         let total = self.sizes.len();
         let old = self.layout.key;
         self.layout
-            .update(&self.sizes, ui.available_width() - 16., self.zoom);
+            .update(&self.sizes, ui.available_width() - LANE - 16., self.zoom);
         let mut area = ScrollArea::both()
             .id_salt(("pdf_pages_scroll", path))
             .auto_shrink([false, false]);
@@ -223,7 +224,7 @@ impl Viewer {
         {
             area = area.vertical_scroll_offset(self.layout.pages[page - 1].top() - 16.);
         }
-        area.show_viewport(ui, |ui, viewport| {
+        area.show_both_ways(ui, |ui, viewport| {
             let origin = ui.max_rect().min.to_vec2();
             ui.set_min_size(self.layout.extent);
             let visible = self.layout.visible(viewport);

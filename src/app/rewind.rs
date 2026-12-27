@@ -191,7 +191,7 @@ impl OxiApp {
         restore_files: bool,
     ) {
         if self.chat_is_busy(key) {
-            self.notify_composer("Wait for the response to finish before rewinding.");
+            self.notify_chat(key, "Wait for the response to finish before rewinding.");
             return;
         }
         let files = self.rewind_files(key, index);
@@ -224,7 +224,7 @@ impl OxiApp {
             index,
             rx,
         });
-        self.notify_composer("Restoring files…");
+        self.notify_chat(key, "Restoring files…");
     }
 
     /// Finish rewinds whose files are back.
@@ -299,52 +299,35 @@ impl OxiApp {
             }
         }
         if key == self.active_session_key() {
-            self.put_message_in_composer(&user);
-        } else {
-            // Another chat is showing: the message waits as that chat's draft.
-            let session = self.session_mut_by_key(key);
-            if session.input_text.trim().is_empty() {
-                session.input_text =
-                    crate::app::mentions::strip_mention_context(&user.text).to_string();
-                for attachment in user.attachments {
-                    match attachment {
-                        UserAttachment::Image { mime, data } => {
-                            session.pending_images.push((mime, data))
-                        }
-                        text @ UserAttachment::Text { .. } => session.pending_texts.push(text),
-                    }
-                }
-            }
+            let composer = self.composer_mut(key);
+            composer.pending_images.clear();
+            composer.pending_texts.clear();
+            self.put_message_in_composer(key, &user);
+            self.conv.composers.focus_next_frame = true;
+        } else if self.composer(key).input.trim().is_empty() {
+            // Another chat is current: the message waits as this chat's draft.
+            self.put_message_in_composer(key, &user);
         }
-        self.notify_composer("Rewound. The message is back in the composer.");
+        // The chat now ends where it was cut: show that end when it is drawn.
+        self.transcript_mut(key).scroll_to_bottom_once = true;
+        self.notify_chat(key, "Rewound. The message is back in the composer.");
     }
 
-    /// Load a sent message into the composer to edit and resend. A draft there moves to the
-    /// input history (Up recalls it).
-    fn put_message_in_composer(&mut self, user: &ChatMessage) {
-        let draft = self.conv.composer.input.trim().to_string();
-        if !draft.is_empty() {
-            self.push_input_history(&draft);
-        }
-        self.conv.composer.input =
-            crate::app::mentions::strip_mention_context(&user.text).to_string();
-        self.conv.composer.pending_images.clear();
-        self.conv.composer.pending_texts.clear();
+    /// Load a sent message into the composer of `key`'s chat to edit and resend. A draft there
+    /// moves to the input history (Up recalls it).
+    fn put_message_in_composer(&mut self, key: SessionKey, user: &ChatMessage) {
+        let draft = std::mem::take(&mut self.composer_mut(key).input);
+        self.push_input_history(&draft);
+        let composer = self.composer_mut(key);
+        composer.input = crate::app::mentions::strip_mention_context(&user.text).to_string();
         for attachment in &user.attachments {
             match attachment {
                 UserAttachment::Image { mime, data } => {
-                    self.conv
-                        .composer
-                        .pending_images
-                        .push((mime.clone(), data.clone()));
+                    composer.pending_images.push((mime.clone(), data.clone()));
                 }
-                text @ UserAttachment::Text { .. } => {
-                    self.conv.composer.pending_texts.push(text.clone())
-                }
+                text @ UserAttachment::Text { .. } => composer.pending_texts.push(text.clone()),
             }
         }
-        self.conv.composer.focus_next_frame = true;
-        self.conv.transcript.scroll_to_bottom_once = true;
     }
 }
 
@@ -422,7 +405,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(app.active_session().messages.is_empty());
-        assert_eq!(app.conv.composer.input, "first");
+        assert_eq!(app.current_composer().input, "first");
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "original\n"

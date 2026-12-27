@@ -1,5 +1,6 @@
 //! Status bar server picker and saved host actions.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, ScrollArea, Sense,
     Ui, Vec2,
@@ -167,7 +168,7 @@ impl OxiApp {
         let mut pick = None;
         ScrollArea::vertical()
             .max_height((ui.ctx().content_rect().height() - 260.0).clamp(48.0, 320.0))
-            .show(ui, |ui| {
+            .show_in_padding(ui, 6.0, |ui| {
                 if settings && app_settings_picker_row(ui, *current == SettingsScope::App) {
                     pick = Some(SettingsScope::App);
                 }

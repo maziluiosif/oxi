@@ -182,13 +182,13 @@ impl OxiApp {
             ui,
             "Built-in browser",
             Some(
-                "Controllable browser rendered inside oxi's Browser panel and exposed to both built-in and external (Claude, Codex, ACP) agents.",
+                "Controllable browser shown in oxi's browser tabs and exposed to both built-in and external (Claude, Codex, ACP) agents.",
             ),
             |ui| {
-                let mgr = crate::browser::BrowserManager::shared();
+                let mgr = std::sync::Arc::clone(self.browser_tabs.engine());
                 mgr.set_backend(self.conv.settings.browser_backend);
                 mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
-                let snap = mgr.ui_snapshot();
+                let snap = mgr.engine_status();
 
                 if crate::settings::BrowserBackend::native_supported() {
                     let current = self.conv.settings.browser_backend;
@@ -197,7 +197,7 @@ impl OxiApp {
                             "Embedded native OS WebView (real OS input, persistent session, JS+IPC bridge for agents). Headless/SSH mode falls back to Chromium CDP."
                         }
                         crate::settings::BrowserBackend::ChromiumCdp => {
-                            "Managed headless Chromium streamed into the Browser panel over Chrome DevTools Protocol (CDP)."
+                            "Managed headless Chromium streamed into the browser tab over Chrome DevTools Protocol (CDP)."
                         }
                     };
                     let labels: Vec<&str> = crate::settings::BrowserBackend::ALL
@@ -244,9 +244,9 @@ impl OxiApp {
                 setting_switch(
                     ui,
                     &mut self.conv.settings.browser_auto_open,
-                    "Auto-open Browser panel when agents browse",
+                    "Bring agents' pages to the front while split",
                     Some(
-                        "Reveals the live Browser panel automatically when an agent navigates or clicks.",
+                        "While the view is split, a page an agent opens comes to the front of the group you used last, other than its chat's, unless you are typing there. Otherwise it opens as a background tab. It never takes the keyboard or covers the chat.",
                     ),
                 );
                 setting_block(

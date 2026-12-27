@@ -4,7 +4,7 @@
 use eframe::egui::{self, CornerRadius, Frame, Label, Margin, RichText, Stroke, Ui};
 
 use crate::agent::elicitation::{self, Choice, Elicitation, ElicitationKind, Field, FieldInput};
-use crate::app::{OxiApp, PendingApproval};
+use crate::app::{OxiApp, PendingApproval, SessionKey};
 use crate::theme::*;
 
 /// One answer of a choice field: the whole row is the target, with a radio dot or a check box
@@ -178,7 +178,12 @@ fn field_ui(ui: &mut Ui, field: &mut Field) {
 }
 
 impl OxiApp {
-    pub(super) fn render_elicitation_card(&mut self, ui: &mut Ui, pa: PendingApproval) {
+    pub(super) fn render_elicitation_card(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        pa: PendingApproval,
+    ) {
         let Some(mut form) = pa.elicitation else {
             return;
         };
@@ -199,27 +204,26 @@ impl OxiApp {
                 match &mut form.kind {
                     ElicitationKind::Url(url) => {
                         let url = url.clone();
-                        self.url_body(ui, &url);
+                        self.url_body(ui, key, &url);
                     }
                     ElicitationKind::Form(fields) => {
                         for field in fields.iter_mut() {
                             ui.push_id(field.key.clone(), |ui| field_ui(ui, field));
                             ui.add_space(8.0);
                         }
-                        self.form_buttons(ui, &before);
+                        self.form_buttons(ui, key, &before);
                     }
                 }
             });
         ui.add_space(4.0);
-        if form != before {
-            let key = self.active_session_key();
-            if let Some(pending) = self.run_state_mut(key).pending_approval.as_mut() {
-                pending.elicitation = Some(form);
-            }
+        if form != before
+            && let Some(pending) = self.run_state_mut(key).pending_approval.as_mut()
+        {
+            pending.elicitation = Some(form);
         }
     }
 
-    fn form_buttons(&mut self, ui: &mut Ui, form: &Elicitation) {
+    fn form_buttons(&mut self, ui: &mut Ui, key: SessionKey, form: &Elicitation) {
         let content = form.content();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -229,13 +233,13 @@ impl OxiApp {
             if submit.inner.clicked()
                 && let Ok(content) = &content
             {
-                self.respond_to_approval(elicitation::accepted(content.clone()));
+                self.respond_to_approval(key, elicitation::accepted(content.clone()));
             }
             if crate::ui::chrome::ghost_button(ui, "Skip", false)
                 .on_hover_text("Answer nothing; the agent is told you skipped this")
                 .clicked()
             {
-                self.respond_to_approval(elicitation::declined());
+                self.respond_to_approval(key, elicitation::declined());
             }
             if let Err(problem) = &content {
                 ui.label(RichText::new(problem).size(FS_SMALL).color(c_text_muted()));
@@ -243,7 +247,7 @@ impl OxiApp {
         });
     }
 
-    fn url_body(&mut self, ui: &mut Ui, url: &str) {
+    fn url_body(&mut self, ui: &mut Ui, key: SessionKey, url: &str) {
         let openable = elicitation::is_openable(url);
         // Shown in full: the address is the only thing to judge the request by.
         ui.add(
@@ -264,10 +268,10 @@ impl OxiApp {
             });
             if open.inner.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                self.respond_to_approval(elicitation::accepted(serde_json::json!({})));
+                self.respond_to_approval(key, elicitation::accepted(serde_json::json!({})));
             }
             if crate::ui::chrome::ghost_button(ui, "Decline", false).clicked() {
-                self.respond_to_approval(elicitation::declined());
+                self.respond_to_approval(key, elicitation::declined());
             }
         });
     }

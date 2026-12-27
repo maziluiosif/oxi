@@ -277,6 +277,8 @@ pub(crate) struct LaunchedBrowser {
     pub child: Child,
     pub profile_guard: ProfileGuard,
     pub port: u16,
+    /// Path of the browser-wide DevTools websocket (`/devtools/browser/<id>`).
+    pub ws_path: String,
     pub binary_name: String,
 }
 
@@ -300,6 +302,9 @@ fn build_chromium_args(
         "--disable-translate".to_string(),
         "--metrics-recording-only".to_string(),
         "--mute-audio".to_string(),
+        // Every page has its own window, and windows overlap: without this only the top one
+        // renders, and the others stream no frames.
+        "--disable-backgrounding-occluded-windows".to_string(),
         "--password-store=basic".to_string(),
         "--use-mock-keychain".to_string(),
     ];
@@ -441,14 +446,13 @@ pub(crate) fn launch_headless(
             ));
         }
         if let Ok(contents) = std::fs::read_to_string(&active_port_file)
-            && let Some(first_line) = contents.lines().next()
-            && let Ok(port) = first_line.trim().parse::<u16>()
-            && port > 0
+            && let Some((port, ws_path)) = parse_active_port(&contents)
         {
             return Ok(LaunchedBrowser {
                 child,
                 profile_guard,
                 port,
+                ws_path,
                 binary_name: binary.name.clone(),
             });
         }
@@ -465,6 +469,15 @@ pub(crate) fn launch_headless(
         "timed out waiting for {} remote debugging port{detail}",
         binary.name
     ))
+}
+
+/// Read `DevToolsActivePort`: the port, then the browser websocket path. `None` while Chromium is
+/// still writing it.
+fn parse_active_port(contents: &str) -> Option<(u16, String)> {
+    let mut lines = contents.lines().map(str::trim);
+    let port = lines.next()?.parse::<u16>().ok().filter(|p| *p > 0)?;
+    let ws_path = lines.next().filter(|p| p.starts_with("/devtools/"))?;
+    Some((port, ws_path.to_string()))
 }
 
 /// Normalize and validate a user or agent URL before navigating.
@@ -584,6 +597,16 @@ mod tests {
         assert!(sanitize_url("   ").is_err());
     }
 
+    #[test]
+    fn a_half_written_port_file_is_not_ready() {
+        assert_eq!(parse_active_port(""), None);
+        assert_eq!(parse_active_port("55617"), None);
+        assert_eq!(
+            parse_active_port("55617\n/devtools/browser/a976"),
+            Some((55617, "/devtools/browser/a976".to_string()))
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_a_headless_browser_on_our_profile_counts_as_stale() {
@@ -644,6 +667,7 @@ mod tests {
         assert!(plain.contains(&"--headless=new".to_string()));
         assert!(!plain.contains(&"--disable-dev-shm-usage".to_string()));
         assert!(!plain.contains(&"--no-sandbox".to_string()));
+        assert!(plain.contains(&"--disable-backgrounding-occluded-windows".to_string()));
 
         let linux = build_chromium_args(dir, 1280, 800, true, true);
         assert!(linux.contains(&"--disable-dev-shm-usage".to_string()));

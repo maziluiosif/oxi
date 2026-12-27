@@ -25,6 +25,11 @@ pub(crate) struct LineLayout {
 }
 
 impl LineLayout {
+    /// The text that was laid out.
+    pub(super) fn text(&self) -> &str {
+        &self.merged.job.text
+    }
+
     /// Return the cached merged galley without allocating a `LayoutJob` when `text` and layout
     /// parameters match the previous layout.
     pub(crate) fn cached_if_unchanged(

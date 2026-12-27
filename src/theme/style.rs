@@ -145,7 +145,7 @@ pub const ICON_MENU: &str = "\u{eac7}";
 pub const ICON_EXPLORER: &str = "\u{f0770}";
 /// Regular file (`nf-fa-file-lines`).
 pub const ICON_FILE: &str = "\u{f15c}";
-/// Terminal — toggle the embedded terminal panel (`nf-fa-terminal`).
+/// Terminal: a terminal tab, and going to one (`nf-fa-terminal`).
 pub const ICON_TERMINAL: &str = "\u{f120}";
 /// Git — source-control panel and header (`nf-cod-source_control`, the VS Code glyph).
 pub const ICON_GIT: &str = "\u{ea68}";
@@ -155,6 +155,8 @@ pub const ICON_REFRESH: &str = "\u{f021}";
 pub const ICON_CLOUD_DOWNLOAD: &str = "\u{f0ed}";
 /// Font Awesome `undo`.
 pub const ICON_UNDO: &str = "\u{f0e2}";
+/// Chat History in the right sidebar (`nf-fa-clock_rotate_left`).
+pub const ICON_HISTORY: &str = "\u{f1da}";
 /// Arrow pointing up — send message button (`nf-fa-arrow-up`).
 pub const ICON_SEND: &str = "\u{f062}";
 /// Arrow pointing up — previous match (`nf-fa-arrow-up`, same glyph as [`ICON_SEND`]).
@@ -187,6 +189,9 @@ pub const ICON_WARNING: &str = "\u{f071}";
 pub const ICON_ANGLE_UP: &str = "\u{f077}";
 /// Down angle chevron — unfold/expand hint (`nf-fa-angle-down`).
 pub const ICON_ANGLE_DOWN: &str = "\u{f078}";
+/// Double chevrons — fold or unfold a whole list (`nf-fa-angle_double_up` / `_down`).
+pub const ICON_COLLAPSE_ALL: &str = "\u{f102}";
+pub const ICON_EXPAND_ALL: &str = "\u{f103}";
 /// Sparkles — "generate" (commit-message generator, starter prompts) (`nf-md-creation`).
 pub const ICON_MAGIC: &str = "\u{f0674}";
 /// Cloud download — pull/fetch from remote (`nf-fa-cloud-download`).
@@ -206,6 +211,10 @@ pub const ICON_PLAY: &str = "\u{f04b}";
 pub const ICON_HEART: &str = "\u{f004}";
 /// Magnifying glass — search fields (`nf-fa-search`).
 pub const ICON_SEARCH: &str = "\u{f002}";
+/// Replace the current match (`nf-cod-replace`).
+pub const ICON_REPLACE: &str = "\u{eb3d}";
+/// Replace every match (`nf-cod-replace_all`).
+pub const ICON_REPLACE_ALL: &str = "\u{eb3c}";
 /// Activity log (status bar) — nf-md-pulse.
 pub const ICON_ACTIVITY: &str = "\u{f0430}";
 /// Evidence mode toggle, captures — nf-fa-camera.
@@ -951,10 +960,16 @@ pub fn setup_style(ctx: &egui::Context) {
     style.spacing.slider_width = 240.0;
     style.spacing.slider_rail_height = 4.0;
     // Floating scroll bars stay hidden while dormant and fade in on hover/scroll.
+    // `ui::scrollbar` draws the same bar where egui can't.
     style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.floating_width = 3.0;
     style.spacing.scroll.floating_allocated_width = 0.0;
     style.spacing.scroll.handle_min_length = 24.0;
+    // What scrolls keeps clear of its bar, even while there is nothing to scroll.
+    style.spacing.scroll.content_margin = egui::Margin {
+        right: crate::ui::scrollbar::LANE as i8,
+        ..egui::Margin::ZERO
+    };
     style.spacing.scroll.floating = true;
     style.spacing.scroll.dormant_background_opacity = 0.0;
     style.spacing.scroll.dormant_handle_opacity = 0.0;
