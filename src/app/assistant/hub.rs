@@ -163,7 +163,8 @@ impl OxiApp {
             let busy = self.assistant_info().is_some_and(|info| info.running)
                 || self.assistant_workspace().is_some_and(|wi| {
                     let key = self.session_key(wi, self.conv.workspaces[wi].active);
-                    self.chat_is_busy(key) || (shown && !self.conv.composer.input.trim().is_empty())
+                    self.chat_is_busy(key)
+                        || (shown && !self.current_composer().input.trim().is_empty())
                 });
             let state = &mut self.remote.hub;
             state.running = None;
@@ -367,7 +368,7 @@ impl OxiApp {
                 ),
             );
         } else {
-            ui.small(status);
+            ui.label(RichText::new(status).size(FS_SMALL).color(c_text_muted()));
         }
         if controls {
             if state.fallback.is_some()
@@ -399,7 +400,7 @@ impl OxiApp {
                 ui.colored_label(c_warning_fg(), error);
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Sync now").clicked() {
+                if crate::ui::chrome::mini_button(ui, "Sync now").clicked() {
                     state.manual_hold = false;
                     state.force = true;
                 }
@@ -409,9 +410,7 @@ impl OxiApp {
                     .filter(|h| state.last.online.contains(h))
                 {
                     if state.fallback.as_ref() != Some(host)
-                        && ui
-                            .small_button(format!("Use fallback now · {host}"))
-                            .clicked()
+                        && crate::ui::chrome::mini_button(ui, &format!("Use {host} now")).clicked()
                     {
                         state.manual = Some(host.clone());
                         state.force = true;

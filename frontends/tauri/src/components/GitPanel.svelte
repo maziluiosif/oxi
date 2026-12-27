@@ -453,7 +453,8 @@
 		border-radius: 5px;
 		opacity: 0;
 	}
-	.sec-head:hover .sec-act {
+	.sec-head:hover .sec-act,
+	.sec-act:focus-visible {
 		opacity: 1;
 	}
 	.sec-act:hover {

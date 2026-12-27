@@ -126,6 +126,7 @@ fn fixture() -> (std::path::PathBuf, ToolEnv) {
         evidence: Some(context),
         delegation: None,
         image_gen: None,
+        browser_chat: None,
     };
     (cwd, env)
 }

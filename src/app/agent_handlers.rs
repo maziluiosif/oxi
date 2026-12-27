@@ -89,10 +89,8 @@ impl OxiApp {
                 self.close_turn_bookkeeping(key);
                 self.invalidate_wire_cache(key);
                 self.append_assistant_answer(key, "\n[Error] Agent stopped unexpectedly.\n");
-                let completion_unseen =
-                    key != self.active_session_key() || !self.active_chat_is_visible(ctx);
+                self.record_outcome(key, super::layout::Outcome::Failed);
                 self.finish_assistant_stream(key);
-                self.run_state_mut(key).completion_unseen = completion_unseen;
             }
         }
 
@@ -100,7 +98,6 @@ impl OxiApp {
             state.agent_rx.is_some()
                 || state.waiting_response
                 || state.stream_error.is_some()
-                || state.completion_unseen
                 // Keep completed usage metadata around for the header "Ready" chip.
                 || !state.turn_usage.is_zero()
                 || !state.last_turn_usage.is_zero()
@@ -259,17 +256,7 @@ impl OxiApp {
             AgentEvent::SteerReturned => self.return_steered_message(key),
             AgentEvent::AcpTerminal(pending) => {
                 if let Some(terminal) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    if key.workspace_idx == self.conv.active_workspace {
-                        self.terminals.push(terminal);
-                        self.active_terminal = self.terminals.len() - 1;
-                        self.conv.terminal_panel.open = true;
-                    } else {
-                        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
-                        self.parked_terminals
-                            .entry(root)
-                            .or_default()
-                            .push(terminal);
-                    }
+                    self.agent_started_terminal(ctx, key, terminal);
                 }
             }
             AgentEvent::TextStart => {
@@ -477,14 +464,13 @@ impl OxiApp {
                 }
             }
             AgentEvent::Finished(outcome) => {
+                self.record_outcome(key, super::agent_status::turn_outcome(&outcome));
                 let succeeded = matches!(&outcome, AgentOutcome::Success { .. });
                 let attention = match &outcome {
                     AgentOutcome::Success { .. } => Some(super::notify::Attention::Finished),
                     AgentOutcome::Failed { .. } => Some(super::notify::Attention::Failed),
                     AgentOutcome::Cancelled => None,
                 };
-                let completion_unseen = !matches!(&outcome, AgentOutcome::Cancelled)
-                    && (key != self.active_session_key() || !self.active_chat_is_visible(ctx));
                 // A remote prompt lost with the connection keeps its request id, so sending it
                 // again cannot run it twice; any other end makes the next send a new request.
                 let lost = matches!(&outcome, AgentOutcome::Failed { error } if error.starts_with("Not connected"));
@@ -507,7 +493,6 @@ impl OxiApp {
                 self.close_turn_bookkeeping(key);
                 self.finish_assistant_stream(key);
                 let waiting_bg = succeeded && self.session_has_acp_background_tools(key);
-                self.run_state_mut(key).completion_unseen = completion_unseen && !waiting_bg;
                 if succeeded {
                     self.send_next_queued(key);
                 }
@@ -517,7 +502,11 @@ impl OxiApp {
                     && !waiting_bg
                     && !self.run_state(key).is_some_and(|r| r.waiting_response)
                 {
-                    self.notify_attention(ctx, key, attention);
+                    if attention == super::notify::Attention::Finished {
+                        self.notify_finished_later(ctx, key);
+                    } else {
+                        self.notify_attention(ctx, key, attention);
+                    }
                 }
             }
         }

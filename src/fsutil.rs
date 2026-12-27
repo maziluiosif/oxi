@@ -361,6 +361,81 @@ pub fn install(tmp: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The longest path a per-workspace folder may have, so that the files in it
+/// (`.oxi-write-*.tmp`, `*.jsonl.bak-*`, `terminals/t12.bin`) stay comfortably under Windows's
+/// 260-character `MAX_PATH` even for nested work trees under long user profiles.
+pub const MAX_WORKSPACE_DIR_LEN: usize = 180;
+
+/// The folder under `parent` that holds workspace `root`'s files: `--<root>--`, with separators
+/// and the characters Windows rejects turned into `-`. When that path would be longer than
+/// [`MAX_WORKSPACE_DIR_LEN`], the name keeps the end of the root and adds a hash of all of it.
+/// Session directories and workspace-state folders both come from here, so a root's folders
+/// have the same name.
+pub fn workspace_dir(parent: &Path, root: &Path) -> PathBuf {
+    let key = workspace_key(root);
+    let full = parent.join(format!("--{key}--"));
+    if full.as_os_str().len() <= MAX_WORKSPACE_DIR_LEN {
+        return full;
+    }
+    parent.join(bounded_workspace_dir_name(parent, &key))
+}
+
+/// [`workspace_dir`]'s name for `root`, never shortened.
+pub fn workspace_dir_name(root: &Path) -> String {
+    format!("--{}--", workspace_key(root))
+}
+
+fn workspace_key(root: &Path) -> String {
+    let root = root.to_string_lossy();
+    sanitize_path_component(root.trim_start_matches(['/', '\\']))
+}
+
+fn bounded_workspace_dir_name(parent: &Path, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(key.as_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    // Reserve space for `parent` + path separator.
+    let budget = MAX_WORKSPACE_DIR_LEN.saturating_sub(parent.as_os_str().len() + 1);
+    // `--{tail}-{hash}--` uses `tail.len() + 21` bytes (`--` + `-` + 16 hex + `--`).
+    let tail_budget = budget.saturating_sub(21);
+    if tail_budget > 0 {
+        let mut start = key.len().saturating_sub(tail_budget);
+        while start < key.len() && !key.is_char_boundary(start) {
+            start += 1;
+        }
+        let tail = key[start..].trim_matches('-');
+        if !tail.is_empty() {
+            return format!("--{tail}-{hash}--");
+        }
+    }
+    format!("--{hash}--")
+}
+
+fn sanitize_path_component(raw: &str) -> String {
+    let safe: String = raw
+        .chars()
+        .map(|ch| {
+            if is_invalid_path_component_char(ch) {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = safe.trim_matches([' ', '.']);
+    if trimmed.is_empty() {
+        "workspace".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_invalid_path_component_char(ch: char) -> bool {
+    // Windows rejects these characters in path components; replacing them is safe on Unix too.
+    matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control()
+}
+
 #[cfg(windows)]
 fn retry_windows_io<T>(
     operation: &str,

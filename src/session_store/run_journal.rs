@@ -447,6 +447,20 @@ pub fn recover(session_file: &str) -> Option<Recovery> {
     Some(recovery)
 }
 
+/// Whether the journal of `session_file` holds a turn an earlier process left unfinished. Unlike
+/// [`recover`] it only looks: the chat still reports the turn when it is read. A journal some
+/// process holds right now is a live turn, so it is not waited for.
+pub fn left_unfinished(session_file: &str) -> bool {
+    let path = path_for(session_file);
+    let Ok(mut file) = File::open(&path) else {
+        return false;
+    };
+    if held().contains(&path) || file.try_lock().is_err() {
+        return false;
+    }
+    summarize(read_records(&mut file)).interrupted.is_some()
+}
+
 /// Remember `queued` for the chat while no turn runs (after a failed turn, during a work
 /// tree's setup, …). Skipped while a live process holds the journal.
 pub fn save_queue(session_file: &str, queued: &[String]) {
@@ -539,6 +553,26 @@ mod tests {
         assert_eq!(recover(&file).unwrap().queued, ["later"]);
         save_queue(&file, &[]);
         assert_eq!(recover(&file).unwrap().queued, Vec::<String>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_look_sees_an_unfinished_turn_and_leaves_it_to_be_reported() {
+        let (dir, file) = session();
+        assert!(!left_unfinished(&file), "no journal");
+        let journal = TurnJournal::start(&file, "Hi", Some("req-1")).unwrap();
+        journal.end(&[]);
+        assert!(!left_unfinished(&file), "the turn ended");
+
+        let journal = TurnJournal::start(&file, "Fix the build", None).unwrap();
+        assert!(!left_unfinished(&file), "a live turn");
+        // The process dies: the lock goes with it, the end is never written.
+        drop(journal);
+        assert!(left_unfinished(&file));
+        assert!(left_unfinished(&file), "looking reports nothing");
+
+        assert!(recover(&file).unwrap().interrupted.is_some());
+        assert!(!left_unfinished(&file), "reported once");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

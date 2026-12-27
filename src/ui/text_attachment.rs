@@ -1,5 +1,6 @@
 //! Editable pasted-text previews; sent attachments become new composer copies.
 use crate::model::UserAttachment;
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Id, ScrollArea};
 
 #[derive(Clone)]
@@ -80,8 +81,12 @@ pub fn show(ctx: &egui::Context, scope: Id, pending: &mut Vec<UserAttachment>) {
     let mut open = true;
     let mut save = false;
     let mut cancel = false;
-    egui::Window::new(&preview.name)
+    egui::Window::new(crate::ui::chrome::window_title(&preview.name))
         .id(id)
+        .default_pos(crate::ui::chrome::window_default_pos(
+            ctx,
+            egui::vec2(640.0, 480.0),
+        ))
         .open(&mut open)
         .collapsible(false)
         .default_width(640.0)
@@ -98,36 +103,38 @@ pub fn show(ctx: &egui::Context, scope: Id, pending: &mut Vec<UserAttachment>) {
                 .corner_radius(crate::theme::RADIUS_BUTTON)
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
-                    ScrollArea::vertical().max_height(editor_h).show(ui, |ui| {
-                        let slot = ui.painter().add(egui::Shape::Noop);
-                        let output = ui.scope(|ui| {
-                            ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                            ui.visuals_mut().selection.stroke.color = crate::theme::c_text();
-                            egui::TextEdit::multiline(&mut preview.text)
-                                .frame(egui::Frame::NONE)
-                                .font(egui::FontId::monospace(crate::theme::FS_SMALL))
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(16)
-                                .show(ui)
+                    ScrollArea::vertical()
+                        .max_height(editor_h)
+                        .show_in_padding(ui, 8.0, |ui| {
+                            let slot = ui.painter().add(egui::Shape::Noop);
+                            let output = ui.scope(|ui| {
+                                ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+                                ui.visuals_mut().selection.stroke.color = crate::theme::c_text();
+                                egui::TextEdit::multiline(&mut preview.text)
+                                    .frame(egui::Frame::NONE)
+                                    .font(egui::FontId::monospace(crate::theme::FS_SMALL))
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(16)
+                                    .show(ui)
+                            });
+                            let output = output.inner;
+                            if let Some(range) = output.cursor_range
+                                && !range.is_empty()
+                            {
+                                let rects = crate::ui::text_selection::galley_selection_rects(
+                                    &output.galley,
+                                    output.galley_pos,
+                                    range,
+                                );
+                                ui.painter().set(
+                                    slot,
+                                    crate::ui::text_selection::selection_shape(
+                                        &rects,
+                                        crate::theme::editor_selection_fill(),
+                                    ),
+                                );
+                            }
                         });
-                        let output = output.inner;
-                        if let Some(range) = output.cursor_range
-                            && !range.is_empty()
-                        {
-                            let rects = crate::ui::text_selection::galley_selection_rects(
-                                &output.galley,
-                                output.galley_pos,
-                                range,
-                            );
-                            ui.painter().set(
-                                slot,
-                                crate::ui::text_selection::selection_shape(
-                                    &rects,
-                                    crate::theme::editor_selection_fill(),
-                                ),
-                            );
-                        }
-                    });
                 });
             ui.add_space(10.0);
             ui.horizontal(|ui| {

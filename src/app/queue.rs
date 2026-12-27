@@ -18,17 +18,6 @@ impl super::state::SessionRunState {
 }
 
 impl OxiApp {
-    /// Move the composer's text and attachments out, leaving it empty.
-    pub(crate) fn take_composer_payload(&mut self) -> QueuedSend {
-        QueuedSend {
-            text: std::mem::take(&mut self.conv.composer.input)
-                .trim()
-                .to_string(),
-            images: std::mem::take(&mut self.conv.composer.pending_images),
-            texts: std::mem::take(&mut self.conv.composer.pending_texts),
-        }
-    }
-
     /// Send a deferred message into `key`'s chat without disturbing the active composer draft.
     /// Whatever could not be sent (e.g. the chat is mid-compaction) goes back to the queue front.
     pub(crate) fn send_queued(
@@ -49,27 +38,46 @@ impl OxiApp {
             }
             return;
         }
-        let draft = self.take_composer_payload_raw();
-        self.conv.composer.input = queued.text;
-        self.conv.composer.pending_images = queued.images;
-        self.conv.composer.pending_texts = queued.texts;
-        self.send_message_for(key, skip_autocompact);
-        let leftover = self.take_composer_payload();
-        self.conv.composer.input = draft.text;
-        self.conv.composer.pending_images = draft.images;
-        self.conv.composer.pending_texts = draft.texts;
-        if !leftover.is_empty() {
+        if let Some(leftover) = self.send_keeping_draft(key, queued, skip_autocompact) {
             self.run_state_mut(key).queued.push_front(leftover);
+            self.persist_queue(key);
         }
     }
 
-    /// Like [`Self::take_composer_payload`] but keeps the draft text byte-for-byte.
-    fn take_composer_payload_raw(&mut self) -> QueuedSend {
-        QueuedSend {
-            text: std::mem::take(&mut self.conv.composer.input),
-            images: std::mem::take(&mut self.conv.composer.pending_images),
-            texts: std::mem::take(&mut self.conv.composer.pending_texts),
+    /// Send a message written just now into `key`'s chat too, without disturbing the active
+    /// composer draft. What the chat can't take waits behind what its queue has already.
+    pub(crate) fn send_or_queue(&mut self, key: SessionKey, message: QueuedSend) {
+        if let Some(leftover) = self.send_keeping_draft(key, message, false) {
+            self.run_state_mut(key).queued.push_back(leftover);
+            self.persist_queue(key);
+            // Not "try again", which the refusal says to who writes in that chat.
+            if self.compaction_active_for(key) {
+                let title = &self.session_by_key(key).title;
+                self.notify_composer(format!(
+                    "Queued in \"{title}\", which is compacting its context. Send it from the \
+                     queue there."
+                ));
+            }
         }
+    }
+
+    /// Send `message` into `key`'s chat through its composer, then put the draft back. Returns
+    /// what could not be sent.
+    fn send_keeping_draft(
+        &mut self,
+        key: SessionKey,
+        message: QueuedSend,
+        skip_autocompact: bool,
+    ) -> Option<QueuedSend> {
+        // By chat: a `/new` in the message moves the rows.
+        let chat = self.session_by_key(key).chat_id;
+        let draft = self.conv.composers.chat_mut(chat).take_draft();
+        self.conv.composers.chat_mut(chat).put_draft(message);
+        self.send_message_for(key, skip_autocompact);
+        let composer = self.conv.composers.chat_mut(chat);
+        let leftover = composer.take_message();
+        composer.put_draft(draft);
+        Some(leftover).filter(|leftover| !leftover.is_empty())
     }
 
     /// After a response completes, send the next queued message for that chat.
@@ -172,9 +180,7 @@ impl OxiApp {
         if !run.steer_pending.is_empty() {
             run.steer_pending.remove(0);
         }
-        if key == self.active_session_key() {
-            self.conv.transcript.scroll_to_bottom_once = true;
-        }
+        self.transcript_mut(key).scroll_to_bottom_once = true;
     }
 
     /// The oldest message sent into the running turn did not reach it: back to the queue front.
@@ -190,7 +196,10 @@ impl OxiApp {
             texts: Vec::new(),
         });
         self.persist_queue(key);
-        self.notify_composer("The agent did not take the message mid-response; it is queued.");
+        self.notify_chat(
+            key,
+            "The agent did not take the message mid-response; it is queued.",
+        );
     }
 
     /// Composer shortcuts for the queue, taken before the text field sees the keys:
@@ -229,26 +238,26 @@ impl OxiApp {
     /// Move queued message `index` back into the composer, ahead of the current draft.
     fn edit_queued(&mut self, key: SessionKey, index: usize) {
         if let Some(item) = self.run_state_mut(key).queued.remove(index) {
-            let draft = std::mem::take(&mut self.conv.composer.input);
-            self.conv.composer.input = if draft.trim().is_empty() {
+            let draft = std::mem::take(&mut self.composer_mut(key).input);
+            self.composer_mut(key).input = if draft.trim().is_empty() {
                 item.text
             } else {
                 format!("{}\n\n{}", item.text, draft.trim())
             };
-            self.conv.composer.pending_images.extend(item.images);
-            self.conv.composer.pending_texts.extend(item.texts);
-            self.conv.composer.focus_next_frame = true;
+            self.composer_mut(key).pending_images.extend(item.images);
+            self.composer_mut(key).pending_texts.extend(item.texts);
+            self.conv.composers.focus_next_frame = true;
         }
     }
 
     /// Send queued message `index` now, stopping the response in progress if there is one.
     pub(crate) fn steer_queued(&mut self, key: SessionKey, index: usize) {
         if self.remote_offline(key) {
-            self.notify_composer("Reconnect before sending a queued message.");
+            self.notify_chat(key, "Reconnect before sending a queued message.");
             return;
         }
         if self.setup_holding_agent(key.workspace_idx).is_some() {
-            self.notify_composer("The agent starts once the work tree setup finishes.");
+            self.notify_chat(key, "The agent starts once the work tree setup finishes.");
             return;
         }
         let Some(item) = self
@@ -268,8 +277,7 @@ impl OxiApp {
     /// Messages handed to the running turn, then the queued ones. Each row reads left to right:
     /// its state, its text, then its main action (Steer while the turn takes messages, Send when
     /// the chat is idle); the rest (Stop & send, Edit, Remove) sits in its "…" menu.
-    pub(super) fn render_queue_panel(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(super) fn render_queue_panel(&mut self, ui: &mut Ui, key: SessionKey) {
         let Some(run) = self.run_state(key) else {
             return;
         };
@@ -444,6 +452,7 @@ impl OxiApp {
                 log::warn!("saving the interrupted turn: {e}");
             }
             self.run_state_mut(key).interrupted = Some(interrupted);
+            self.record_outcome(key, super::layout::Outcome::Failed);
         }
         let run = self.run_state_mut(key);
         if run.queued.is_empty() {
@@ -460,8 +469,7 @@ impl OxiApp {
     }
 
     /// The notice about a turn an earlier process left unfinished, with a way to continue it.
-    pub(super) fn render_interrupted_notice(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(super) fn render_interrupted_notice(&mut self, ui: &mut Ui, key: SessionKey) {
         let Some(interrupted) = self.run_state(key).and_then(|r| r.interrupted.clone()) else {
             return;
         };
@@ -507,12 +515,12 @@ impl OxiApp {
             Some(true) => {
                 self.run_state_mut(key).interrupted = None;
                 let draft = std::mem::replace(
-                    &mut self.conv.composer.input,
+                    &mut self.composer_mut(key).input,
                     crate::session_store::run_journal::continue_prompt(&interrupted),
                 );
                 self.send_message_for(key, false);
-                if self.conv.composer.input.is_empty() {
-                    self.conv.composer.input = draft;
+                if self.composer(key).input.is_empty() {
+                    self.composer_mut(key).input = draft;
                 }
             }
             Some(false) => self.run_state_mut(key).interrupted = None,

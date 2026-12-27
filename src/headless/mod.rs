@@ -121,10 +121,7 @@ pub(super) fn acp_session_key_for(id: &str, config: Option<&SessionConfig>) -> S
 
 /// Strip `#lead` / `#worker` role suffixes from an ACP session key to recover the chat file id.
 pub(super) fn chat_id_from_acp(acp_key: &str) -> &str {
-    acp_key
-        .strip_suffix("#lead")
-        .or_else(|| acp_key.strip_suffix("#worker"))
-        .unwrap_or(acp_key)
+    crate::orchestrator::Role::plain_key(acp_key)
 }
 
 struct Prompt {
@@ -293,15 +290,13 @@ fn recover_interrupted(chat: &mut Chat, id: &str) {
 
 fn empty_session(title: String, config: SessionConfig) -> Session {
     Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: Default::default(),
         title,
         messages: Vec::new(),
         config: Some(config),
         session_file: None,
         messages_loaded: true,
-        input_text: String::new(),
-        pending_images: Vec::new(),
-        pending_texts: Vec::new(),
         modified: SystemTime::now(),
         chars_per_token: None,
         agent_context: None,

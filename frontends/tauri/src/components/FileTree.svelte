@@ -3,6 +3,7 @@
 	import {listDir, fsOp, invalidateFiles, type DirEntry} from '../lib/files';
 	import {overlay} from '../lib/overlay.svelte';
 	import {errorText} from '../lib/rpc';
+	import {revealLabel} from '../lib/tools';
 	import Icon from './Icon.svelte';
 
 	const root = $derived(app.activeRoot);
@@ -108,7 +109,7 @@
 			{label: 'Copy Path', icon: 'copy', action: () => navigator.clipboard.writeText(path)},
 			{label: 'Copy Relative Path', action: () => navigator.clipboard.writeText(path.slice(root.length + 1))},
 			{
-				label: 'Reveal in Finder',
+				label: revealLabel,
 				icon: 'folderOpen',
 				action: async () => (await import('@tauri-apps/plugin-opener')).revealItemInDir(path),
 			},

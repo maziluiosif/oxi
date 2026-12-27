@@ -51,6 +51,11 @@ impl SessionConfig {
         if self.provider == LlmProviderKind::Orchestrator {
             return crate::orchestrator::lead_config(settings);
         }
+        self.provider_config(settings)
+    }
+
+    /// The entry of its provider in `settings`, with this chat's own model and effort.
+    pub fn provider_config(&self, settings: &AppSettings) -> ProviderConfig {
         let mut cfg = settings.provider(self.provider).clone();
         self.copy_model_to(&mut cfg);
         cfg
@@ -500,6 +505,42 @@ impl ChatMessage {
     }
 }
 
+/// Starts every [`ChatId::unsaved_key`] of this run.
+fn unsaved_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| format!("mem:{:016x}:", rand::random::<u64>()))
+}
+
+/// One chat for the life of the process. Unlike its row index it stays put while chats are
+/// added or removed around it, and unlike its session file it exists before the first message.
+/// Never saved: each run hands out new ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChatId(u64);
+
+impl ChatId {
+    /// An id no other chat of this process has.
+    pub fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The id as a number: a new chat's tab names it this way (`layout::ChatRef::InMemory`).
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// Names the chat while it has no session file, to its agent and in what the agent sends
+    /// back. No other chat, of this run or another, ever has the same one.
+    pub fn unsaved_key(self) -> String {
+        format!("{}{}", unsaved_prefix(), self.0)
+    }
+
+    /// The chat an [`Self::unsaved_key`] of this run names.
+    pub fn from_unsaved_key(key: &str) -> Option<Self> {
+        key.strip_prefix(unsaved_prefix())?.parse().ok().map(Self)
+    }
+}
+
 /// Link from an Assistant chapter to the chapter that preceded it after a rotation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChapterLink {
@@ -509,6 +550,8 @@ pub struct ChapterLink {
 }
 
 pub struct Session {
+    /// Identifies this chat in per-chat state kept outside it (see [`ChatId`]).
+    pub chat_id: ChatId,
     /// Provider-owned child conversations, saved with their parent rather than independent agents.
     pub delegated: delegated::DelegatedChats,
     pub title: String,
@@ -520,11 +563,6 @@ pub struct Session {
     pub session_file: Option<String>,
     /// `true` once this tab's transcript was loaded from disk or created locally in-memory.
     pub messages_loaded: bool,
-    /// Per-session composer text (swapped in/out when switching tabs).
-    pub input_text: String,
-    /// Per-session staged image attachments.
-    pub pending_images: Vec<(String, Vec<u8>)>,
-    pub pending_texts: Vec<UserAttachment>,
     /// Last activity: file mtime at load time, bumped to `now` on every save.
     /// Drives the relative "6h" age label on sidebar rows.
     pub modified: std::time::SystemTime,

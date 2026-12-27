@@ -433,7 +433,8 @@ pub(super) fn paint_find_matches(
     let mut byte = window.start;
     let mut char = super::editor_text::char_index(content, byte);
     let mut char_at = |target: usize| {
-        let target = target.clamp(byte, content.len());
+        // The matches can be of the text before what was typed in this frame.
+        let target = content.floor_char_boundary(target.clamp(byte, content.len()));
         char += content[byte..target].chars().count();
         byte = target;
         char

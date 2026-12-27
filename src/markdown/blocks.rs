@@ -127,6 +127,7 @@ pub(super) fn render_heading(
             _ => {}
         }
     }
+    super::inline::space_code_pills(&mut job);
     selectable_job(ui, job);
     if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
         ui.add_space(8.0);

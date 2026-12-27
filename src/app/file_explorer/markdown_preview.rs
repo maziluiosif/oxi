@@ -2,21 +2,10 @@
 
 use eframe::egui::{self, Align, Layout, Margin, ScrollArea, Ui};
 
-use super::super::OxiApp;
-
-impl OxiApp {
-    pub(super) fn render_editor_markdown_preview(&self, ui: &mut Ui) {
-        let Some(document) = self.conv.editor.active_document() else {
-            return;
-        };
-        render_preview(ui, &document.path, &document.content);
-    }
-}
-
 const PREVIEW_COLUMN_MAX_WIDTH: f32 = 800.0;
 const PREVIEW_PADDING: f32 = 16.0;
 
-fn render_preview(ui: &mut Ui, path: &std::path::Path, content: &str) {
+pub(super) fn render_preview(ui: &mut Ui, path: &std::path::Path, content: &str) {
     // ScrollArea and Frame inherit their parent's layout. Always reset it here:
     // the editor's parent may be a horizontal row containing other app panes.
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -68,7 +57,7 @@ mod tests {
 
     #[test]
     fn preview_stacks_paragraphs_even_in_a_horizontal_parent() {
-        for (width, expected_left) in [(320.0, 16.0), (900.0, 50.0), (1400.0, 300.0)] {
+        for (width, expected_left) in [(320.0, 16.0), (900.0, 46.0), (1400.0, 296.0)] {
             let ctx = egui::Context::default();
             crate::theme::apply_theme(&ctx, "dark");
             let path = std::path::Path::new("/tmp/readme.md");

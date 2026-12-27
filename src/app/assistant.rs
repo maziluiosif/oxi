@@ -7,6 +7,7 @@
 use eframe::egui::{self, Align, CornerRadius, FontId, Layout, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
+use super::layout::{Command, Place};
 use super::remote::{LOCAL_MACHINE, daemon_location};
 use super::{OxiApp, SessionKey};
 use crate::model::SessionConfig;
@@ -54,6 +55,11 @@ pub(crate) struct AssistantInfo {
     unseen: bool,
     /// A newly rotated chapter waiting to be shown once `chats.list` includes it.
     pending_chapter: Option<String>,
+    /// The chapter `pending_chapter` follows: only a view of that chat moves on to the new one.
+    pending_chapter_from: Option<String>,
+    /// The server said so. An older one doesn't, and `pending_chapter_from` is then a guess: the
+    /// last chat it named.
+    pending_chapter_known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,13 +138,15 @@ impl AssistantContextInfo {
 }
 
 #[derive(Clone, Debug)]
-struct MemoryEditorState {
+pub(super) struct MemoryEditorState {
     open: bool,
     search: String,
     editing_id: Option<String>,
     section: String,
     key: String,
     content: String,
+    /// Entry whose delete button was pressed once and waits for the second press.
+    confirm_delete: Option<String>,
 }
 
 impl Default for MemoryEditorState {
@@ -150,11 +158,25 @@ impl Default for MemoryEditorState {
             section: "profile".to_string(),
             key: String::new(),
             content: String::new(),
+            confirm_delete: None,
         }
     }
 }
 
 impl MemoryEditorState {
+    #[cfg(test)]
+    pub(super) fn open_for_review(ctx: &egui::Context, open: bool) {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Self::id(),
+                Self {
+                    open,
+                    ..Default::default()
+                },
+            )
+        });
+    }
+
     fn id() -> egui::Id {
         egui::Id::new("oxi_assistant_memory_editor")
     }
@@ -258,6 +280,8 @@ impl AssistantInfo {
             context: AssistantContextInfo::from_wire(&v["context"]),
             unseen: false,
             pending_chapter: None,
+            pending_chapter_from: None,
+            pending_chapter_known: false,
         })
     }
 }
@@ -461,28 +485,73 @@ impl OxiApp {
         else {
             return;
         };
+        let mut outgoing = None;
+        let mut known = false;
         if let Some(info) = self.remote.assistants.get_mut(host) {
             info.pending_chapter = None;
+            known = std::mem::take(&mut info.pending_chapter_known);
+            outgoing = info.pending_chapter_from.take();
         }
         let active_si = self.conv.workspaces[wi].active;
         let active_key = self.session_key(wi, active_si);
-        let active_is_saved = self.conv.workspaces[wi].sessions[active_si]
-            .session_file
-            .is_some();
+        // Not another chat of the assistant's, opened from History.
+        let shows_outgoing = outgoing.is_some()
+            && self.conv.workspaces[wi].sessions[active_si].session_file == outgoing;
         if self.conv.active_workspace == wi
             && self.assistant_daemon_host() == host
             && active_si != si
-            && active_is_saved
+            && shows_outgoing
             && !self.chat_is_busy(active_key)
-            && self.conv.composer.input.trim().is_empty()
+            && !self.chat_has_draft(active_key)
         {
             self.snapshot_outgoing_chapter(wi, active_si, si, &target);
-            self.select_session_in_workspace(wi, si);
+            // The new chapter shows the old one above it: its own tab would only pile up. It
+            // stays in History. Not when that is a guess, nor while something it started still
+            // runs, which closing would ask to stop.
+            let close = known && self.chat_stops(wi, active_si).is_empty();
+            self.show_chapter_in_place(wi, active_si, si, close);
         }
     }
 
-    /// Snapshot the outgoing chapter's loaded messages into `chapter_history` before switching
-    /// to a newly rotated chapter, so the transcript stays continuous with zero flash.
+    /// Show chat `new` of workspace `wi` where the tab of chat `old` is, closing that one with
+    /// `close`. A file, terminal or page in front of the old chat, or in the focused group,
+    /// stays in front.
+    fn show_chapter_in_place(&mut self, wi: usize, old: usize, new: usize, close: bool) {
+        let old_tab = self.chat_tab_of(wi, old);
+        let mut keep_in_front = Vec::new();
+        if let (Some(old_tab), Some(layout)) = (old_tab, self.active_layout())
+            && let Some(group) = layout.group_of(old_tab)
+        {
+            let tabs = layout.group(group);
+            let index = tabs
+                .and_then(|g| g.tabs().iter().position(|tab| *tab == old_tab))
+                .map_or(usize::MAX, |at| at + 1);
+            keep_in_front.extend(tabs.and_then(|g| g.active()));
+            keep_in_front.extend(layout.active_tab());
+            keep_in_front.retain(|tab| *tab != old_tab);
+            match self.chat_tab_of(wi, new) {
+                Some(tab) => {
+                    self.apply_layout(wi, Command::Move { tab, group, index });
+                }
+                None => self.open_chat_tab(wi, new, Place::After(old_tab)),
+            }
+        }
+        self.select_session_in_workspace(wi, new);
+        if close {
+            self.close_chat_row(wi, old);
+        }
+        if !keep_in_front.is_empty() {
+            for tab in keep_in_front {
+                self.apply_layout(wi, Command::Focus(tab));
+            }
+            self.follow_layout();
+            self.focus_active_view_next_frame();
+        }
+    }
+
+    /// Hand the outgoing chapter's transcript to the incoming one as an archived chapter before
+    /// switching to it, so the transcript stays continuous with zero flash. Every chat keeps its
+    /// own `chapter_history`: the chain moves along to the new chapter.
     fn snapshot_outgoing_chapter(
         &mut self,
         wi: usize,
@@ -509,7 +578,9 @@ impl OxiApp {
             messages: outgoing.messages.clone(),
             previous_chapter: outgoing.previous_chapter.clone(),
         };
-        let history = &mut self.conv.transcript.chapter_history;
+        let outgoing_key = self.session_key(wi, outgoing_si);
+        let incoming_key = self.session_key(wi, incoming_si);
+        let mut history = std::mem::take(&mut self.transcript_mut(outgoing_key).chapter_history);
         if history.active_file.as_deref() != Some(outgoing_id.as_str()) {
             history.reset(Some(incoming_file.to_string()));
         } else {
@@ -521,71 +592,56 @@ impl OxiApp {
         if !history.chapters.iter().any(|c| c.id == archived.id) {
             history.chapters.push(archived);
         }
+        self.transcript_mut(incoming_key).chapter_history = history;
     }
 
-    /// Ensure `chapter_history` targets the currently active assistant session file.
-    pub(super) fn sync_chapter_history_for_active(&mut self) {
-        let key = self.active_session_key();
+    /// Ensure the `chapter_history` of the assistant chat at `key` targets its session file.
+    pub(super) fn sync_chapter_history(&mut self, key: SessionKey) {
         if !self.is_assistant_workspace(key.workspace_idx) {
             return;
         }
         let active_file = self.session_by_key(key).session_file.clone();
-        if self.conv.transcript.chapter_history.active_file != active_file {
-            self.conv.transcript.chapter_history.reset(active_file);
+        let history = &mut self.transcript_mut(key).chapter_history;
+        if history.active_file != active_file {
+            history.reset(active_file);
         }
     }
 
     /// Auto-preload only the immediately preceding chapter (`N-1`) when opening an assistant
     /// chapter that has no archived chapters loaded yet.
     pub(super) fn maybe_preload_previous_chapter(&mut self) {
-        self.sync_chapter_history_for_active();
-        if !self.conv.transcript.chapter_history.chapters.is_empty()
-            || self.conv.transcript.chapter_history.loading_prev.is_some()
-        {
+        let key = self.active_session_key();
+        self.sync_chapter_history(key);
+        let history = &self.transcript_mut(key).chapter_history;
+        if !history.chapters.is_empty() || history.loading_prev.is_some() {
             return;
         }
-        self.load_previous_chapter();
+        self.load_previous_chapter(key);
     }
 
-    /// Fetch the next older chapter in the active assistant session's chain into
+    /// Fetch the next older chapter in the chain of the assistant chat at `key` into its
     /// `chapter_history` without attaching or adding it as a live session.
-    pub(super) fn load_previous_chapter(&mut self) {
-        let key = self.active_session_key();
+    pub(super) fn load_previous_chapter(&mut self, key: SessionKey) {
         if !self.is_assistant_workspace(key.workspace_idx) {
             return;
         }
         let Some(active_file) = self.session_by_key(key).session_file.clone() else {
             return;
         };
-        self.sync_chapter_history_for_active();
-        let next_link = {
-            let history = &self.conv.transcript.chapter_history;
-            if history.loading_prev.is_some() {
-                return;
-            }
-            history
-                .chapters
-                .first()
-                .map(|c| c.previous_chapter.clone())
-                .unwrap_or_else(|| self.session_by_key(key).previous_chapter.clone())
+        self.sync_chapter_history(key);
+        let newest_link = self.session_by_key(key).previous_chapter.clone();
+        let history = &self.transcript_mut(key).chapter_history;
+        if history.loading_prev.is_some() {
+            return;
+        }
+        let next_link = match history.chapters.first() {
+            Some(chapter) => chapter.previous_chapter.clone(),
+            None => newest_link,
         };
         let Some(link) = next_link else {
             return;
         };
-        if self
-            .conv
-            .transcript
-            .chapter_history
-            .chapters
-            .iter()
-            .any(|c| c.id == link.id)
-            || self
-                .conv
-                .transcript
-                .chapter_history
-                .failed
-                .contains(&link.id)
-        {
+        if history.chapters.iter().any(|c| c.id == link.id) || history.failed.contains(&link.id) {
             return;
         }
         if let Some((host, raw_chat)) = self.daemon_split_path(&link.id)
@@ -601,7 +657,7 @@ impl OxiApp {
                 "chat.get",
                 json!({ "root": root_path, "chat": raw_chat, "from": 0 }),
             );
-            self.conv.transcript.chapter_history.loading_prev = Some(link.id.clone());
+            self.transcript_mut(key).chapter_history.loading_prev = Some(link.id.clone());
             self.remote.asked.push((
                 super::remote::Asked::ArchivedChapter {
                     active_file,
@@ -612,20 +668,19 @@ impl OxiApp {
             ));
             return;
         }
-        match crate::session_store::load_session_messages_with_wire(&link.id) {
+        let loaded = crate::session_store::load_session_messages_with_wire(&link.id);
+        let history = &mut self.transcript_mut(key).chapter_history;
+        match loaded {
             Some((loaded, _)) => {
-                self.conv
-                    .transcript
-                    .chapter_history
-                    .prepend(super::state::ArchivedChapter {
-                        id: link.id,
-                        rotated_at: link.rotated_at,
-                        messages: loaded.messages,
-                        previous_chapter: loaded.previous_chapter,
-                    });
+                history.prepend(super::state::ArchivedChapter {
+                    id: link.id,
+                    rotated_at: link.rotated_at,
+                    messages: loaded.messages,
+                    previous_chapter: loaded.previous_chapter,
+                });
             }
             None => {
-                self.conv.transcript.chapter_history.failed.insert(link.id);
+                history.failed.insert(link.id);
             }
         }
     }
@@ -693,7 +748,7 @@ impl OxiApp {
         };
         self.select_session_in_workspace(wi, si);
         self.reveal_chat_view();
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
         // It runs on after an update until its chats are done; an older one answers this chat
         // like any other.
         if self.local_daemon_connected()
@@ -747,6 +802,12 @@ impl OxiApp {
     /// unless changed there) is its own: what new project chats use must not follow it.
     pub(super) fn keep_project_config(&mut self, next: usize) {
         let from = self.is_assistant_workspace(self.conv.active_workspace);
+        self.keep_project_config_from(from, next);
+    }
+
+    /// The same when the shown workspace is gone already; `from` is whether it was the
+    /// assistant's.
+    pub(super) fn keep_project_config_from(&mut self, from: bool, next: usize) {
         let to = self.is_assistant_workspace(next);
         if !from && to {
             self.conv.project_config = Some(SessionConfig::from_provider(
@@ -770,6 +831,8 @@ impl OxiApp {
                     if let Some(prev) = self.remote.assistants.get(&host) {
                         info.unseen = prev.unseen;
                         info.pending_chapter = prev.pending_chapter.clone();
+                        info.pending_chapter_from = prev.pending_chapter_from.clone();
+                        info.pending_chapter_known = prev.pending_chapter_known;
                     }
                     self.remote.assistants.insert(host, info);
                 }
@@ -810,13 +873,24 @@ impl OxiApp {
                     }
                     if let Some(chat) = params["chat"].as_str() {
                         let full = daemon_location(host, chat);
-                        if info.chat.as_deref() != Some(full.as_str()) {
-                            let had_previous = info.chat.is_some();
-                            info.chat = Some(full.clone());
-                            reload_chat = true;
-                            if had_previous {
-                                info.pending_chapter = Some(full);
+                        let previous = info.chat.replace(full.clone());
+                        reload_chat = previous.as_deref() != Some(full.as_str());
+                        // `null` when the chat was only compacted; missing from an older server.
+                        let (from, known) = match params.get("rotated_from") {
+                            Some(from) => {
+                                (from.as_str().map(|from| daemon_location(host, from)), true)
                             }
+                            None => (previous.filter(|_| reload_chat), false),
+                        };
+                        if let Some(from) = from {
+                            reload_chat = true;
+                            // A chapter that was never shown is skipped: the view is still on
+                            // the one before it.
+                            if info.pending_chapter.as_deref() != Some(from.as_str()) {
+                                info.pending_chapter_from = Some(from);
+                                info.pending_chapter_known = known;
+                            }
+                            info.pending_chapter = Some(full);
                         }
                     }
                 }
@@ -901,7 +975,7 @@ impl OxiApp {
             }
             if self.session_row_is_running(wi, si) {
                 state = RowState::Running;
-            } else if state == RowState::Idle && run.is_some_and(|run| run.completion_unseen) {
+            } else if state == RowState::Idle && self.chat_unseen(wi, si) {
                 state = RowState::Unread;
             }
         }
@@ -1046,12 +1120,13 @@ impl OxiApp {
             ICON_ANGLE_DOWN,
             "Assistant schedules and options",
         );
-        egui::Popup::from_toggle_button_response(&more)
+        chrome::button_menu(&more)
+            .frame(chrome::popup_frame().inner_margin(egui::Margin::same(10)))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| self.render_assistant_menu(ui));
-        response.context_menu(|ui| self.render_assistant_menu(ui));
+        crate::ui::chrome::context_menu(&response, |ui| self.render_assistant_menu(ui));
         if response.clicked() {
-            self.close_subagent(ui.ctx());
+            self.close_subagent(ui.ctx(), self.active_session_key());
             self.open_assistant();
         }
         self.render_assistant_memory_window(ui.ctx());
@@ -1091,7 +1166,7 @@ impl OxiApp {
                     && let Some(host) = self.conv.settings.assistant_hub_host().map(str::to_string)
                 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Reconnect").clicked() {
+                        if chrome::mini_button(ui, "Reconnect").clicked() {
                             self.retry_remote_host(&host);
                             self.remote_fetch_assistant(&host);
                         }
@@ -1105,16 +1180,14 @@ impl OxiApp {
         }
         ui.horizontal(|ui| {
             ui.add_enabled_ui(hub_ready, |ui| {
-                if ui
-                    .button("Start fresh")
+                if chrome::mini_button(ui, "Start fresh")
                     .on_hover_text("A blank conversation; this one stays in History")
                     .clicked()
                 {
                     self.start_fresh_assistant();
                     ui.close();
                 }
-                if ui
-                    .button("New chapter")
+                if chrome::mini_button(ui, "New chapter")
                     .on_hover_text(
                         "Archive this chat and continue in a new one with a handoff summary",
                     )
@@ -1123,8 +1196,7 @@ impl OxiApp {
                     self.context_action("assistant.rotate");
                     ui.close();
                 }
-                if ui
-                    .button("Compact now")
+                if chrome::mini_button(ui, "Compact now")
                     .on_hover_text("Summarize older turns while keeping recent messages intact")
                     .clicked()
                 {
@@ -1151,7 +1223,8 @@ impl OxiApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(hub_ready, egui::Button::new("Manage\u{2026}").small())
+                    .add_enabled_ui(hub_ready, |ui| chrome::mini_button(ui, "Manage\u{2026}"))
+                    .inner
                     .clicked()
                 {
                     ui.ctx().data_mut(|d| {
@@ -1464,77 +1537,87 @@ impl OxiApp {
         let mut save_payload: Option<Value> = None;
         let mut delete_id: Option<String> = None;
 
-        egui::Window::new("Assistant memory")
+        const SECTIONS: [(&str, &str); 4] = [
+            ("profile", "Profile"),
+            ("open_loop", "Open loop"),
+            ("project", "Project"),
+            ("note", "Note"),
+        ];
+        egui::Window::new(chrome::window_title("Assistant memory"))
+            .id(MemoryEditorState::id().with("window"))
             .open(&mut open)
+            .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
-            .default_height(460.0)
+            .default_pos(chrome::window_default_pos(ctx, egui::vec2(560.0, 540.0)))
+            .default_size(egui::vec2(560.0, 500.0))
+            .min_width(420.0)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(
-                        "Saved facts, preferences, open loops and on-demand notes injected into the assistant's context.",
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "What the assistant remembers between chats: facts about you, \
+                             preferences and things still open. Notes are read only when needed.",
+                        )
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
                     )
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
+                    .wrap(),
                 );
-                ui.add_space(6.0);
-                // Add / Edit form
-                ui.group(|ui| {
+                ui.add_space(SPACE_SM);
+                chrome::card_frame().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
-                        let heading = if state.editing_id.is_some() {
-                            "Edit entry"
-                        } else {
-                            "Add memory"
-                        };
-                        ui.label(
-                            RichText::new(heading)
-                                .font(FontId::new(FS_SMALL, strong_font()))
-                                .color(c_text_strong()),
-                        );
-                        egui::ComboBox::from_id_salt("assistant_mem_section")
-                            .selected_text(match state.section.as_str() {
-                                "profile" => "Profile",
-                                "open_loop" => "Open loop",
-                                "project" => "Project",
-                                "note" => "Note (on-demand)",
-                                _ => "Profile",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (slug, label) in [
-                                    ("profile", "Profile"),
-                                    ("open_loop", "Open loop"),
-                                    ("project", "Project"),
-                                    ("note", "Note (on-demand)"),
-                                ] {
-                                    ui.selectable_value(&mut state.section, slug.into(), label);
-                                }
-                            });
+                        ui.label(strong_rich(
+                            if state.editing_id.is_some() {
+                                "Edit entry"
+                            } else {
+                                "Add an entry"
+                            },
+                            FS_SMALL,
+                            c_text_strong(),
+                        ));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let selected = SECTIONS
+                                .iter()
+                                .position(|(slug, _)| *slug == state.section)
+                                .unwrap_or(0);
+                            if let Some(i) = chrome::segmented_control(
+                                ui,
+                                "assistant_mem_section",
+                                &SECTIONS.map(|(_, label)| label),
+                                selected,
+                                None,
+                            ) {
+                                state.section = SECTIONS[i].0.into();
+                            }
+                        });
                     });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.key)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Short key, e.g. Language or Morning report style"),
+                    chrome::settings_text_field(
+                        ui,
+                        &mut state.key,
+                        "Name, e.g. Language or Morning report style",
                     );
-                    ui.add(
-                        egui::TextEdit::multiline(&mut state.content)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Concise factual note…"),
+                    chrome::settings_text_area(
+                        ui,
+                        &mut state.content,
+                        "What to remember, in a sentence or two",
+                        2,
                     );
                     ui.horizontal(|ui| {
                         let can_save =
                             !state.key.trim().is_empty() && !state.content.trim().is_empty();
-                        if ui
+                        let save = ui
                             .add_enabled(
                                 can_save,
-                                egui::Button::new(if state.editing_id.is_some() {
+                                chrome::primary_button_widget(if state.editing_id.is_some() {
                                     "Update"
                                 } else {
                                     "Save"
                                 }),
                             )
-                            .clicked()
-                        {
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_disabled_hover_text("Fill in the name and what to remember");
+                        if save.clicked() {
                             let mut payload = json!({
                                 "section": state.section,
                                 "key": state.key.trim(),
@@ -1546,98 +1629,105 @@ impl OxiApp {
                             save_payload = Some(payload);
                             state.reset_form();
                         }
-                        if state.editing_id.is_some() && ui.button("Cancel").clicked() {
+                        if state.editing_id.is_some()
+                            && chrome::ghost_button(ui, "Cancel", false).clicked()
+                        {
                             state.reset_form();
                         }
                     });
                 });
 
-                ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.search)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Filter memory…"),
-                );
-                ui.add_space(4.0);
+                if memories.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Nothing saved yet. Tell the assistant to remember something, or \
+                             add it here.",
+                        )
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                    );
+                    return;
+                }
+                chrome::settings_text_field(ui, &mut state.search, "Filter\u{2026}");
+                ui.add_space(SPACE_SM);
                 let needle = state.search.trim().to_lowercase();
+                let shown: Vec<_> = memories
+                    .iter()
+                    .filter(|entry| {
+                        needle.is_empty()
+                            || format!("{} {} {}", entry.section, entry.key, entry.content)
+                                .to_lowercase()
+                                .contains(&needle)
+                    })
+                    .collect();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut shown = 0usize;
-                        for entry in &memories {
-                            if !needle.is_empty() {
-                                let hay = format!(
-                                    "{} {} {}",
-                                    entry.section, entry.key, entry.content
-                                )
-                                .to_lowercase();
-                                if !hay.contains(&needle) {
-                                    continue;
-                                }
+                        if shown.is_empty() {
+                            ui.label(
+                                RichText::new("No entries match the filter")
+                                    .size(FS_SMALL)
+                                    .color(c_text_muted()),
+                            );
+                        }
+                        for (i, entry) in shown.into_iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(4.0);
+                                chrome::hairline(ui);
+                                ui.add_space(4.0);
                             }
-                            shown += 1;
                             ui.push_id(&entry.id, |ui| {
-                                ui.group(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(entry.section_label())
-                                                .size(FS_TINY)
-                                                .color(c_accent()),
-                                        );
-                                        ui.label(
-                                            RichText::new(&entry.key)
-                                                .font(FontId::new(FS_SMALL, strong_font()))
-                                                .color(c_text_strong()),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if chrome::icon_button_plain(
-                                                    ui,
-                                                    ICON_TRASH,
-                                                    20.0,
-                                                    false,
-                                                )
-                                                .on_hover_text("Delete memory")
-                                                .clicked()
-                                                {
-                                                    delete_id = Some(entry.id.clone());
-                                                }
-                                                if ui.small_button("Edit").clicked() {
-                                                    state.editing_id = Some(entry.id.clone());
-                                                    state.section = entry.section.clone();
-                                                    state.key = entry.key.clone();
-                                                    state.content = entry.content.clone();
-                                                }
-                                            },
-                                        );
-                                    });
+                                ui.horizontal(|ui| {
+                                    ui.label(strong_rich(&entry.key, FS_SMALL, c_text_strong()));
                                     ui.label(
+                                        RichText::new(entry.section_label())
+                                            .size(FS_TINY)
+                                            .color(c_text_faint()),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} \u{00b7} {}",
+                                        entry.id, entry.source
+                                    ));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // Deleting asks again in place: there is no undo.
+                                        if state.confirm_delete.as_ref() == Some(&entry.id) {
+                                            if chrome::mini_button(ui, "Keep").clicked() {
+                                                state.confirm_delete = None;
+                                            }
+                                            if chrome::mini_button_icon_danger(
+                                                ui, ICON_TRASH, "Delete", true,
+                                            )
+                                            .clicked()
+                                            {
+                                                delete_id = Some(entry.id.clone());
+                                                state.confirm_delete = None;
+                                            }
+                                            return;
+                                        }
+                                        if chrome::icon_button_plain(ui, ICON_TRASH, 20.0, false)
+                                            .on_hover_text("Delete\u{2026}")
+                                            .clicked()
+                                        {
+                                            state.confirm_delete = Some(entry.id.clone());
+                                        }
+                                        if chrome::mini_button(ui, "Edit").clicked() {
+                                            state.editing_id = Some(entry.id.clone());
+                                            state.section = entry.section.clone();
+                                            state.key = entry.key.clone();
+                                            state.content = entry.content.clone();
+                                        }
+                                    });
+                                });
+                                ui.add(
+                                    egui::Label::new(
                                         RichText::new(&entry.content)
                                             .size(FS_SMALL)
                                             .color(c_text()),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} \u{00b7} {}",
-                                            entry.id, entry.source
-                                        ))
-                                        .size(FS_TINY)
-                                        .color(c_text_muted()),
-                                    );
-                                });
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
                             });
-                        }
-                        if shown == 0 {
-                            ui.label(
-                                RichText::new(if memories.is_empty() {
-                                    "No memories saved yet."
-                                } else {
-                                    "No entries match the filter."
-                                })
-                                .size(FS_SMALL)
-                                .color(c_text_muted()),
-                            );
                         }
                     });
             });
@@ -1661,6 +1751,7 @@ mod tests {
 
     fn app_with(roots: &[&str]) -> OxiApp {
         crate::secrets::use_mock_store();
+        crate::app_dirs::isolate_config_dir("assistant");
         let mut app = OxiApp::new();
         app.conv.no_workspace = false;
         app.active_workspace_mut().root_path = roots[0].into();
@@ -1733,7 +1824,6 @@ mod tests {
     /// chat once it is listed.
     #[test]
     fn a_task_s_chat_opens_from_a_project_that_is_not_in_the_sidebar() {
-        crate::app_dirs::isolate_config_dir("open-chat");
         let mut app = app_with(&[&assistant_root()]);
         app.open_chat_in("/c/t.jsonl", Some("/nowhere/at/all"));
         assert_eq!(app.conv.workspaces.len(), 1, "its folder is gone");
@@ -1751,15 +1841,9 @@ mod tests {
 
     #[test]
     fn the_project_list_leaves_the_assistant_out() {
-        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        let app = app_with(&["/tmp/project", &assistant_root()]);
         assert_eq!(app.sidebar_projects(), [0]);
         assert_eq!(app.assistant_workspace(), Some(1));
-        app.conv.workspaces[1].sessions[0].title = "hello".into();
-        app.conv.sidebar.history = true;
-        assert_eq!(
-            app.conv.sidebar.search, "",
-            "History lists its past conversations"
-        );
         assert_eq!(app.assistant_row_state(), RowState::Idle);
     }
 
@@ -1886,6 +1970,7 @@ mod tests {
             "assistant_context",
             &json!({
                 "chat": "/c/new-chapter.jsonl",
+                "rotated_from": "/c/old-chapter.jsonl",
                 "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
             }),
         );
@@ -1910,7 +1995,8 @@ mod tests {
                 .pending_chapter
                 .is_none()
         );
-        let history = &app.conv.transcript.chapter_history;
+        let key = app.active_session_key();
+        let history = &app.transcript(key).unwrap().chapter_history;
         assert_eq!(history.active_file.as_deref(), Some("/c/new-chapter.jsonl"));
         assert_eq!(history.chapters.len(), 1);
         assert_eq!(history.chapters[0].id, "/c/old-chapter.jsonl");
@@ -1921,12 +2007,13 @@ mod tests {
         let mut third_session = OxiApp::blank_session("Assistant · 2026-12-22");
         third_session.session_file = Some("/c/third-chapter.jsonl".into());
         app.insert_session_row(1, third_session);
-        app.conv.composer.input = "Work in progress".into();
+        app.current_composer_mut().input = "Work in progress".into();
         app.on_assistant_notification(
             LOCAL_MACHINE,
             "assistant_context",
             &json!({
                 "chat": "/c/third-chapter.jsonl",
+                "rotated_from": "/c/new-chapter.jsonl",
                 "context": {"estimated_tokens": 200, "turns": 1, "compacting": false}
             }),
         );
@@ -1936,6 +2023,127 @@ mod tests {
                 .pending_chapter
                 .is_none()
         );
+    }
+
+    #[test]
+    fn chapter_rotation_leaves_an_older_chat_opened_from_history_alone() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        let chat = |name: &str| {
+            let mut session = OxiApp::blank_session(name);
+            session.session_file = Some(format!("/c/{name}.jsonl"));
+            session
+                .messages
+                .push(crate::model::ChatMessage::user(name, &[]));
+            session
+        };
+        app.conv.workspaces[1].sessions = vec![chat("current"), chat("ancient"), chat("next")];
+        app.conv.workspaces[1].active = 1;
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({"root": assistant_root(), "chat": "/c/current.jsonl"}),
+        )
+        .unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+
+        app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": "/c/next.jsonl",
+                "rotated_from": "/c/current.jsonl",
+                "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
+            }),
+        );
+
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/ancient.jsonl"), "the chat being read stays");
+        assert!(app.conv.workspaces[1].archived.is_empty());
+    }
+
+    /// The assistant with chats `names` in tabs, the first one shown.
+    fn app_with_assistant_chats(names: &[&str]) -> OxiApp {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        app.conv.workspaces[1].sessions = names
+            .iter()
+            .map(|name| {
+                let mut session = OxiApp::blank_session(*name);
+                session.session_file = Some(format!("/c/{name}.jsonl"));
+                session.messages_loaded = true;
+                session
+                    .messages
+                    .push(crate::model::ChatMessage::user(name, &[]));
+                session
+            })
+            .collect();
+        app.conv.workspaces[1].active = 0;
+        app.layout_chats_loaded(1);
+        app.select_session_in_workspace(1, 0);
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({"root": assistant_root(), "chat": format!("/c/{}.jsonl", names[0])}),
+        )
+        .unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+        app
+    }
+
+    fn context_says(app: &mut OxiApp, chat: &str, rotated_from: Option<&str>) {
+        app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": format!("/c/{chat}.jsonl"),
+                "rotated_from": rotated_from.map(|from| format!("/c/{from}.jsonl")),
+                "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
+            }),
+        );
+    }
+
+    #[test]
+    fn compacting_another_assistant_chat_leaves_the_shown_one() {
+        let mut app = app_with_assistant_chats(&["fresh", "compacted"]);
+        context_says(&mut app, "compacted", None);
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/fresh.jsonl"));
+        assert!(app.conv.workspaces[1].archived.is_empty());
+        let key = app.session_key(1, 1);
+        assert!(
+            app.transcript(key)
+                .is_none_or(|t| t.chapter_history.chapters.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_new_chapter_takes_the_old_ones_place_and_leaves_the_terminal_in_front() {
+        let mut app = app_with_assistant_chats(&["old", "new"]);
+        // The old chapter alone on the right, a terminal in focus on the left with the new
+        // chapter's tab, which a refresh put there.
+        let old = app.chat_tab_of(1, 0).unwrap();
+        app.apply_layout(1, Command::MoveToOther(old));
+        let right = app.active_layout().unwrap().group_of(old).unwrap();
+        let left = app.active_layout().unwrap().other_group(right).unwrap();
+        app.apply_layout(
+            1,
+            Command::OpenTerminal {
+                cwd: "/tmp".into(),
+                place: Place::In(left),
+            },
+        );
+        let terminal = app.active_layout().unwrap().active_tab().unwrap();
+
+        context_says(&mut app, "new", Some("old"));
+
+        let new = app.chat_tab_of(1, 1).unwrap();
+        let layout = app.active_layout().unwrap();
+        assert_eq!(layout.group_of(new), Some(right));
+        assert_eq!(layout.group(right).unwrap().active(), Some(new));
+        assert_eq!(layout.active_tab(), Some(terminal), "keeps the focus");
+        assert!(app.chat_tab_of(1, 0).is_none(), "the old chapter's tab");
+        assert!(app.conv.confirm_prompt.is_none());
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/new.jsonl"));
     }
 
     #[test]

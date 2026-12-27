@@ -30,15 +30,14 @@ impl OxiApp {
         (!root.is_dir()).then(|| crate::agent::acp::cli_manage::shorten_home_path(root))
     }
 
-    fn run_browser_command(&mut self, url: Option<String>) {
-        let text = std::mem::take(&mut self.conv.composer.input);
+    fn run_browser_command(&mut self, key: SessionKey, url: Option<String>) {
+        let text = std::mem::take(&mut self.composer_mut(key).input);
         self.push_input_history(&text);
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
-        self.conv.composer.alternate_send = false;
+        self.composer_mut(key).leave_history();
+        self.conv.composers.alternate_send = false;
         match url {
             Some(url) => self.open_browser_url(&url),
-            None => self.toggle_browser_panel(),
+            None => self.new_browser_tab(),
         }
     }
 
@@ -55,7 +54,7 @@ impl OxiApp {
         }
         let active_key = self.active_session_key();
         if self.remote_offline(active_key) {
-            self.conv.composer.alternate_send = false;
+            self.conv.composers.alternate_send = false;
             if self.daemon_host_of_workspace(active_key.workspace_idx)
                 == Some(super::remote::LOCAL_MACHINE)
             {
@@ -70,21 +69,24 @@ impl OxiApp {
         }
         // Diff comments go out with the next message the user sends.
         self.attach_review_comments();
-        if self.conv.composer.editing_last_prompt.is_some() {
+        if self.current_composer().editing_last_prompt.is_some() {
             self.submit_edited_last_prompt();
         } else if let Some(super::compaction::SlashCommand::Browser(url)) =
             super::compaction::composer_browser_command(
-                &self.conv.composer.input,
-                self.composer_has_attachments(),
+                &self.current_composer().input,
+                self.composer_has_attachments(active_key),
             )
         {
             // Open once, before split-view mirroring or steering into a running agent.
-            self.run_browser_command(url);
+            self.run_browser_command(active_key, url);
         } else {
-            let mirror = self.split_mirror_payload();
+            let mirror = self.mirror_payload();
             self.send_message_opts(false);
-            if let Some(payload) = mirror {
-                self.send_to_split_partner(payload);
+            // What this chat couldn't take is still the draft: the others get it once it goes.
+            if let Some(payload) = mirror
+                && !self.composer_has_message(self.active_session_key())
+            {
+                self.send_to_other_chats(payload);
             }
         }
     }
@@ -112,20 +114,20 @@ impl OxiApp {
         else {
             return;
         };
-        let previous_input = std::mem::take(&mut self.conv.composer.input);
-        let previous_images = std::mem::take(&mut self.conv.composer.pending_images);
-        let previous_texts = std::mem::take(&mut self.conv.composer.pending_texts);
-        self.conv.composer.pending_texts = user
+        let previous_input = std::mem::take(&mut self.current_composer_mut().input);
+        let previous_images = std::mem::take(&mut self.current_composer_mut().pending_images);
+        let previous_texts = std::mem::take(&mut self.current_composer_mut().pending_texts);
+        self.current_composer_mut().pending_texts = user
             .attachments
             .iter()
             .filter(|a| matches!(a, UserAttachment::Text { .. }))
             .cloned()
             .collect();
-        self.conv.composer.input = self
+        self.current_composer_mut().input = self
             .run_state(key)
             .and_then(|run| run.last_user_prompt.clone())
             .unwrap_or(user.text);
-        self.conv.composer.pending_images = user
+        self.current_composer_mut().pending_images = user
             .attachments
             .into_iter()
             .filter_map(|a| match a {
@@ -133,28 +135,26 @@ impl OxiApp {
                 _ => None,
             })
             .collect();
-        self.conv.composer.editing_last_prompt = Some(super::state::PromptEditState {
+        self.current_composer_mut().editing_last_prompt = Some(super::state::PromptEditState {
             previous_input,
             previous_images,
             previous_texts,
         });
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
     }
 
     pub(crate) fn cancel_edit_last_prompt(&mut self) {
-        if let Some(edit) = self.conv.composer.editing_last_prompt.take() {
-            self.conv.composer.input = edit.previous_input;
-            self.conv.composer.pending_images = edit.previous_images;
-            self.conv.composer.pending_texts = edit.previous_texts;
+        let composer = self.current_composer_mut();
+        if let Some(edit) = composer.editing_last_prompt.take() {
+            composer.input = edit.previous_input;
+            composer.pending_images = edit.previous_images;
+            composer.pending_texts = edit.previous_texts;
         }
     }
 
     fn submit_edited_last_prompt(&mut self) {
         let key = self.active_session_key();
-        if self.conv.composer.input.trim().is_empty()
-            && self.conv.composer.pending_images.is_empty()
-            && self.conv.composer.pending_texts.is_empty()
-        {
+        if !self.current_composer().has_draft() {
             return;
         }
         let Some(user_idx) = self
@@ -185,7 +185,7 @@ impl OxiApp {
         self.active_session_mut().messages.truncate(user_idx);
         self.invalidate_wire_cache(key);
         self.reset_acp_session(key);
-        self.conv.composer.editing_last_prompt = None;
+        self.current_composer_mut().editing_last_prompt = None;
         self.send_message_opts(true);
     }
 
@@ -234,9 +234,9 @@ impl OxiApp {
         Ok(files)
     }
 
-    /// Index of the most recent real (non-summary) user message in the active chat.
-    pub(crate) fn last_user_prompt_index(&self) -> Option<usize> {
-        self.active_session()
+    /// Index of the most recent real (non-summary) user message in the chat at `key`.
+    pub(crate) fn last_user_prompt_index(&self, key: SessionKey) -> Option<usize> {
+        self.session_by_key(key)
             .messages
             .iter()
             .rposition(|m| m.role == MsgRole::User && !m.is_summary)
@@ -249,7 +249,7 @@ impl OxiApp {
         if self.active_waiting_response() || self.compaction_active_for(key) {
             return;
         }
-        let Some(user_idx) = self.last_user_prompt_index() else {
+        let Some(user_idx) = self.last_user_prompt_index(key) else {
             return;
         };
         let user = self.active_session().messages[user_idx].clone();
@@ -257,9 +257,9 @@ impl OxiApp {
             .run_state(key)
             .and_then(|run| run.last_user_prompt.clone())
             .unwrap_or(user.text);
-        let draft_input = std::mem::replace(&mut self.conv.composer.input, text);
+        let draft_input = std::mem::replace(&mut self.current_composer_mut().input, text);
         let draft_texts = std::mem::replace(
-            &mut self.conv.composer.pending_texts,
+            &mut self.current_composer_mut().pending_texts,
             user.attachments
                 .iter()
                 .filter(|a| matches!(a, UserAttachment::Text { .. }))
@@ -267,7 +267,7 @@ impl OxiApp {
                 .collect(),
         );
         let draft_images = std::mem::replace(
-            &mut self.conv.composer.pending_images,
+            &mut self.current_composer_mut().pending_images,
             user.attachments
                 .into_iter()
                 .filter_map(|a| match a {
@@ -281,13 +281,13 @@ impl OxiApp {
         self.reset_acp_session(key);
         self.run_state_mut(key).stream_error = None;
         self.send_message_opts(false);
-        if self.conv.composer.input.is_empty()
-            && self.conv.composer.pending_images.is_empty()
-            && self.conv.composer.pending_texts.is_empty()
+        if self.current_composer().input.is_empty()
+            && self.current_composer().pending_images.is_empty()
+            && self.current_composer().pending_texts.is_empty()
         {
-            self.conv.composer.input = draft_input;
-            self.conv.composer.pending_images = draft_images;
-            self.conv.composer.pending_texts = draft_texts;
+            self.current_composer_mut().input = draft_input;
+            self.current_composer_mut().pending_images = draft_images;
+            self.current_composer_mut().pending_texts = draft_texts;
         }
     }
 
@@ -326,13 +326,10 @@ impl OxiApp {
             "Continue my last request. {} stopped with an error before finishing ({reason}). Check what it already changed, then carry on from there.",
             crate::app::composer::composer_provider_label(failed)
         );
-        let draft_input = std::mem::replace(&mut self.conv.composer.input, text);
-        let draft_texts = std::mem::take(&mut self.conv.composer.pending_texts);
-        let draft_images = std::mem::take(&mut self.conv.composer.pending_images);
+        let draft = self.composer_mut(key).take_draft();
+        self.composer_mut(key).input = text;
         self.send_message_opts(false);
-        self.conv.composer.input = draft_input;
-        self.conv.composer.pending_texts = draft_texts;
-        self.conv.composer.pending_images = draft_images;
+        self.composer_mut(key).put_draft(draft);
     }
 
     /// `skip_autocompact` is set when an auto-compaction has just finished and is replaying
@@ -342,33 +339,33 @@ impl OxiApp {
         self.send_message_for(key, skip_autocompact);
     }
 
-    /// Send the composer contents into `key`'s chat. While that chat is still answering, the
+    /// Send what `key`'s composer holds into its chat. While that chat is still answering, the
     /// message is queued instead and goes out when the response finishes.
     pub(super) fn send_message_for(&mut self, key: SessionKey, skip_autocompact: bool) {
-        let alternate = std::mem::take(&mut self.conv.composer.alternate_send);
-        let text = self.conv.composer.input.trim().to_string();
-        let has_attachments = !self.conv.composer.pending_images.is_empty()
-            || !self.conv.composer.pending_texts.is_empty();
+        let alternate = std::mem::take(&mut self.conv.composers.alternate_send);
+        let text = self.composer(key).input.trim().to_string();
+        let has_attachments = self.composer(key).has_attachments();
         if text.is_empty() && !has_attachments {
             return;
+        }
+        // A chat never opened here starts the way its composer says.
+        if key != self.active_session_key() && self.run_state(key).is_none() {
+            self.run_state_mut(key).plan_mode = self.starts_in_plan_mode(key);
         }
         // A project folder moved or deleted since it was added: every agent would fail on it
         // with a bare "No such file or directory". Keep the draft and say what happened.
         if let Some(missing) = self.missing_workspace_folder(key.workspace_idx) {
-            self.notify_composer(format!(
-                "This project's folder is gone: {missing}. If you moved it, add it again from \
+            self.notify_chat(
+                key,
+                format!(
+                    "This project's folder is gone: {missing}. If you moved it, add it again from \
                  the top of the sidebar; right-click the project to remove it."
-            ));
+                ),
+            );
             return;
         }
-        // Writing in an archived chat brings it back to the list.
-        if let Some(file) = self.session_by_key(key).session_file.clone() {
-            let ws = &mut self.conv.workspaces[key.workspace_idx];
-            if ws.archived.contains(&file) {
-                ws.archived.retain(|f| f != &file);
-                self.sync_workspaces_to_settings();
-            }
-        }
+        // Writing in an archived chat brings it back, as a tab.
+        self.unarchive_chat(key);
         // A turn run from an editor (the headless daemon) a moment ago must not be overwritten.
         self.reload_session_if_changed(key);
         let command = super::compaction::parse_slash_command(&text);
@@ -383,7 +380,8 @@ impl OxiApp {
                 .run_state(key)
                 .is_some_and(|state| state.waiting_response)
             {
-                self.notify_composer(
+                self.notify_chat(
+                    key,
                     "Wait for the current answer to finish before generating an image.",
                 );
                 return;
@@ -395,7 +393,10 @@ impl OxiApp {
         // A new work tree still being set up: the agent starts once setup is done.
         let setup_holds = self.setup_holding_agent(key.workspace_idx).is_some();
         if setup_holds {
-            self.notify_composer("Queued: the agent starts once the work tree setup finishes.");
+            self.notify_chat(
+                key,
+                "Queued: the agent starts once the work tree setup finishes.",
+            );
         }
         if !live_evidence_toggle
             && (setup_holds
@@ -404,9 +405,8 @@ impl OxiApp {
                     .is_some_and(|state| state.waiting_response))
         {
             self.push_input_history(&text);
-            self.conv.composer.history_index = None;
-            self.conv.composer.history_draft.clear();
-            let queued = self.take_composer_payload();
+            self.composer_mut(key).leave_history();
+            let queued = self.composer_mut(key).take_message();
             let run = self.run_state_mut(key);
             run.queued.push_back(queued);
             let last = run.queued.len() - 1;
@@ -439,9 +439,8 @@ impl OxiApp {
                         run.plan_mode = !run.plan_mode;
                         self.save_settings_quietly();
                         self.push_input_history(&text);
-                        self.conv.composer.history_index = None;
-                        self.conv.composer.history_draft.clear();
-                        self.conv.composer.input.clear();
+                        self.composer_mut(key).leave_history();
+                        self.composer_mut(key).input.clear();
                         return;
                     }
                     // Bare `/plan` with attachments: plan them.
@@ -463,10 +462,9 @@ impl OxiApp {
                         run.evidence_mode.toggle();
                         let on = run.evidence_mode.enabled();
                         self.push_input_history(&text);
-                        self.conv.composer.history_index = None;
-                        self.conv.composer.history_draft.clear();
-                        self.conv.composer.input.clear();
-                        self.notify_composer(if on {
+                        self.composer_mut(key).leave_history();
+                        self.composer_mut(key).input.clear();
+                        self.notify_chat(key, if on {
                             "Evidence mode on: changes are checked at the end when proof is needed, including the current response."
                         } else {
                             "Evidence mode off."
@@ -476,13 +474,13 @@ impl OxiApp {
                 }
             }
             Some(super::compaction::SlashCommand::Browser(url)) if !has_attachments => {
-                self.run_browser_command(url);
+                self.run_browser_command(key, url);
                 return;
             }
             // The agent's connection turns it into the real prompt; the chat keeps `/learn`.
             Some(super::compaction::SlashCommand::Learn) => {
                 if !self.ensure_session_config(key).provider.is_acp() {
-                    self.notify_composer("/learn needs an ACP agent, like Claude Code or Codex.");
+                    self.notify_chat(key, "/learn needs an ACP agent, like Claude Code or Codex.");
                     return;
                 }
             }
@@ -490,14 +488,13 @@ impl OxiApp {
                 if !has_attachments
                     && (cmd == super::compaction::SlashCommand::New
                         || !self
-                            .acp_commands_for(key.workspace_idx)
+                            .acp_commands_for(key)
                             .iter()
                             .any(|c| c.name == "compact")) =>
             {
                 self.push_input_history(&text);
-                self.conv.composer.history_index = None;
-                self.conv.composer.history_draft.clear();
-                self.conv.composer.input.clear();
+                self.composer_mut(key).leave_history();
+                self.composer_mut(key).input.clear();
                 match cmd {
                     super::compaction::SlashCommand::Compact => {
                         self.start_compaction(key, None);
@@ -512,7 +509,7 @@ impl OxiApp {
         let session_config = self.ensure_session_config(key);
         // Don't send into a session whose history is mid-compaction.
         if self.compaction_active_for(key) {
-            self.notify_composer("Context is being compacted — try again in a moment.");
+            self.notify_chat(key, "Context is being compacted — try again in a moment.");
             return;
         }
 
@@ -531,10 +528,11 @@ impl OxiApp {
                     >= super::compaction::AUTO_COMPACT_THRESHOLD * max_tokens as f32
                 && self.compactable_turns(key) > super::compaction::COMPACT_KEEP_RECENT_TURNS
             {
-                let images = std::mem::take(&mut self.conv.composer.pending_images);
-                let texts = std::mem::take(&mut self.conv.composer.pending_texts);
-                self.conv.composer.input.clear();
-                self.notify_composer(
+                let images = std::mem::take(&mut self.composer_mut(key).pending_images);
+                let texts = std::mem::take(&mut self.composer_mut(key).pending_texts);
+                self.composer_mut(key).input.clear();
+                self.notify_chat(
+                    key,
                     "Context is almost full — compacting first; your message will be sent \
                      automatically.",
                 );
@@ -556,7 +554,7 @@ impl OxiApp {
             self.session_mut_by_key(key).title = if !text.is_empty() {
                 make_session_title(&text)
             } else {
-                if !self.conv.composer.pending_texts.is_empty() {
+                if !self.composer(key).pending_texts.is_empty() {
                     "Pasted text"
                 } else {
                     "Image"
@@ -566,10 +564,9 @@ impl OxiApp {
         }
 
         self.push_input_history(&text);
-        self.conv.composer.history_index = None;
-        self.conv.composer.history_draft.clear();
+        self.composer_mut(key).leave_history();
 
-        let pending = std::mem::take(&mut self.conv.composer.pending_images);
+        let pending = std::mem::take(&mut self.composer_mut(key).pending_images);
         let mut user_attachments: Vec<UserAttachment> = pending
             .iter()
             .map(|(mime, data)| UserAttachment::Image {
@@ -577,8 +574,8 @@ impl OxiApp {
                 data: data.clone(),
             })
             .collect();
-        user_attachments.append(&mut self.conv.composer.pending_texts);
-        self.conv.transcript.scroll_to_bottom_once = true;
+        user_attachments.append(&mut self.composer_mut(key).pending_texts);
+        self.transcript_mut(key).scroll_to_bottom_once = true;
 
         // Expand @path mentions into attached file/folder context for the agent.
         let cwd = PathBuf::from(&self.conv.workspaces[key.workspace_idx].root_path);
@@ -590,16 +587,16 @@ impl OxiApp {
             super::mentions::expand_at_mentions(&text, &cwd)
         };
         if self.start_prompt(key, &text, &expanded, &user_attachments) {
-            self.conv.composer.input.clear();
+            self.composer_mut(key).input.clear();
         } else {
             // Synchronous dispatch failure. Keep the original text (before @ expansion)
             // and attachments. For a deferred send, send_queued puts them back in the queue.
-            self.conv.composer.pending_images = pending;
-            self.conv.composer.pending_texts = user_attachments
+            self.composer_mut(key).pending_images = pending;
+            self.composer_mut(key).pending_texts = user_attachments
                 .into_iter()
-                .skip(self.conv.composer.pending_images.len())
+                .skip(self.composer(key).pending_images.len())
                 .collect();
-            self.notify_composer("Message not sent. Your draft was kept.");
+            self.notify_chat(key, "Message not sent. Your draft was kept.");
         }
     }
 
@@ -627,18 +624,17 @@ impl OxiApp {
         {
             return;
         }
-        if key == self.active_session_key() {
-            if self.conv.composer.input.trim().is_empty() {
-                self.conv.composer.input = text.to_string();
-                self.conv.composer.focus_next_frame = true;
-                self.notify_composer(format!(
-                    "Message not sent ({error}). Your text is back in the composer."
-                ));
-            }
-        } else if session.input_text.trim().is_empty() {
-            self.conv.workspaces[key.workspace_idx].sessions[key.session_idx].input_text =
-                text.to_string();
+        if !self.composer(key).input.trim().is_empty() {
+            return;
         }
+        self.composer_mut(key).input = text.to_string();
+        if key == self.active_session_key() {
+            self.conv.composers.focus_next_frame = true;
+        }
+        self.notify_chat(
+            key,
+            format!("Message not sent ({error}). Your text is back in the composer."),
+        );
     }
 
     /// Submit a worker report or lead follow-up directly, without interpreting composer commands or attaching files.
@@ -875,10 +871,7 @@ impl OxiApp {
         // from the `mem:` key (used while warming a brand-new chat) to its file path, so retire
         // the now-orphaned warm subprocess to avoid leaking an idle Claude Code process.
         if session_file.is_some() {
-            let warm = self.acp_key_with_role(
-                key,
-                format!("mem:{}:{}", key.workspace_idx, key.session_idx),
-            );
+            let warm = self.acp_key_with_role(key, self.session_by_key(key).chat_id.unsaved_key());
             self.acp.close(&warm);
         }
         let acp_session_key = self.acp_session_key(key);
@@ -1132,9 +1125,7 @@ impl OxiApp {
         session
             .messages
             .push(ChatMessage::streaming_assistant(route));
-        if key == self.active_session_key() {
-            self.conv.transcript.scroll_to_bottom_once = true;
-        }
+        self.transcript_mut(key).scroll_to_bottom_once = true;
 
         let cwd = PathBuf::from(self.conv.workspaces[key.workspace_idx].root_path.trim());
         let mut settings = self.conv.settings.clone();
@@ -1174,7 +1165,7 @@ impl OxiApp {
     pub(crate) fn acp_session_key(&self, key: SessionKey) -> String {
         let base = match &self.session_by_key(key).session_file {
             Some(path) => path.clone(),
-            None => format!("mem:{}:{}", key.workspace_idx, key.session_idx),
+            None => self.session_by_key(key).chat_id.unsaved_key(),
         };
         self.acp_key_with_role(key, base)
     }
@@ -1325,19 +1316,20 @@ mod missing_folder_tests {
         app.materialize_prompt(key, "deploy the fix", &[]);
         app.restore_unsent_prompt(key, "something else", "Not connected to mini");
         assert!(
-            app.conv.composer.input.is_empty(),
+            app.current_composer().input.is_empty(),
             "only the prompt that chat sent"
         );
-        app.conv.composer.input = "new draft".into();
+        app.current_composer_mut().input = "new draft".into();
         app.restore_unsent_prompt(key, "deploy the fix", "Not connected to mini");
         assert_eq!(
-            app.conv.composer.input, "new draft",
+            app.current_composer().input,
+            "new draft",
             "a new draft is never overwritten"
         );
-        app.conv.composer.input.clear();
+        app.current_composer_mut().input.clear();
         app.restore_unsent_prompt(key, "deploy the fix", "Not connected to mini");
-        assert_eq!(app.conv.composer.input, "deploy the fix");
-        let (notice, _) = app.conv.composer.notice.clone().expect("a notice");
+        assert_eq!(app.current_composer().input, "deploy the fix");
+        let (notice, _) = app.current_composer().notice.clone().expect("a notice");
         assert!(notice.contains("Not connected to mini"), "{notice}");
     }
 
@@ -1352,11 +1344,11 @@ mod missing_folder_tests {
         let key = app.active_session_key();
         app.conv.workspaces[key.workspace_idx].root_path = gone.to_string_lossy().into_owned();
         let before = app.active_session().messages.len();
-        app.conv.composer.input = "explain the reporting module".into();
+        app.current_composer_mut().input = "explain the reporting module".into();
         app.send_message();
-        assert_eq!(app.conv.composer.input, "explain the reporting module");
+        assert_eq!(app.current_composer().input, "explain the reporting module");
         assert_eq!(app.active_session().messages.len(), before, "nothing sent");
-        let (notice, _) = app.conv.composer.notice.clone().expect("a notice");
+        let (notice, _) = app.current_composer().notice.clone().expect("a notice");
         assert!(notice.contains("folder is gone"), "{notice}");
     }
 
@@ -1379,10 +1371,12 @@ mod browser_tests {
 
     #[test]
     #[ignore = "launches the integrated Chromium engine against an isolated local page"]
-    fn open_from_composer_loads_the_panel_without_an_agent() {
+    fn open_from_composer_loads_a_tab_without_an_agent() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
-        app.conv.git_ui.open = false;
+        let mgr = BrowserManager::shared();
+        app.browser_tabs = crate::app::browser_tabs::BrowserTabs::new(mgr.clone());
+        app.restore_layouts();
         let server = crate::runtime::runtime().unwrap().block_on(async {
             let server = MockServer::start().await;
             Mock::given(path("/test"))
@@ -1396,22 +1390,25 @@ mod browser_tests {
         });
         let url = format!("{}/test", server.uri());
         let before = app.active_session().messages.len();
-        app.conv.composer.input = format!("deschide {url}");
+        app.current_composer_mut().input = format!("deschide {url}");
         app.send_message();
-        assert!(app.right_sidebar_browser_shown());
-        assert!(app.conv.composer.input.is_empty());
+        assert!(app.browser_tab_in_front().is_some());
+        assert!(app.current_composer().input.is_empty());
         assert_eq!(app.active_session().messages.len(), before);
-        let mgr = BrowserManager::shared();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let snap = loop {
-            let snap = mgr.ui_snapshot();
-            if snap.title == "Oxi direct open" || std::time::Instant::now() > deadline {
+            let snap = mgr.pages().pop();
+            if snap.as_ref().is_some_and(|s| s.title == "Oxi direct open")
+                || std::time::Instant::now() > deadline
+            {
                 break snap;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
+        let engine = mgr.engine_status();
         mgr.shutdown();
-        assert_eq!(snap.title, "Oxi direct open", "{:?}", snap.last_error);
+        let snap = snap.unwrap_or_else(|| panic!("no page: {:?}", engine.last_error));
+        assert_eq!(snap.title, "Oxi direct open");
         assert_eq!(snap.url, url);
     }
 }

@@ -64,6 +64,7 @@ mod tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
             undo_journal: Some(journal.clone()),
         };
         for args in [

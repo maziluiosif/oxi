@@ -4,7 +4,7 @@
 	import {app, folderLabel, type Chat} from '../lib/state.svelte';
 	import {hooks} from '../lib/commands';
 	import {todosOf, type Todo} from '../lib/tools';
-	import type {ToolBlock} from '../lib/types';
+	import type {ToolBlock, UserMessage as UserMessageData} from '../lib/types';
 	import UserMessage from './UserMessage.svelte';
 	import AssistantMessage from './AssistantMessage.svelte';
 	import Composer from './Composer.svelte';
@@ -65,6 +65,18 @@
 			tick().then(() => composer?.focus());
 		}
 	});
+
+	// Sends the last prompt once more. One with attachments goes back to the composer instead:
+	// their contents aren't kept here, so the user has to add them again.
+	function retry() {
+		let last: UserMessageData | undefined;
+		for (const message of chat.messages) if (message.role === 'user' && !message.summary) last = message;
+		if (!last) return;
+		if (last.attachments.length || last.images.length) {
+			composer?.setText(last.text);
+			app.toast('Add the attachments again, then send.');
+		} else app.send(chat, last.text, []);
+	}
 
 	// The checklist of the turn in progress (or the last one), above the composer.
 	const todos = $derived.by((): Todo[] | null => {
@@ -196,6 +208,7 @@
 								{message}
 								root={chat.root}
 								startedAt={index === chat.messages.length - 1 ? chat.startedAt : null}
+								onretry={index === chat.messages.length - 1 && !chat.running ? retry : undefined}
 							/>
 						{/if}
 					</div>
@@ -247,7 +260,7 @@
 				<div class="status error" transition:fly={{y: 6, duration: 140}}>
 					<Icon name="alert" size={14} />
 					<span class="selectable">{chat.error}</span>
-					<button class="icon-btn sm" onclick={() => (chat.error = null)}><Icon name="x" size={12} /></button>
+					<button class="icon-btn sm" title="Dismiss" onclick={() => (chat.error = null)}><Icon name="x" size={12} /></button>
 				</div>
 			{/if}
 			<Composer {chat} bind:this={composer} />

@@ -7,6 +7,7 @@
 //! or is cancelled they keep waiting: the agent never starts in a half-prepared work tree unless
 //! the user runs the script again or chooses to continue without it.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Margin, RichText, Stroke, Ui};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 use crate::theme::*;
 
 /// Output kept per run; older output is dropped from the front.
@@ -342,8 +343,8 @@ impl OxiApp {
 
     /// The setup card above the active chat's composer: progress, output, and what to do when
     /// it failed.
-    pub(super) fn render_worktree_setup(&mut self, ui: &mut Ui) {
-        let root = self.active_workspace().root_path.clone();
+    pub(super) fn render_worktree_setup(&mut self, ui: &mut Ui, key: SessionKey) {
+        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
         let Some(index) = self
             .conv
             .worktree_setups
@@ -448,7 +449,7 @@ impl OxiApp {
                             .id_salt(("worktree_setup_output", &setup.root))
                             .max_height(160.0)
                             .stick_to_bottom(true)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, 8.0, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
                                     RichText::new(if output.is_empty() {

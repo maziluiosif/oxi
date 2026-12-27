@@ -94,6 +94,24 @@ pub(super) fn selectable_layout_job_with_wrap(
     crate::theme::selectable_text_job(ui, job);
 }
 
+fn transcript_id() -> Id {
+    Id::new("oxi_drawn_transcript")
+}
+
+/// Names the transcript the messages drawn next belong to. Message positions repeat in every
+/// chat, and so do tool call ids in a chat and its fork, so [`item_id`] needs both.
+pub fn set_transcript(ctx: &egui::Context, transcript: Id) {
+    ctx.data_mut(|d| d.insert_temp(transcript_id(), transcript));
+}
+
+/// The id of `item` (say, what is folded open at a message position) in the transcript being
+/// drawn. No other chat shares it.
+pub(crate) fn item_id(ctx: &egui::Context, item: impl egui::AsIdSalt) -> Id {
+    ctx.data(|d| d.get_temp(transcript_id()))
+        .unwrap_or_else(transcript_id)
+        .with(item)
+}
+
 /// The transcript's [`ToolDetail`](crate::settings::ToolDetail), published once per frame by the
 /// app so the tool renderers need not thread settings through every call.
 pub fn set_tool_detail(ctx: &egui::Context, detail: crate::settings::ToolDetail) {
@@ -180,10 +198,15 @@ pub(super) fn show_bounded_scroll_box(
     }
 
     let box_h = content_height.clamp(min_height, max_height);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, box_h), egui::Sense::hover());
-    let mut offset_y = 0.0_f32;
-    let mut inner_h = 0.0_f32;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+    let (mut rect, _) = ui.allocate_exact_size(egui::vec2(width, box_h), egui::Sense::hover());
+    // The scroll bar sits in the padding of the card around the box.
+    rect.max.x += crate::ui::scrollbar::LANE;
+    let offset_y;
+    let inner_h;
+    // Not a scope: that would widen the card to `rect`.
+    let mut box_ui = ui.new_child(egui::UiBuilder::new().id_salt(scroll_id).max_rect(rect));
+    {
+        let ui = &mut box_ui;
         let scroll_source = if allow_wheel {
             egui::containers::scroll_area::ScrollSource {
                 drag: egui::containers::scroll_area::DragScroll::Never,
@@ -211,7 +234,7 @@ pub(super) fn show_bounded_scroll_box(
             });
         offset_y = output.state.offset.y;
         inner_h = output.content_size.y;
-    });
+    }
     if offset_y > 1.5 {
         paint_vertical_fade(ui.painter(), rect, fade_bg, true);
     }
@@ -255,7 +278,7 @@ fn render_answer_markdown(
         return;
     }
 
-    let state_id = Id::new(("answer_render_budget", msg_idx, block_idx));
+    let state_id = item_id(ui.ctx(), ("answer_render_budget", msg_idx, block_idx));
     if streaming {
         let start = floor_char_boundary(text, text.len() - ANSWER_RENDER_CHUNK_BYTES);
         ui.label(
@@ -461,7 +484,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
             .response;
         crate::ui::chrome::copy_message_context_menu(
             &response,
-            egui::Id::new(("copy_system_report", msg_idx)),
+            item_id(ui.ctx(), ("copy_system_report", msg_idx)),
             &msg.text,
         );
         ui.add_space(8.0);
@@ -504,7 +527,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
         if !msg.text.is_empty() {
             crate::ui::chrome::copy_message_context_menu(
                 &response,
-                egui::Id::new(("copy_user_msg", msg_idx)),
+                item_id(ui.ctx(), ("copy_user_msg", msg_idx)),
                 &msg.text,
             );
         }
@@ -920,7 +943,7 @@ fn render_activity_range(
                         .response;
                     crate::ui::chrome::copy_message_context_menu(
                         &response,
-                        egui::Id::new(("copy_answer", msg_idx, gi)),
+                        item_id(ui.ctx(), ("copy_answer", msg_idx, gi)),
                         text,
                     );
                 }
@@ -1028,7 +1051,7 @@ fn render_activity_summary(
         summary
     };
 
-    let persist_id = expand_persist_id(Id::new(("activity_summary", msg_idx)));
+    let persist_id = expand_persist_id(item_id(ui.ctx(), ("activity_summary", msg_idx)));
     let expanded = ui
         .ctx()
         .data_mut(|d| d.get_persisted::<bool>(persist_id))
@@ -1111,7 +1134,9 @@ pub fn render_assistant_blocks(
                     if !body.trim().is_empty() || (streaming && error.is_none()) {
                         render_answer_markdown(ui, msg_idx, worked_end + i, body, streaming);
                     }
-                    if let Some(error) = error {
+                    if let Some(error) = error
+                        && covered_error(ui.ctx()) != Some(run_end)
+                    {
                         render_error_callout(ui, error);
                     }
                 })
@@ -1119,7 +1144,7 @@ pub fn render_assistant_blocks(
             if !text.trim().is_empty() {
                 crate::ui::chrome::copy_message_context_menu(
                     &response,
-                    egui::Id::new(("copy_trailing_answer", msg_idx, worked_end + i)),
+                    item_id(ui.ctx(), ("copy_trailing_answer", msg_idx, worked_end + i)),
                     text,
                 );
             }
@@ -1219,8 +1244,12 @@ pub fn render_assistant_blocks(
 
 /// Run failures are appended to the answer as a `[Error] …` line. Split that tail off so it
 /// renders as a callout instead of reading like part of the model's reply.
-fn split_error_tail(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_error_tail(text: &str) -> (&str, Option<&str>) {
     const MARKER: &str = "[Error] ";
+    // The whole reply of a message that could not even be sent.
+    if let Some(error) = text.strip_prefix("[Send error] ") {
+        return ("", Some(error.trim()));
+    }
     let at = if text.starts_with(MARKER) {
         Some(0)
     } else {
@@ -1358,6 +1387,23 @@ pub(crate) fn take_terminal_command(ctx: &eframe::egui::Context) -> Option<Strin
     ctx.data_mut(|d| d.remove_temp::<String>(terminal_command_id()))
 }
 
+fn command_menu_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_command_menu_opened")
+}
+
+/// A command's right-click menu opened in this pass.
+pub(crate) fn note_command_menu(ctx: &eframe::egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(command_menu_id(), pass));
+}
+
+/// Whether this pass's right-click opened a command's menu. The menu of the message around it
+/// would cover that one.
+pub(crate) fn command_menu_opened(ctx: &eframe::egui::Context) -> bool {
+    let opened = ctx.data(|d| d.get_temp::<u64>(command_menu_id()));
+    opened == Some(ctx.cumulative_pass_nr())
+}
+
 fn tool_output_path_id() -> eframe::egui::Id {
     eframe::egui::Id::new("oxi_open_tool_output_path")
 }
@@ -1385,6 +1431,21 @@ pub fn set_turn_busy(ctx: &eframe::egui::Context, busy: bool) {
 fn turn_busy(ctx: &eframe::egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(turn_busy_id()))
         .unwrap_or(false)
+}
+
+fn covered_error_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_covered_error")
+}
+
+/// The chat shows the error its last reply ends with (the one ending before message
+/// `run_end`) in a card with recovery actions, so the reply leaves its own note out.
+pub fn set_covered_error(ctx: &eframe::egui::Context, run_end: Option<usize>) {
+    ctx.data_mut(|d| d.insert_temp(covered_error_id(), run_end));
+}
+
+fn covered_error(ctx: &eframe::egui::Context) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<Option<usize>>(covered_error_id()))
+        .flatten()
 }
 
 fn rendering_archived_id() -> eframe::egui::Id {
@@ -1760,6 +1821,10 @@ mod answer_render_tests {
         assert_eq!(
             split_error_tail("no [Error] here"),
             ("no [Error] here", None)
+        );
+        assert_eq!(
+            split_error_tail("[Send error] no API key"),
+            ("", Some("no API key"))
         );
     }
 

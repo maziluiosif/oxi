@@ -175,6 +175,18 @@ pub struct GitSender {
 }
 
 impl GitSender {
+    /// A sender with no worker behind it, and the diff requests it gets with their generation.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (Self, Receiver<(GitOp, u64)>) {
+        let (diff, requests) = mpsc::channel();
+        let sender = Self {
+            main: mpsc::channel().0,
+            diff,
+            shared: Arc::default(),
+        };
+        (sender, requests)
+    }
+
     pub fn send(&self, op: GitOp) -> Result<(), mpsc::SendError<GitOp>> {
         let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let (target, generation) = match &op {
@@ -325,6 +337,11 @@ fn diff_worker(
         let _ = tx.send(state);
         ctx.request_repaint();
     }
+}
+
+/// The patch the diff view would show for `op`, which leaves what it does show as it is.
+pub(crate) fn patch(cwd: &str, op: GitOp) -> Option<String> {
+    view_diff(cwd, op).diff.map(|(_, text)| text)
 }
 
 /// The diff-view part of a snapshot for `op`, without the repository status.

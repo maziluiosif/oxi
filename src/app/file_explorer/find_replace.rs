@@ -1,27 +1,19 @@
-//! Sublime-style find and replace panel for the text editor: option toggles on the left, the
-//! query field with a live match count in the middle, actions on the right.
+//! Find and replace in the text editor: the search of each group, and its bar over the text.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, FontId, Margin, Rect, Response, Sense, TextEdit, Ui};
+use eframe::egui::{self, Rect, vec2};
 
 use crate::app::state::EditorState;
-use crate::theme::*;
+use crate::text_find::is_query;
+use crate::ui::find_bar::{FindBar, FindBarState, FindCount, FindOption};
 
 use super::super::OxiApp;
-use super::editor_logic::char_index_to_byte;
-use super::{EditorLayoutCache, FindOptions, FindResults, find_matches};
-
-pub(crate) const FIND_FIELD_ID: &str = "workspace_editor_find";
-const REPLACE_FIELD_ID: &str = "workspace_editor_replace";
-
-const ROW_HEIGHT: f32 = 26.0;
-const ROW_GAP: f32 = 6.0;
-const PANEL_MARGIN: f32 = 7.0;
-const TOGGLE_SIZE: f32 = 26.0;
-const ACTION_WIDTH: f32 = 88.0;
-const GAP: f32 = 6.0;
+use super::editor_logic::{char_index_to_byte, clamp_byte_range};
+use super::editor_paint::byte_range_rects;
+use super::{DocumentId, EditorLayoutCache, EditorPane, FindOptions, FindResults, find_matches};
 
 /// Matches of the Find query in one document revision.
 pub(crate) struct FindCache {
@@ -33,42 +25,140 @@ pub(crate) struct FindCache {
     results: Arc<FindResults>,
 }
 
+/// An editor group's search, and the state of its find bar. Closing the bar keeps the query and the
+/// options.
+#[derive(Default)]
+pub(crate) struct EditorFind {
+    /// With the query and the replacement.
+    pub(in crate::app) bar: FindBarState,
+    pub(in crate::app) options: FindOptions,
+    /// The document searched last. The rest is about its matches.
+    document: Option<DocumentId>,
+    /// The current one of the matches.
+    pub(in crate::app) current: usize,
+    /// Byte offset the incremental search starts from: the editor selection when Find opened.
+    origin_byte: usize,
+    /// Matches for the document, reused until its text, the query or the options change.
+    cache: Option<FindCache>,
+    /// Whether the search or the user went to the current match: closing Find selects it.
+    navigated: bool,
+    /// Whether the current match was in view when Find opened, or was gone to since. The next step
+    /// goes on from it, and otherwise to it.
+    seen: bool,
+    /// The bar or its Replace row just opened over the text, or another document came under it: see
+    /// on the next frame where the match shows.
+    just_opened: bool,
+    /// The bar is at the bottom until the next match: it opened over the current one.
+    at_bottom: bool,
+    /// Where the text was drawn, for the bar that is drawn over it next.
+    pub(super) view: Option<FindView>,
+    /// Move the editor caret to the current match on the next render of this document. In another
+    /// one, which came to the front since, it is another text.
+    pub(super) select_pending: Option<DocumentId>,
+    /// Reveal the current match without moving the editor caret or taking focus from Find.
+    pub(super) reveal_pending: bool,
+    /// Return keyboard focus to the editor after Find is closed, preserving its current match.
+    pub(in crate::app) focus_editor_pending: bool,
+}
+
+/// Where the text the find bar is over was last drawn, on screen.
+pub struct FindView {
+    /// The room for the bar: the line numbers and the text, without what is right of them.
+    pub(super) pane: Rect,
+    /// The part of `pane` the text scrolls in.
+    pub(super) text: Rect,
+    /// The whole text, also what is scrolled out of `text`.
+    pub(super) content: Rect,
+    /// The current match.
+    pub(super) current: Option<Rect>,
+}
+
+impl FindView {
+    /// Whether the current match is so far up in the text that no scrolling gets it from under a
+    /// bar that covers `bar`.
+    fn stuck_under(&self, bar: Rect) -> bool {
+        let unscrolled = vec2(0.0, self.text.top() - self.content.top());
+        self.current
+            .is_some_and(|found| found.translate(unscrolled).intersects(bar))
+    }
+
+    /// What to scroll to the middle of the view to have the current match in the middle of what
+    /// the bar leaves free of it. `bar` is what an open bar covers at the top.
+    pub(super) fn scroll_target(&self, bar: Option<Rect>) -> Option<Rect> {
+        let mut found = self.current?;
+        let covered = bar.map_or(0.0, |bar| bar.height());
+        // Of a match that is larger than the room for it, the start.
+        let room = vec2(self.text.width(), self.text.height() - covered);
+        found.max = found.max.min(found.min + room.max(vec2(1.0, 1.0)));
+        // It also scrolls sideways, which can bring the match under the bar.
+        let hidden = (self.content.width() - self.text.width()).max(0.0);
+        let before = found.center().x - self.content.left() - self.text.width() / 2.0;
+        let sideways = self.text.left() - before.clamp(0.0, hidden) - self.content.left();
+        let there = Self {
+            current: Some(found.translate(vec2(sideways, 0.0))),
+            ..*self
+        };
+        let at_bottom = bar.is_some_and(|bar| there.stuck_under(bar));
+        let off_middle = if at_bottom { covered } else { -covered } / 2.0;
+        Some(found.translate(vec2(0.0, off_middle)))
+    }
+}
+
+/// The match at the bytes `range` of `content`, laid out in `galley` at `origin`. The match can
+/// be of the text before what was typed in this frame.
+pub(super) fn match_rect(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    content: &str,
+    range: &Range<usize>,
+) -> Rect {
+    let range = clamp_byte_range(content, range);
+    let rows = byte_range_rects(galley, origin, content, &range);
+    rows.into_iter().reduce(Rect::union).unwrap_or_else(|| {
+        // Nothing to see, as in a fold.
+        let start = super::editor_text::char_index(content, range.start);
+        galley
+            .pos_from_cursor(egui::text::CCursor::new(start))
+            .translate(origin.to_vec2())
+    })
+}
+
 impl EditorState {
-    /// Matches of the Find query in the active document. Cached per document revision, so the
-    /// panel and the editor share one search per edit instead of rescanning every frame.
-    pub(crate) fn find_results(&mut self) -> Arc<FindResults> {
-        let Some(document) = self.active.and_then(|index| self.documents.get(index)) else {
+    /// Matches of the pane's Find query in its document. Cached per document revision, so the
+    /// bar and the editor share one search per edit instead of rescanning every frame.
+    pub(crate) fn find_results(&mut self, pane: &EditorPane) -> Arc<FindResults> {
+        let (group, Some(document)) = self.parts_of(pane) else {
             return Arc::default();
         };
-        if let Some(cache) = &self.find_cache
+        if let Some(cache) = &group.find.cache
             && cache.revision == document.content_revision
             && cache.content_len == document.content.len()
             && cache.path == document.path
-            && cache.options == self.find_options
-            && cache.query == self.find_query
+            && cache.options == group.find.options
+            && cache.query == group.find.bar.query
         {
             return Arc::clone(&cache.results);
         }
         let results = Arc::new(find_matches(
             &document.content,
-            &self.find_query,
-            self.find_options,
+            &group.find.bar.query,
+            group.find.options,
         ));
-        self.find_cache = Some(FindCache {
+        group.find.cache = Some(FindCache {
             path: document.path.clone(),
             revision: document.content_revision,
             content_len: document.content.len(),
-            query: self.find_query.clone(),
-            options: self.find_options,
+            query: group.find.bar.query.clone(),
+            options: group.find.options,
             results: Arc::clone(&results),
         });
         results
     }
 
-    /// Byte range of the editor selection as of the last editor frame.
-    fn selection_bytes(&self) -> Option<(usize, usize)> {
-        let document = self.active_document()?;
-        let (start, end) = self.editor_selection_chars?;
+    /// Byte range of the pane's selection as of its last frame.
+    fn selection_bytes(&self, pane: &EditorPane) -> Option<(usize, usize)> {
+        let document = self.document_of(pane)?;
+        let (start, end) = self.group_editor(pane).editor_selection_chars?;
         let start_byte = char_index_to_byte(&document.content, start);
         let end_byte =
             start_byte + char_index_to_byte(&document.content[start_byte..], end - start);
@@ -76,57 +166,108 @@ impl EditorState {
     }
 
     /// The editor selection when it is short and on one line, to seed a search query.
-    pub(crate) fn single_line_selection(&self) -> Option<String> {
-        let (start, end) = self.selection_bytes()?;
-        let selected = self.active_document()?.content.get(start..end)?;
-        (start < end && end - start <= 200 && !selected.contains('\n')).then(|| selected.to_owned())
+    pub(crate) fn single_line_selection(&self, pane: &EditorPane) -> Option<String> {
+        let (start, end) = self.selection_bytes(pane)?;
+        let selected = self.document_of(pane)?.content.get(start..end)?;
+        is_query(selected).then(|| selected.to_owned())
     }
 
-    /// Open the panel (`replace` also shows the Replace row). A short single-line selection
-    /// becomes the query, and the whole query is selected so typing replaces it.
-    pub(crate) fn open_find(&mut self, replace: bool) {
-        let selection = self.selection_bytes();
-        if let (Some((start, end)), Some(document)) = (selection, self.active_document())
-            && start < end
-            && end - start <= 200
-        {
-            let selected = &document.content[start..end];
-            if !selected.contains('\n') {
-                self.find_query = selected.to_owned();
-            }
+    /// Whether the pane shows a text to search and replace in: no image, Markdown preview or
+    /// diff between texts of Git's.
+    pub(crate) fn searchable(&self, pane: &EditorPane) -> bool {
+        self.document_of(pane).is_some_and(|document| {
+            let diff = document.tab.diff.as_ref();
+            document.media.is_none()
+                && !document.shows_markdown_preview()
+                && diff.is_none_or(|diff| diff.source.editable())
+        })
+    }
+
+    /// Open the pane's bar (`replace` also shows the Replace row). A short single-line selection
+    /// becomes the query, and the whole query is selected so typing replaces it. The text stays
+    /// where it is, also when the current match doesn't show. Whether there is a text to search.
+    pub(crate) fn open_find(
+        &mut self,
+        ctx: &egui::Context,
+        pane: &EditorPane,
+        replace: bool,
+    ) -> bool {
+        if !self.searchable(pane) {
+            return false;
         }
-        self.find_origin_byte = selection.map_or(0, |(start, _)| start);
-        self.find_open = true;
-        self.find_replace_open = replace;
-        // Re-run the incremental search from the new origin even when the query is unchanged.
-        self.find_last_query.clear();
-        self.find_select_query_next_frame = true;
-        self.focus_find_next_frame = true;
-        self.find_select_pending = false;
-        self.find_focus_editor_pending = false;
+        let caret = self.selection_bytes(pane).map(|(start, _)| start);
+        let query = self.single_line_selection(pane);
+        let document = self.document_of(pane).map(|document| document.view.id);
+        let group = self.group_editor_mut(pane);
+        // The text has no caret while the bar has the keys.
+        let same_search = group.find.is_open()
+            && caret.is_none_or(|caret| caret == group.find.origin_byte)
+            && query
+                .as_ref()
+                .is_none_or(|query| *query == group.find.bar.query);
+        group.find.bar.open(ctx, query);
+        group.find.bar.replace_open |= replace;
+        group.find.just_opened = true;
+        if same_search {
+            return true;
+        }
+        group.find.document = document;
+        group.find.origin_byte = caret.unwrap_or(0);
+        group.find.select_pending = None;
+        group.find.focus_editor_pending = false;
+        self.find_from_caret(pane);
+        true
     }
 
-    /// Move to the next/previous match, wrapping around the document. While the panel is open
+    /// Makes the first match from where the caret was when Find opened the current one, without
+    /// going to it. Whether there is one.
+    fn find_from_caret(&mut self, pane: &EditorPane) -> bool {
+        let results = self.find_results(pane);
+        let group = self.group_editor_mut(pane);
+        let origin = group.find.origin_byte;
+        let mut ranges = results.ranges.iter();
+        group.find.current = ranges.position(|range| range.start >= origin).unwrap_or(0);
+        group.find.navigated = false;
+        group.find.seen = false;
+        group.find.reveal_pending = false;
+        group.find.at_bottom = false;
+        !results.ranges.is_empty()
+    }
+
+    /// The query or an option changed: goes to the first match from the caret. The caret is left
+    /// alone, so the bar keeps the keys.
+    fn find_as_typed(&mut self, pane: &EditorPane) {
+        if self.find_from_caret(pane) {
+            let group = self.group_editor_mut(pane);
+            group.find.go_to_match(group.find.current);
+        }
+    }
+
+    /// Move to the next/previous match, wrapping around the document. While the bar is open
     /// this steps through the results; otherwise (F3 / Cmd+G) it continues from the editor
     /// selection and selects the match in the editor. Returns whether anything matched.
-    pub(crate) fn find_step(&mut self, forward: bool) -> bool {
-        let results = self.find_results();
+    pub(crate) fn find_step(&mut self, pane: &EditorPane, forward: bool) -> bool {
+        let results = self.find_results(pane);
         let count = results.ranges.len();
         if count == 0 {
             return false;
         }
-        let active = self.find_active_match.min(count - 1);
-        self.find_active_match = if self.find_open && self.find_has_navigated {
+        let selection = self.selection_bytes(pane);
+        let document = self.document_of(pane).map(|document| document.view.id);
+        let group = self.group_editor_mut(pane);
+        let open = group.find.is_open();
+        let active = group.find.current.min(count - 1);
+        let next = if open && group.find.seen {
             if forward {
                 (active + 1) % count
             } else {
                 active.checked_sub(1).unwrap_or(count - 1)
             }
         } else {
-            let (start, end) = if self.find_open {
-                (self.find_origin_byte, self.find_origin_byte)
+            let (start, end) = if open {
+                (group.find.origin_byte, group.find.origin_byte)
             } else {
-                self.selection_bytes().unwrap_or((0, 0))
+                selection.unwrap_or((0, 0))
             };
             if forward {
                 results
@@ -142,412 +283,199 @@ impl EditorState {
                     .unwrap_or(count - 1)
             }
         };
-        self.find_has_navigated = true;
-        self.find_reveal_pending = true;
-        if !self.find_open {
-            self.find_select_pending = true;
-            self.find_focus_editor_pending = true;
+        group.find.go_to_match(next);
+        if !open {
+            group.find.select_pending = document;
+            group.find.focus_editor_pending = true;
         }
         true
     }
 
-    /// Close the panel, selecting the current match in the editor and returning focus to it.
-    pub(crate) fn close_find(&mut self) {
-        self.find_open = false;
-        self.find_select_pending = self.find_has_navigated;
-        self.find_focus_editor_pending = true;
+    /// Close the bar and return the focus to the editor, with the match gone to selected.
+    pub(crate) fn close_find(&mut self, pane: &EditorPane) {
+        let group = self.group_editor_mut(pane);
+        group.find.bar.close();
+        group.find.just_opened = false;
+        group.find.at_bottom = false;
+        group.find.reveal_pending = false;
+        let searched = group.find.document;
+        group.find.select_pending = searched.filter(|_| group.find.navigated);
+        group.find.focus_editor_pending = true;
     }
 
-    /// Replace the current match and move to the following one. Before any navigation this only
-    /// finds the first match, so the user sees what will be replaced (Sublime behaviour).
-    fn replace_current(&mut self) {
-        let results = self.find_results();
+    /// Replace the current match and move to the following one. Before it was seen this only
+    /// goes to it, so the user sees what will be replaced (Sublime behaviour).
+    fn replace_current(&mut self, pane: &EditorPane) {
+        let results = self.find_results(pane);
         if results.ranges.is_empty() {
             return;
         }
-        if !self.find_has_navigated {
-            self.find_step(true);
+        if !self.group_editor(pane).find.seen {
+            self.find_step(pane, true);
             return;
         }
-        let range = results.ranges[self.find_active_match.min(results.ranges.len() - 1)].clone();
-        let replacement = self.replace_query.clone();
-        let Some(document) = self.active_document_mut() else {
+        let (group, Some(document)) = self.parts_of(pane) else {
             return;
         };
-        let text = results.replacement_for(&document.content, &range, &replacement);
+        let range = results.ranges[group.find.current.min(results.ranges.len() - 1)].clone();
+        let text = results.replacement_for(&document.content, &range, &group.find.bar.replacement);
         document.content.replace_range(range.clone(), &text);
         mark_edited(document);
         // Continue after the inserted text, so a replacement containing the query is not
         // matched again.
         let resume = range.start + text.len();
-        let results = self.find_results();
-        self.find_active_match = results
-            .ranges
-            .iter()
-            .position(|next| next.start >= resume)
-            .unwrap_or(0);
-        self.find_has_navigated = !results.ranges.is_empty();
-        self.find_reveal_pending = self.find_has_navigated;
+        let results = self.find_results(pane);
+        let mut ranges = results.ranges.iter();
+        let next = ranges.position(|next| next.start >= resume).unwrap_or(0);
+        if results.ranges.is_empty() {
+            self.find_from_caret(pane);
+        } else {
+            self.group_editor_mut(pane).find.go_to_match(next);
+        }
     }
 
     /// Replace every match in one pass.
-    fn replace_all(&mut self) {
-        let results = self.find_results();
+    fn replace_all(&mut self, pane: &EditorPane) {
+        let results = self.find_results(pane);
         if results.ranges.is_empty() {
             return;
         }
-        let replacement = self.replace_query.clone();
-        let Some(document) = self.active_document_mut() else {
+        let (group, Some(document)) = self.parts_of(pane) else {
             return;
         };
         let mut replaced = String::with_capacity(document.content.len());
         let mut copied = 0;
         for range in &results.ranges {
             replaced.push_str(&document.content[copied..range.start]);
-            replaced.push_str(&results.replacement_for(&document.content, range, &replacement));
+            replaced.push_str(&results.replacement_for(
+                &document.content,
+                range,
+                &group.find.bar.replacement,
+            ));
             copied = range.end;
         }
         replaced.push_str(&document.content[copied..]);
         document.content = replaced;
         mark_edited(document);
-        self.find_active_match = 0;
-        self.find_has_navigated = false;
+        self.find_from_caret(pane);
     }
 }
 
 fn mark_edited(document: &mut crate::app::state::EditorDocument) {
     document.content_revision = document.content_revision.wrapping_add(1);
     document.dirty = document.content != document.saved_content;
-    document.layout_cache = EditorLayoutCache::default();
-    document.minimap_cache = None;
+    document.tab.layout_cache = EditorLayoutCache::default();
+    document.tab.minimap_cache = None;
+}
+
+impl EditorFind {
+    pub(crate) fn is_open(&self) -> bool {
+        self.bar.is_open()
+    }
+
+    /// Makes match `index` the current one and scrolls to it.
+    fn go_to_match(&mut self, index: usize) {
+        self.current = index;
+        self.navigated = true;
+        self.seen = true;
+        self.reveal_pending = true;
+        self.at_bottom = false;
+    }
+
+    /// Sees where the current match shows, once the bar or its Replace row opened over the text.
+    /// The text doesn't move for that: over the match, the bar goes to the bottom.
+    fn look_at_match(&mut self, view: &FindView) {
+        self.at_bottom = false;
+        let Some(found) = view.current else {
+            return;
+        };
+        // egui rounds where it puts the text to whole pixels.
+        self.seen |= view.text.expand(1.0).contains_rect(found);
+        let top = self.bar.top_area(view.pane);
+        if found.intersects(top) {
+            let bottom = top.translate(vec2(0.0, view.pane.height() - top.height()));
+            self.at_bottom = !found.intersects(bottom);
+            // In a low pane only scrolling helps.
+            self.reveal_pending |= !self.at_bottom;
+        }
+    }
 }
 
 impl OxiApp {
-    /// Height of the floating panel for its current mode.
-    pub(super) fn find_panel_height(&self) -> f32 {
-        let rows = if self.conv.editor.find_replace_open {
-            2.0
-        } else {
-            1.0
-        };
-        PANEL_MARGIN * 2.0 + rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP + 1.0
+    /// Escape with `pane`'s find bar open: closes what the bar has open, then the bar.
+    pub(crate) fn escape_find(&mut self, ctx: &egui::Context, pane: &EditorPane) {
+        let editor = &mut self.conv.editor;
+        if editor.group_editor_mut(pane).find.bar.escape(ctx) {
+            editor.close_find(pane);
+        }
     }
 
-    pub(super) fn render_find_replace(&mut self, ui: &mut Ui) {
+    /// The open find bar of `pane`'s group, over the text that was just drawn. Nothing while no
+    /// text to search shows, as before a diff has loaded.
+    pub(super) fn render_find_bar(&mut self, ctx: &egui::Context, pane: &EditorPane) {
         let editor = &mut self.conv.editor;
-        let query_changed = editor.find_query != editor.find_last_query
-            || editor.find_options != editor.find_last_options;
-        if query_changed {
-            editor.find_last_query.clone_from(&editor.find_query);
-            editor.find_last_options = editor.find_options;
-            // Incremental search: preview the first match after the origin while typing. The
-            // editor caret is left alone so the Find field keeps keyboard focus.
-            let results = editor.find_results();
-            let origin = editor.find_origin_byte;
-            editor.find_active_match = results
-                .ranges
-                .iter()
-                .position(|range| range.start >= origin)
-                .unwrap_or(0);
-            editor.find_has_navigated = !results.ranges.is_empty();
-            editor.find_reveal_pending = editor.find_has_navigated;
-            editor.find_select_pending = false;
-            editor.find_focus_editor_pending = false;
-        }
-        let results = editor.find_results();
-        let count = results.ranges.len();
-        if count > 0 {
-            editor.find_active_match = editor.find_active_match.min(count - 1);
-        }
-        let status = if editor.find_query.is_empty() {
-            None
-        } else if let Some(error) = &results.error {
-            Some((error.clone(), true))
-        } else if count == 0 {
-            // Not an error: red stays for a query that cannot be searched at all.
-            Some(("No results".to_owned(), false))
-        } else if editor.find_has_navigated {
-            Some((
-                format!("{} of {count}", editor.find_active_match + 1),
-                false,
-            ))
-        } else {
-            Some((format!("{count} found"), false))
+        let Some(view) = editor.group_editor_mut(pane).find.view.take() else {
+            return;
         };
+        let follows = editor.follows(pane);
+        let results = editor.find_results(pane);
+        let total = results.ranges.len();
+        let document = editor.document_of(pane).map(|document| document.view.id);
+        let another = editor.group_editor(pane).find.document != document;
+        if another {
+            // Another tab came to the front under the open bar.
+            let caret = editor.selection_bytes(pane).map_or(0, |(start, _)| start);
+            let group = editor.group_editor_mut(pane);
+            group.find.document = document;
+            group.find.origin_byte = caret;
+            editor.find_from_caret(pane);
+        }
+        let group = editor.group_editor_mut(pane);
+        group.find.current = group.find.current.min(total.saturating_sub(1));
+        if std::mem::take(&mut group.find.just_opened) {
+            group.find.look_at_match(&view);
+        }
+        let find = &mut group.find;
+        let replace_open = find.bar.replace_open;
+        let shown = FindBar {
+            id: egui::Id::new(("editor_find_bar", &pane.group)),
+            hint: "Find",
+            pane: view.pane,
+            count: FindCount::new(results.error.is_some(), find.current, total),
+            options: &mut FindOption::all(&mut find.options),
+            replace: true,
+            at_bottom: find.at_bottom || view.stuck_under(find.bar.top_area(view.pane)),
+        }
+        .show(ctx, &mut find.bar);
+        if !follows && find.bar.has_focus() {
+            // The keys are for the group in focus, also when that shows something without keys
+            // of its own.
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+        find.just_opened = another || find.bar.replace_open != replace_open;
 
-        let mut replace_one = false;
-        let mut replace_all = false;
-        let replace_all_modifiers = if cfg!(target_os = "macos") {
-            egui::Modifiers::MAC_CMD.plus(egui::Modifiers::ALT)
-        } else {
-            egui::Modifiers::CTRL.plus(egui::Modifiers::ALT)
-        };
-        let find_id = egui::Id::new(FIND_FIELD_ID);
-        let replace_id = egui::Id::new(REPLACE_FIELD_ID);
-        if std::mem::take(&mut editor.find_select_query_next_frame) {
-            select_all_text(ui.ctx(), find_id, &editor.find_query);
+        if shown.changed {
+            editor.find_as_typed(pane);
         }
-
-        let panel_rect = ui.max_rect();
-        ui.painter().rect_filled(panel_rect, 0.0, c_bg_elevated_2());
-        ui.painter().hline(
-            panel_rect.x_range(),
-            panel_rect.top() + 0.5,
-            egui::Stroke::new(1.0, c_border_subtle()),
-        );
-        let inner = panel_rect.shrink2(egui::vec2(10.0, PANEL_MARGIN));
-        // The replace switch is set slightly apart from the three search options.
-        let toggles_width = TOGGLE_SIZE * 4.0 + 3.0 * 2.0 + 4.0;
-        let field_left = inner.left() + toggles_width + GAP * 2.0;
-        let field_right = inner.right() - TOGGLE_SIZE - GAP - (ACTION_WIDTH + GAP) * 2.0;
-        let field_width = (field_right - field_left).max(80.0);
-        let row_rect = |row: f32| {
-            Rect::from_min_size(
-                egui::pos2(inner.left(), inner.top() + row * (ROW_HEIGHT + ROW_GAP)),
-                egui::vec2(inner.width(), ROW_HEIGHT),
-            )
-        };
-        let find_row = row_rect(0.0);
-
-        // Option toggles: [replace] [.*] [Aa] [ab], Sublime's order with the replace switch first.
-        let toggle_rect = |slot: usize| {
-            let x = find_row.left()
-                + slot as f32 * (TOGGLE_SIZE + 2.0)
-                + if slot > 0 { 4.0 } else { 0.0 };
-            Rect::from_min_size(
-                egui::pos2(x, find_row.center().y - TOGGLE_SIZE / 2.0),
-                egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
-            )
-        };
-        let (toggle_modifier, modifier_label) = if cfg!(target_os = "macos") {
-            (egui::Modifiers::MAC_CMD.plus(egui::Modifiers::ALT), "⌥⌘")
-        } else {
-            (egui::Modifiers::ALT, "Alt+")
-        };
-        let replace_icon = if editor.find_replace_open {
-            ICON_ANGLE_DOWN
-        } else {
-            ICON_CHEVRON_RIGHT
-        };
-        let replace_toggle = toggle_button(
-            ui,
-            toggle_rect(0),
-            "find_toggle_replace",
-            false,
-            ToggleLabel::Icon(replace_icon),
-        )
-        .on_hover_text(if editor.find_replace_open {
-            "Hide Replace"
-        } else {
-            "Show Replace"
-        });
-        if replace_toggle.clicked() {
-            editor.find_replace_open = !editor.find_replace_open;
-            if editor.find_replace_open {
-                ui.memory_mut(|memory| memory.request_focus(replace_id));
-            }
+        if let Some(forward) = shown.step {
+            editor.find_step(pane, forward);
         }
-        let toggles = [
-            (
-                "find_toggle_regex",
-                ToggleLabel::Text(".*"),
-                "Regular expression",
-                egui::Key::R,
-            ),
-            (
-                "find_toggle_case",
-                ToggleLabel::Text("Aa"),
-                "Case sensitive",
-                egui::Key::C,
-            ),
-            (
-                "find_toggle_word",
-                ToggleLabel::Word,
-                "Whole word",
-                egui::Key::W,
-            ),
-        ];
-        for (index, (id, label, tip, key)) in toggles.into_iter().enumerate() {
-            let flag = match index {
-                0 => &mut editor.find_options.regex,
-                1 => &mut editor.find_options.case_sensitive,
-                _ => &mut editor.find_options.whole_word,
-            };
-            let clicked = toggle_button(ui, toggle_rect(index + 1), id, *flag, label)
-                .on_hover_text(format!("{tip}  ({modifier_label}{key:?})"))
-                .clicked();
-            let shortcut = ui.input_mut(|input| input.consume_key(toggle_modifier, key));
-            if clicked || shortcut {
-                *flag = !*flag;
-            }
+        if shown.replace_all {
+            editor.replace_all(pane);
+        } else if shown.replace {
+            editor.replace_current(pane);
         }
-
-        // Query field with the match count drawn inside its right edge.
-        let field_rect = Rect::from_min_size(
-            egui::pos2(field_left, find_row.top()),
-            egui::vec2(field_width, ROW_HEIGHT),
-        );
-        let status_width = status.as_ref().map_or(0.0, |(text, _)| {
-            ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(text.clone(), FontId::proportional(FS_SMALL), c_text_muted())
-                    .size()
-                    .x
-            }) + 12.0
-        });
-        let find_response = query_field(
-            ui,
-            field_rect,
-            find_id,
-            &mut editor.find_query,
-            "Find",
-            status_width,
-            status.as_ref().is_some_and(|(_, error)| *error),
-        );
-        if let Some((text, error)) = &status {
-            ui.painter().text(
-                egui::pos2(field_rect.right() - 8.0, field_rect.center().y),
-                Align2::RIGHT_CENTER,
-                text,
-                FontId::proportional(FS_SMALL),
-                if *error { c_error_fg() } else { c_text_faint() },
-            );
+        if shown.close {
+            editor.close_find(pane);
         }
-        if std::mem::take(&mut editor.focus_find_next_frame) {
-            find_response.request_focus();
+        let group = editor.group_editor(pane);
+        if group.find.reveal_pending || group.find.just_opened || shown.replace_all || shown.close {
+            // The text is drawn before the bar.
+            ctx.request_repaint();
         }
-        // Next / previous as arrows (Enter / Shift+Enter), dimmed while nothing matches.
-        let mut action_x = field_rect.right() + GAP;
-        let mut step_button = |ui: &mut Ui, id: &str, icon: &'static str, tip: &str| {
-            let rect = Rect::from_min_size(
-                egui::pos2(action_x, find_row.center().y - TOGGLE_SIZE / 2.0),
-                egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
-            );
-            action_x += TOGGLE_SIZE + 2.0;
-            ui.add_enabled_ui(count > 0, |ui| {
-                toggle_button(ui, rect, id, false, ToggleLabel::Icon(icon))
-            })
-            .inner
-            .on_hover_text(tip)
-            .on_disabled_hover_text("No matches")
-            .clicked()
-                && count > 0
-        };
-        let mut previous = step_button(
-            ui,
-            "find_prev",
-            ICON_ARROW_UP,
-            "Previous match  (Shift+Enter)",
-        );
-        let mut next = step_button(ui, "find_next", ICON_ARROW_DOWN, "Next match  (Enter)");
-        let close_rect = Rect::from_min_size(
-            egui::pos2(
-                inner.right() - TOGGLE_SIZE,
-                find_row.center().y - TOGGLE_SIZE / 2.0,
-            ),
-            egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
-        );
-        let close = toggle_button(
-            ui,
-            close_rect,
-            "find_close",
-            false,
-            ToggleLabel::Icon(ICON_CLOSE),
-        )
-        .on_hover_text("Close  (Esc)")
-        .clicked();
-
-        // A single-line TextEdit gives up focus when Enter is pressed, so `lost_focus` must be
-        // checked as well; `has_focus` alone misses the frame carrying Enter.
-        let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let enter_in =
-            |response: &Response| (response.has_focus() || response.lost_focus()) && enter_pressed;
-        if enter_in(&find_response) {
-            if ui.input(|input| input.modifiers.shift) {
-                previous = true;
-            } else {
-                next = true;
-            }
-            editor.focus_find_next_frame = true;
-        }
-        let tab_pressed = ui.input(|input| input.key_pressed(egui::Key::Tab));
-
-        if editor.find_replace_open {
-            let replace_row = row_rect(1.0);
-            let field_rect = Rect::from_min_size(
-                egui::pos2(field_left, replace_row.top()),
-                egui::vec2(field_width, ROW_HEIGHT),
-            );
-            let replace_response = query_field(
-                ui,
-                field_rect,
-                replace_id,
-                &mut editor.replace_query,
-                "Replace",
-                0.0,
-                false,
-            );
-            let mut action_x = field_rect.right() + GAP;
-            for (label, action) in [
-                ("Replace", &mut replace_one),
-                ("Replace all", &mut replace_all),
-            ] {
-                let rect = Rect::from_min_size(
-                    egui::pos2(action_x, replace_row.top()),
-                    egui::vec2(ACTION_WIDTH, ROW_HEIGHT),
-                );
-                action_x += ACTION_WIDTH + GAP;
-                let tip = if label == "Replace" {
-                    "Replace the current match and find the next  (Enter)"
-                } else if cfg!(target_os = "macos") {
-                    "Replace every match  (⌥⌘Enter)"
-                } else {
-                    "Replace every match  (Ctrl+Alt+Enter)"
-                };
-                let enabled = count > 0;
-                *action = ui
-                    .put(rect, |ui: &mut Ui| {
-                        ui.add_enabled(enabled, action_button(label, rect))
-                    })
-                    .on_hover_text(tip)
-                    .on_disabled_hover_text("No matches")
-                    .clicked()
-                    && enabled;
-            }
-            if enter_in(&replace_response) {
-                if ui.input(|input| input.modifiers.matches_exact(replace_all_modifiers)) {
-                    replace_all = true;
-                } else {
-                    replace_one = true;
-                }
-                replace_response.request_focus();
-            }
-            // Tab / Shift+Tab hop between the two fields instead of walking every button.
-            if tab_pressed && find_response.lost_focus() {
-                replace_response.request_focus();
-            } else if tab_pressed && replace_response.lost_focus() {
-                find_response.request_focus();
-            }
-        } else if tab_pressed && find_response.lost_focus() {
-            find_response.request_focus();
-        }
-
-        if next || previous {
-            editor.find_step(next);
-        }
-        if replace_all {
-            editor.replace_all();
-        } else if replace_one {
-            editor.replace_current();
-        }
-        if close {
-            editor.close_find();
-        }
-        if (replace_all || replace_one)
-            && let Some(index) = self.conv.editor.active
-            && self
-                .conv
-                .editor
+        if (shown.replace_all || shown.replace)
+            && let Some(index) = pane.document
+            && editor
                 .documents
                 .get(index)
                 .is_some_and(|document| document.is_scratchpad)
@@ -555,130 +483,4 @@ impl OxiApp {
             self.autosave_scratchpad(index);
         }
     }
-}
-
-pub(super) enum ToggleLabel {
-    Text(&'static str),
-    Icon(&'static str),
-    /// "ab" with a bracket underneath, the usual whole-word glyph.
-    Word,
-}
-
-/// Small square toggle: accent-tinted when on, a hover fill otherwise.
-pub(super) fn toggle_button(
-    ui: &mut Ui,
-    rect: Rect,
-    id: &str,
-    on: bool,
-    label: ToggleLabel,
-) -> Response {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    let painter = ui.painter();
-    if on {
-        painter.rect(
-            rect,
-            4.0,
-            c_pill_selected_bg(),
-            egui::Stroke::new(1.0, c_pill_selected_border()),
-            egui::StrokeKind::Inside,
-        );
-    } else if response.hovered() {
-        painter.rect_filled(rect, 4.0, c_row_hover());
-    }
-    let color = if !ui.is_enabled() {
-        c_text_faint()
-    } else if on || response.hovered() {
-        c_text()
-    } else {
-        c_text_muted()
-    };
-    let center = rect.center();
-    match label {
-        ToggleLabel::Text(text) => {
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                text,
-                FontId::monospace(FS_SMALL),
-                color,
-            );
-        }
-        ToggleLabel::Icon(icon) => {
-            crate::ui::chrome::paint_icon_glyph(painter, center, icon, FS_TINY, color);
-        }
-        ToggleLabel::Word => {
-            let text_center = center - egui::vec2(0.0, 3.0);
-            painter.text(
-                text_center,
-                Align2::CENTER_CENTER,
-                "ab",
-                FontId::monospace(FS_SMALL),
-                color,
-            );
-            let y = center.y + 7.0;
-            let stroke = egui::Stroke::new(1.0, color);
-            painter.line_segment(
-                [egui::pos2(center.x - 7.0, y), egui::pos2(center.x + 7.0, y)],
-                stroke,
-            );
-            for x in [center.x - 7.0, center.x + 7.0] {
-                painter.line_segment([egui::pos2(x, y - 2.5), egui::pos2(x, y)], stroke);
-            }
-        }
-    }
-    response
-}
-
-/// Single-line field at `rect`; `reserve_right` keeps typed text clear of the match count.
-pub(super) fn query_field(
-    ui: &mut Ui,
-    rect: Rect,
-    id: egui::Id,
-    text: &mut String,
-    hint: &str,
-    reserve_right: f32,
-    error: bool,
-) -> Response {
-    let response = ui.put(
-        rect,
-        TextEdit::singleline(text)
-            .id(id)
-            .font(FontId::monospace(FS_SMALL))
-            .vertical_align(egui::Align::Center)
-            .margin(Margin {
-                left: 8,
-                right: (8.0 + reserve_right) as i8,
-                top: 2,
-                bottom: 2,
-            })
-            .hint_text(hint)
-            .min_size(rect.size()),
-    );
-    if error {
-        ui.painter().rect_stroke(
-            rect,
-            ui.visuals().widgets.inactive.corner_radius,
-            egui::Stroke::new(1.0, c_error_stroke()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    response
-}
-
-fn select_all_text(ctx: &egui::Context, id: egui::Id, text: &str) {
-    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        )));
-    state.store(ctx, id);
-}
-
-/// Fixed-size action button; the label never wraps, even when the window is narrow.
-fn action_button(label: &str, rect: Rect) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(label).size(FS_SMALL))
-        .wrap_mode(egui::TextWrapMode::Truncate)
-        .min_size(rect.size())
 }

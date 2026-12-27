@@ -129,7 +129,8 @@
 		opacity: 0;
 		transition: opacity 0.15s;
 	}
-	.user:hover .actions {
+	.user:hover .actions,
+	.actions:focus-within {
 		opacity: 1;
 	}
 	.summary {

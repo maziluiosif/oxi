@@ -118,7 +118,7 @@ impl OxiApp {
             .extension()
             .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let Some(git_base) = diff.source.git_base() else {
@@ -164,17 +164,14 @@ impl OxiApp {
         state.loading = Some(rx);
     }
 
-    /// The active image document in diff mode: toolbar, then both versions.
-    pub(super) fn render_image_diff(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
-            return;
-        };
+    /// Image document `index` in diff mode: toolbar, then both versions.
+    pub(super) fn render_image_diff(&mut self, ui: &mut Ui, index: usize) {
         let ctx = ui.ctx().clone();
         self.poll_image_diff(index, &ctx);
         let document = &mut self.conv.editor.documents[index];
         super::media_view::reload_if_changed(&ctx, document);
         let path = document.path.clone();
-        let Some(diff) = document.diff.as_ref() else {
+        let Some(diff) = document.tab.diff.as_ref() else {
             return;
         };
         let state = &diff.images;
@@ -448,7 +445,7 @@ fn swipe_view(ui: &mut Ui, body: Rect, old: &Shown<'_>, new: &Shown<'_>, path: &
         return;
     };
 
-    let split_id = egui::Id::new(("oxi_image_diff_split", path));
+    let split_id = ui.id().with(("oxi_image_diff_split", path));
     let mut fraction = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(split_id))

@@ -245,7 +245,8 @@
 		transition: opacity 0.12s;
 		font-family: var(--font-ui);
 	}
-	tr:hover .block-actions {
+	tr:hover .block-actions,
+	.block-actions:focus-within {
 		opacity: 1;
 	}
 	.block-actions button {

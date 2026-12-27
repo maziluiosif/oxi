@@ -1,5 +1,5 @@
 //! Files the user attaches to a prompt, from the composer's attach button or dropped on the
-//! window.
+//! window. Add to Chat (`add_to_chat`) follows the same rules.
 //!
 //! - Images go along as images (the model sees them when it supports vision). Non-web formats
 //!   like BMP, TIFF, ICO, or HEIC/HEIF (on macOS) are converted to PNG automatically.
@@ -8,6 +8,8 @@
 //! - Other text files inside the workspace become an `@path` mention, which the agent resolves
 //!   itself; outside it (or in an SSH workspace, where local paths mean nothing) their text is
 //!   attached.
+//! - Dropped on a chat's pane, on its composer or its transcript, files go to that chat, which
+//!   becomes the current one.
 //! - Dropped directly onto an open editor pane (and not the composer), workspace files and
 //!   previewable documents/media open in a tab instead.
 //!
@@ -20,14 +22,14 @@ use eframe::egui::{self, CornerRadius};
 
 use crate::model::UserAttachment;
 use crate::theme::{
-    FS_SMALL, MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES, RADIUS_PANEL, c_accent,
-    c_bg_elevated, c_text_strong,
+    FS_SMALL, MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES, MAX_TEXT_ATTACHMENT_BYTES,
+    RADIUS_PANEL, c_accent, c_bg_elevated, c_text_strong,
 };
 
-use super::OxiApp;
+use super::add_to_chat::{ChatContent, ChatText};
+use super::layout::GroupId;
+use super::{OxiApp, SessionKey};
 
-/// Text files attached as text up to this size.
-const MAX_TEXT_BYTES: u64 = 512 * 1024;
 /// Documents read for their text up to this size.
 const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 /// Extracted document text kept per attachment.
@@ -65,8 +67,23 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// Whether text of `len` bytes can be attached; `Err` says why not, calling it `name`.
+pub(super) fn check_text_size(name: &str, len: u64) -> Result<(), String> {
+    if len > MAX_TEXT_ATTACHMENT_BYTES as u64 {
+        return Err(too_large_as_text(name));
+    }
+    Ok(())
+}
+
+pub(super) fn too_large_as_text(name: &str) -> String {
+    format!(
+        "{name} is too large to attach as text (up to {} KB).",
+        MAX_TEXT_ATTACHMENT_BYTES / 1024
+    )
+}
+
 /// What became of one file.
-enum Outcome {
+pub(super) enum Outcome {
     Attached,
     Mentioned,
     Opened,
@@ -97,9 +114,9 @@ impl OxiApp {
                 let zoom = ctx.zoom_factor().max(0.1);
                 for drop in native_drops {
                     let drop_pos = egui::pos2(drop.window_pos.x / zoom, drop.window_pos.y / zoom);
-                    let into_editor = self.drop_targets_editor(ctx, Some(drop_pos));
                     let mut raw_attached = false;
                     let mut refused = Vec::new();
+                    self.focus_chat_at(Some(drop_pos));
                     for (name, bytes) in drop.raw_images {
                         match self.attach_image_bytes(&name, bytes) {
                             Outcome::Attached => raw_attached = true,
@@ -108,16 +125,16 @@ impl OxiApp {
                         }
                     }
                     if raw_attached {
-                        self.conv.composer.focus_next_frame = true;
+                        self.conv.composers.focus_next_frame = true;
                         if refused.is_empty() {
-                            self.conv.composer.notice = None;
+                            self.current_composer_mut().notice = None;
                         }
                     }
                     if !refused.is_empty() {
                         self.notify_composer(refused.join(" "));
                     }
                     if !drop.paths.is_empty() {
-                        self.attach_paths(drop.paths, into_editor);
+                        self.drop_paths(ctx, drop.paths, Some(drop_pos));
                     }
                 }
                 true
@@ -130,6 +147,8 @@ impl OxiApp {
         if dropped.is_empty() || handled_native {
             return;
         }
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+        self.focus_chat_at(pointer_pos);
         let mut paths = Vec::new();
         let mut raw_attached = false;
         for file in dropped {
@@ -145,14 +164,34 @@ impl OxiApp {
             }
         }
         if raw_attached {
-            self.conv.composer.focus_next_frame = true;
-            self.conv.composer.notice = None;
+            self.conv.composers.focus_next_frame = true;
+            self.current_composer_mut().notice = None;
         }
         if !paths.is_empty() {
-            let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
-            let into_editor = self.drop_targets_editor(ctx, pointer_pos);
-            self.attach_paths(paths, into_editor);
+            self.drop_paths(ctx, paths, pointer_pos);
         }
+    }
+
+    /// The chat whose pane is at `pos`, which takes what is dropped there.
+    fn drop_chat(&self, pos: Option<egui::Pos2>) -> Option<SessionKey> {
+        let pos = pos.filter(|_| !self.conv.settings_page.open)?;
+        self.chat_at(pos)
+    }
+
+    fn focus_chat_at(&mut self, pos: Option<egui::Pos2>) {
+        if let Some(chat) = self.drop_chat(pos) {
+            self.focus_chat(chat);
+        }
+    }
+
+    /// Files dropped at `pos`: an editor there opens them in its group, else they go to the
+    /// current chat, which is the one there if there is one ([`Self::focus_chat_at`]).
+    fn drop_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pos: Option<egui::Pos2>) {
+        let into_editor = self.drop_targets_editor(ctx, pos);
+        if into_editor && let Some((group, _)) = self.editor_at(ctx, pos) {
+            self.focus_group(group);
+        }
+        self.attach_paths(paths, into_editor);
     }
 
     /// Paint a clear drop-target highlight over the composer (or editor pane) while dragging files
@@ -167,9 +206,10 @@ impl OxiApp {
         };
         let into_editor = self.drop_targets_editor(ctx, pos);
         let target_rect = if into_editor {
-            self.current_editor_rect(ctx)
+            self.editor_at(ctx, pos).map(|(_, rect)| rect)
         } else {
-            self.conv.composer.last_card_rect
+            let chat = self.drop_chat(pos).unwrap_or(self.active_session_key());
+            self.composer(chat).last_card_rect
         };
         let Some(rect) = target_rect else {
             return;
@@ -238,33 +278,41 @@ impl OxiApp {
         None
     }
 
-    fn current_editor_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+    /// The editor on screen at `pos` and its group; without a position, the one commands act on.
+    /// Not one showing Git's patch or a file that did not open.
+    fn editor_at(
+        &self,
+        ctx: &egui::Context,
+        pos: Option<egui::Pos2>,
+    ) -> Option<(GroupId, egui::Rect)> {
         let frame_nr = ctx.cumulative_frame_nr();
         self.conv
             .editor
-            .editor_area
-            .filter(|(nr, _)| frame_nr.saturating_sub(*nr) <= 1)
-            .map(|(_, rect)| rect)
+            .drawn_editors(frame_nr)
+            .filter(|(group, _)| {
+                let pane = self.editor_pane(*group);
+                pane.is_some_and(|pane| pane.document.is_some())
+            })
+            .find(|(_, rect)| pos.is_none_or(|pos| rect.contains(pos)))
     }
 
     /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
     fn drop_targets_editor(&self, ctx: &egui::Context, drop_pos: Option<egui::Pos2>) -> bool {
-        if self.conv.editor.active.is_none() {
+        if self.drop_chat(drop_pos).is_some() {
             return false;
         }
-        let composer_rect = self.conv.composer.last_card_rect;
-        let editor_rect = self.current_editor_rect(ctx);
+        let composer_rect = self.current_composer().last_card_rect;
         match drop_pos {
             Some(pos) => {
                 // Dropping over the composer ALWAYS attaches to the prompt, even in split view.
                 if composer_rect.is_some_and(|r| r.expand(12.0).contains(pos)) {
                     return false;
                 }
-                editor_rect.is_some_and(|r| r.contains(pos))
+                self.editor_at(ctx, Some(pos)).is_some()
             }
             // Without coordinates (some Windows/Linux drags), only open in the editor when the
             // composer is not visible on screen (fullscreen editor, not split with chat).
-            None => composer_rect.is_none(),
+            None => composer_rect.is_none() && self.conv.editor.active.is_some(),
         }
     }
 
@@ -279,9 +327,9 @@ impl OxiApp {
             }
         }
         if any_attached {
-            self.conv.composer.focus_next_frame = true;
+            self.conv.composers.focus_next_frame = true;
             if refused.is_empty() {
-                self.conv.composer.notice = None;
+                self.current_composer_mut().notice = None;
             }
         }
         if !refused.is_empty() {
@@ -290,68 +338,125 @@ impl OxiApp {
     }
 
     fn attach_path(&mut self, path: &Path, into_editor: bool) -> Outcome {
-        let name = file_name(path);
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Outcome::Refused(format!("Can't read {name}."));
-        };
-        let wi = self.conv.active_workspace;
-        let remote = self.is_remote_workspace(wi);
-        let root = PathBuf::from(self.active_workspace().root_path.trim());
-        let inside = !remote
-            && std::fs::canonicalize(path)
-                .ok()
-                .zip(std::fs::canonicalize(&root).ok())
-                .is_some_and(|(p, r)| p.starts_with(r));
-        let relative = || {
-            std::fs::canonicalize(path)
-                .ok()
-                .zip(std::fs::canonicalize(&root).ok())
-                .and_then(|(p, r)| p.strip_prefix(r).ok().map(Path::to_path_buf))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-        };
-
-        if meta.is_dir() {
-            return match relative().filter(|r| inside && !r.is_empty() && !r.contains(' ')) {
-                Some(rel) => {
-                    self.insert_mention(&rel);
-                    Outcome::Mentioned
-                }
-                None => Outcome::Refused(format!(
-                    "{name} is a folder outside this project; attach its files instead."
-                )),
-            };
+        if self.no_project_open() {
+            return Outcome::Refused("Open a folder to attach files.".into());
         }
-
         // Dropping onto an open editor pane opens viewable files directly in an Oxi tab.
-        if into_editor {
-            if inside {
+        if into_editor
+            && let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_dir()
+        {
+            if self.path_in_worktree(path).is_some() {
                 self.open_editor_file(path.to_path_buf());
                 return Outcome::Opened;
             }
             if super::file_explorer::MediaKind::from_path(path).is_some()
-                || (meta.len() <= MAX_TEXT_BYTES * 4 && looks_like_text(path))
+                || (meta.len() <= MAX_TEXT_ATTACHMENT_BYTES as u64 * 4 && looks_like_text(path))
             {
                 self.open_external_preview_file(path.to_path_buf(), None);
                 return Outcome::Opened;
             }
         }
+        match self.path_content(path) {
+            Ok(content) => self.attach_content(content),
+            Err(why) => Outcome::Refused(why),
+        }
+    }
+
+    /// Adds `content` to the composer, after what it has.
+    pub(super) fn attach_content(&mut self, content: ChatContent) -> Outcome {
+        match content {
+            ChatContent::Text(text) => self.attach_text(text),
+            ChatContent::Image { name, bytes, about } => {
+                let outcome = self.attach_image_bytes(&name, bytes);
+                if matches!(outcome, Outcome::Refused(_)) {
+                    return outcome;
+                }
+                if let Some(about) = about {
+                    self.attach_text(about);
+                }
+            }
+            ChatContent::Path(path) => {
+                self.insert_mention(&path);
+                return Outcome::Mentioned;
+            }
+        }
+        Outcome::Attached
+    }
+
+    fn attach_text(&mut self, ChatText { name, text }: ChatText) {
+        self.current_composer_mut()
+            .pending_texts
+            .push(UserAttachment::Text { name, text });
+    }
+
+    /// `path` from the active worktree's root, with `/` separators; empty for the root itself.
+    /// `None` outside it, and for a local path in an SSH worktree, where it means nothing.
+    fn path_in_worktree(&self, path: &Path) -> Option<String> {
+        let root = Path::new(self.active_workspace().root_path.trim());
+        if crate::vfs::is_remote(path) != crate::vfs::is_remote(root) {
+            return None;
+        }
+        let path = crate::vfs::canonicalize(path).ok()?;
+        let root = crate::vfs::canonicalize(root).ok()?;
+        let relative = path.strip_prefix(root).ok()?;
+        Some(relative.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// What a chat gets for the file or folder at `path`, as it is now: a mention where one
+    /// works, else the image or text in it. `Err` says why it can't be attached. The limits of
+    /// a message are the chat's and are checked by [`OxiApp::attach_content`].
+    pub(super) fn path_content(&self, path: &Path) -> Result<ChatContent, String> {
+        let name = file_name(path);
+        let relative = self.path_in_worktree(path).filter(|rel| !rel.is_empty());
+        let spaced = relative.as_ref().is_some_and(|rel| rel.contains(' '));
+        let mention = relative.filter(|_| !spaced);
+        // A server's file: nothing on this disk says what it is.
+        if crate::vfs::is_remote(path) {
+            return match mention {
+                Some(rel) => Ok(ChatContent::Path(rel)),
+                None if spaced => Err(format!(
+                    "{name} has a space in its path, so it can't be mentioned; only an open file can be added as text."
+                )),
+                None => Err(format!("{name} is outside this project.")),
+            };
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Err(format!("Can't read {name}."));
+        };
+
+        if meta.is_dir() {
+            return match mention {
+                Some(rel) => Ok(ChatContent::Path(rel)),
+                None if spaced => Err(format!(
+                    "{name} has a space in its path, so it can't be mentioned; attach its files instead."
+                )),
+                None => Err(format!(
+                    "{name} is a folder outside this project; attach its files instead."
+                )),
+            };
+        }
 
         if image_mime(path).is_some() {
             if meta.len() > MAX_IMAGE_ATTACHMENT_BYTES as u64 {
-                return Outcome::Refused(format!(
+                return Err(format!(
                     "{name} is too large (images up to {} MB).",
                     MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
                 ));
             }
             return match std::fs::read(path) {
-                Ok(bytes) => self.attach_image_bytes(&name, bytes),
-                Err(e) => Outcome::Refused(format!("Can't read {name}: {e}.")),
+                Ok(bytes) => Ok(ChatContent::Image {
+                    name,
+                    bytes,
+                    about: None,
+                }),
+                Err(e) => Err(format!("Can't read {name}: {e}.")),
             };
         }
 
         if is_document(path) {
             if meta.len() > MAX_DOCUMENT_BYTES {
-                return Outcome::Refused(format!("{name} is too large to read."));
+                return Err(format!("{name} is too large to read."));
             }
             let text = std::fs::read(path)
                 .ok()
@@ -364,50 +469,40 @@ impl OxiApp {
                     } else {
                         text
                     };
-                    self.conv
-                        .composer
-                        .pending_texts
-                        .push(UserAttachment::Text { name, text });
-                    Outcome::Attached
+                    Ok(ChatContent::Text(ChatText { name, text }))
                 }
-                None => Outcome::Refused(format!(
+                None => Err(format!(
                     "No text found in {name} (a scanned PDF needs OCR first)."
                 )),
             };
         }
 
         // Anything else must be text to be of use.
-        if inside {
-            let rel = relative().unwrap_or_default();
-            if !rel.is_empty() && !rel.contains(' ') && looks_like_text(path) {
-                self.insert_mention(&rel);
-                return Outcome::Mentioned;
-            }
+        if let Some(rel) = mention
+            && looks_like_text(path)
+        {
+            return Ok(ChatContent::Path(rel));
         }
-        if meta.len() > MAX_TEXT_BYTES {
-            return Outcome::Refused(format!(
-                "{name} is too large to attach as text (up to {} KB).",
-                MAX_TEXT_BYTES / 1024
-            ));
-        }
+        check_text_size(&name, meta.len())?;
         match std::fs::read(path).map(String::from_utf8) {
             Ok(Ok(text)) => {
                 let lang = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                self.conv.composer.pending_texts.push(UserAttachment::Text {
-                    name,
-                    text: format!("```{lang}\n{}\n```", text.trim_end_matches('\n')),
-                });
-                Outcome::Attached
+                ChatText::fenced(name, lang, &text).map(ChatContent::Text)
             }
-            Ok(Err(_)) => Outcome::Refused(format!(
+            Ok(Err(_)) => Err(format!(
                 "{name} isn't text, an image or a document, so it can't be attached."
             )),
-            Err(e) => Outcome::Refused(format!("Can't read {name}: {e}.")),
+            Err(e) => Err(format!("Can't read {name}: {e}.")),
         }
     }
 
-    fn attach_image_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Outcome {
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
+    /// Attaches an image to the composer, within the limits of a message. `name` is what a
+    /// refusal calls it.
+    pub(super) fn attach_image_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Outcome {
+        if self.no_project_open() {
+            return Outcome::Refused("Open a folder to attach files.".into());
+        }
+        if self.current_composer().pending_images.len() >= MAX_PENDING_IMAGES {
             return Outcome::Refused(format!("At most {MAX_PENDING_IMAGES} images per message."));
         }
         if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
@@ -457,17 +552,16 @@ impl OxiApp {
                 ("image/png", png)
             }
         };
-        self.conv
-            .composer
+        self.current_composer_mut()
             .pending_images
             .push((mime.to_string(), final_bytes));
         Outcome::Attached
     }
 
     /// Put `@rel ` into the draft (with a space before it when needed).
-    fn insert_mention(&mut self, rel: &str) {
+    pub(super) fn insert_mention(&mut self, rel: &str) {
         let mention = format!("@{rel}");
-        let input = &mut self.conv.composer.input;
+        let input = &mut self.current_composer_mut().input;
         if input.split_whitespace().any(|w| w == mention) {
             return;
         }
@@ -547,6 +641,7 @@ mod tests {
 
     #[test]
     fn drop_routing_prefers_composer_over_split_editor() {
+        crate::app_dirs::isolate_config_dir("dnd-route");
         let ctx = egui::Context::default();
         let mut app = OxiApp::new();
         let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-dnd-route", "d");
@@ -560,8 +655,8 @@ mod tests {
             egui::Rect::from_min_max(egui::pos2(20.0, 400.0), egui::pos2(420.0, 520.0));
         let editor_rect =
             egui::Rect::from_min_max(egui::pos2(440.0, 0.0), egui::pos2(900.0, 600.0));
-        app.conv.composer.last_card_rect = Some(composer_rect);
-        app.conv.editor.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
+        app.current_composer_mut().last_card_rect = Some(composer_rect);
+        app.conv.editor.followed.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
 
         // Dropping onto the Composer attaches rather than opening in the editor.
         assert!(!app.drop_targets_editor(&ctx, Some(composer_rect.center())));
@@ -570,9 +665,49 @@ mod tests {
         // Without coordinates, when the composer is visible (split view), default to attaching.
         assert!(!app.drop_targets_editor(&ctx, None));
         // When the composer is hidden (fullscreen editor), default to opening in the editor.
-        app.conv.composer.last_card_rect = None;
+        app.current_composer_mut().last_card_rect = None;
         assert!(app.drop_targets_editor(&ctx, None));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropped_files_are_mentioned_attached_or_refused() {
+        use crate::app::add_to_chat::tests::{Folder, app, attached};
+
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        let readme = elsewhere.0.join("README.md");
+        std::fs::write(&readme, "Run it:\n```sh\nmake\n```\n").unwrap();
+        let binary = folder.0.join("data.bin");
+        std::fs::write(&binary, [0u8, 1, 2, 3, 255]).unwrap();
+        let mut app = app(&folder);
+
+        let files = vec![
+            folder.0.join("a.rs"),
+            readme,
+            binary,
+            elsewhere.0.clone(),
+            folder.0.join("gone.rs"),
+        ];
+        app.attach_paths(files, false);
+
+        assert_eq!(app.current_composer().input, "@a.rs ");
+        assert_eq!(attached(&app), ["README.md"]);
+        let UserAttachment::Text { text, .. } = &app.current_composer().pending_texts[0] else {
+            unreachable!("attached() checks this");
+        };
+        // The code block inside doesn't end the fence.
+        assert_eq!(text, "````md\nRun it:\n```sh\nmake\n```\n````");
+        let (notice, _) = app.current_composer().notice.as_ref().unwrap();
+        let outside = file_name(&elsewhere.0);
+        assert_eq!(
+            *notice,
+            format!(
+                "data.bin isn't text, an image or a document, so it can't be attached. \
+                 {outside} is a folder outside this project; attach its files instead. \
+                 Can't read gone.rs."
+            )
+        );
     }
 }

@@ -5,6 +5,7 @@
 //! (see [`crate::git::pull_request`]) on a background thread, again every minute (more often
 //! while checks run) and whenever the branch changes.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -179,22 +180,21 @@ impl OxiApp {
         }
     }
 
-    /// Show the right sidebar's Git Compare tab: the branch's changes against its base.
+    /// Show Source Control's Compare tab: the branch's changes against its base.
     fn review_branch_changes(&mut self) {
-        self.conv.git_ui.open = true;
-        self.conv.git_ui.mode = super::state::RightSidebarMode::Git;
         self.conv.git_ui.tab = super::git_panel::GitTab::Compare;
+        self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
     }
 
     /// Put `text` in the composer (ahead of a draft) and focus it.
     fn compose(&mut self, text: String) {
-        let draft = self.conv.composer.input.trim().to_owned();
-        self.conv.composer.input = if draft.is_empty() {
+        let draft = self.current_composer().input.trim().to_owned();
+        self.current_composer_mut().input = if draft.is_empty() {
             text
         } else {
             format!("{text}\n\n{draft}")
         };
-        self.conv.composer.focus_next_frame = true;
+        self.conv.composers.focus_next_frame = true;
     }
 
     /// The status bar's pull request pill, when the branch has one.
@@ -556,7 +556,7 @@ impl OxiApp {
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                                 crate::ui::chrome::settings_text_area(
                                     ui,
                                     &mut dialog.new.body,

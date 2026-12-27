@@ -391,6 +391,10 @@ mod tests {
         let messages = transcript(&[chunk("user_message_chunk", &text)]);
         assert_eq!(messages[0].text, "Repair the sidebar");
         assert_eq!(import_title(&text), Some("Repair the sidebar"));
+        // As chats started before browser tabs replaced the panel have it.
+        let old = "Whenever a browser is needed, use oxi's integrated Browser panel via oxi's";
+        let text = format!("<oxi_browser>\n{old} tools.\n</oxi_browser>\n\nRepair the sidebar");
+        assert_eq!(import_title(&text), Some("Repair the sidebar"));
         assert_eq!(import_title("<project_rules>"), None);
         let incomplete = &format!("<project_rules>\n{RULES_INTRO}\nexample");
         assert_eq!(without_oxi_preamble(incomplete), incomplete);

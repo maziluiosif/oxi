@@ -16,6 +16,7 @@ use crate::theme::*;
 use crate::ui::chrome::{setting_item, setting_row, settings_section, settings_section_title};
 
 use super::super::OxiApp;
+use super::super::layout::persist;
 use super::super::state::SettingsTab;
 
 /// Files younger than this are never cleaned: a running agent may be writing them right now.
@@ -30,6 +31,7 @@ enum Item {
     Evidence,
     Images,
     WorkTrees,
+    WorkspaceState,
     Logs,
     Cache,
 }
@@ -60,6 +62,10 @@ struct StorageState {
 
 type Shared = Arc<Mutex<StorageState>>;
 
+/// The roots of the workspaces in oxi: their unsaved buffers are kept when the workspace state
+/// is cleared.
+type Roots = Arc<Vec<PathBuf>>;
+
 fn shared(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Shared>(egui::Id::new("settings_storage"))
@@ -68,7 +74,7 @@ fn shared(ctx: &egui::Context) -> Shared {
 }
 
 /// Measure in the background; `clean` first removes what that row offers to free.
-fn start(ctx: &egui::Context, state: &Shared, clean: Option<Item>) {
+fn start(ctx: &egui::Context, state: &Shared, clean: Option<Item>, roots: Roots) {
     {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         if s.running {
@@ -85,10 +91,10 @@ fn start(ctx: &egui::Context, state: &Shared, clean: Option<Item>) {
         .name("oxi-storage".into())
         .spawn(move || {
             let note = clean.map(|item| {
-                let freed = clean_up(item);
+                let freed = clean_up(item, &roots);
                 format!("Freed {}.", fmt_bytes(freed))
             });
-            let result = scan();
+            let result = scan(&roots);
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.scan = Some(result);
             s.running = false;
@@ -208,9 +214,22 @@ fn remove(path: &Path) -> bool {
     }
 }
 
+/// What clearing the workspace state deletes, with the size of each: see
+/// [`persist::clearable_workspace_state`].
+fn clearable_workspace_state(roots: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    persist::clearable_workspace_state(&crate::app_dirs::data_dir(), roots)
+        .into_iter()
+        .map(|path| {
+            let bytes = crate::fsutil::dir_size(&path);
+            (path, bytes)
+        })
+        .collect()
+}
+
 /// Free what `item`'s row offers. Returns the bytes freed.
-fn clean_up(item: Item) -> u64 {
+fn clean_up(item: Item, roots: &[PathBuf]) -> u64 {
     match item {
+        Item::WorkspaceState => remove_all(clearable_workspace_state(roots)),
         Item::Adapters => crate::agent::acp::remove_dormant_adapters(),
         Item::Evidence => remove_all(unreferenced(&evidence_dir(), "evidence")),
         Item::Images => remove_all(unreferenced(&images_dir(), "images")),
@@ -264,7 +283,7 @@ fn adapter_name(package: &str) -> &str {
     }
 }
 
-fn scan() -> Scan {
+fn scan(roots: &[PathBuf]) -> Scan {
     let data = crate::app_dirs::data_dir();
     let mut rows = Vec::new();
 
@@ -352,6 +371,18 @@ fn scan() -> Scan {
             .to_string(),
     });
 
+    rows.push(Row {
+        item: Item::WorkspaceState,
+        bytes: crate::fsutil::dir_size(&persist::workspace_state_root(&data)),
+        reclaimable: clearable_workspace_state(roots)
+            .iter()
+            .map(|(_, b)| b)
+            .sum(),
+        detail: "Terminal scrollback and unsaved buffers that tabs bring back after a restart. \
+                 Clearing keeps the unsaved buffers of the projects and work trees in the sidebar."
+            .to_string(),
+    });
+
     let logs: u64 = log_files()
         .iter()
         .filter_map(|p| std::fs::metadata(p).ok())
@@ -410,6 +441,7 @@ fn item_label(item: Item) -> &'static str {
         Item::Evidence => "Evidence captures",
         Item::Images => "Agent images",
         Item::WorkTrees => "Work trees",
+        Item::WorkspaceState => "Workspace state",
         Item::Logs => "Logs",
         Item::Cache => "Cache",
     }
@@ -425,12 +457,19 @@ impl OxiApp {
     pub(super) fn render_settings_storage_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let state = shared(&ctx);
+        let roots: Roots = Arc::new(
+            self.conv
+                .workspaces
+                .iter()
+                .map(|w| PathBuf::from(&w.root_path))
+                .collect(),
+        );
         let (scan, running, note) = {
             let s = state.lock().unwrap_or_else(|e| e.into_inner());
             (s.scan.clone(), s.running, s.note.clone())
         };
         if scan.is_none() && !running {
-            start(&ctx, &state, None);
+            start(&ctx, &state, None, Arc::clone(&roots));
         }
 
         let summary = match &scan {
@@ -472,7 +511,9 @@ impl OxiApp {
                         if row.reclaimable > 0 {
                             let text = match row.item {
                                 Item::Logs => format!("Clear ({})", fmt_bytes(row.reclaimable)),
-                                Item::Cache => format!("Clear ({})", fmt_bytes(row.reclaimable)),
+                                Item::Cache | Item::WorkspaceState => {
+                                    format!("Clear ({})", fmt_bytes(row.reclaimable))
+                                }
                                 _ => format!("Remove unused ({})", fmt_bytes(row.reclaimable)),
                             };
                             if ui
@@ -513,7 +554,7 @@ impl OxiApp {
                             )
                             .clicked()
                         {
-                            start(&ctx, &state, None);
+                            start(&ctx, &state, None, Arc::clone(&roots));
                         }
                         if running {
                             crate::theme::spinner(ui, 12.0, c_text_muted());
@@ -526,7 +567,7 @@ impl OxiApp {
             },
         );
         if let Some(item) = clean {
-            start(&ctx, &state, Some(item));
+            start(&ctx, &state, Some(item), roots);
         }
         if let Some((item, tab)) = goto {
             if tab.is_server_tab()

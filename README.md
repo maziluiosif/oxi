@@ -112,7 +112,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 4. **Ask for something real:** *"Run the tests and fix the failing one."*
    - Type `/plan` to investigate and map out a change before editing files.
    - Use `/evidence` when you want captured before/after proof and verified checks.
-   - Type `/browser [url]` (or press `Cmd/Ctrl+Alt+B`) to open the live Browser panel shared with your agent.
+   - Type `/browser [url]` to open a live browser tab shared with your agent.
    - Type `/image <prompt>` to generate images locally (`mflux`) or through an API right inside chat.
    - Run `/learn` to turn corrections from a chat into reusable project rules.
    - Pick **Orchestrator** when a task is big enough to split across a team of agents in parallel.
@@ -132,8 +132,8 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/screenshots/stage-browser.png" alt="Built-in Browser panel in the unified right sidebar shared by the user and agent" />
-      <b>Built-in agent-controllable browser.</b> Dock a live Browser right inside the unified right sidebar (<code>Cmd/Ctrl+Alt+B</code> or <code>/browser</code>) powered by native OS WebView (<code>WKWebView</code> / <code>WebView2</code>) or Chromium CDP live screencast. Both built-in agents and external ACP/CLI agents share the exact live session via 11 <code>browser_*</code> tools with interactive DOM snapshots and console/network error capture.
+      <img src="assets/screenshots/stage-browser.png" alt="Built-in browser shared by the user and agent" />
+      <b>Built-in agent-controllable browser.</b> Open live web pages in tabs beside your chats (<code>/browser</code>), powered by native OS WebView (<code>WKWebView</code> / <code>WebView2</code>) or Chromium CDP live screencast. Both built-in agents and external ACP/CLI agents share the exact live session via 11 <code>browser_*</code> tools with interactive DOM snapshots and console/network error capture.
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-connectors.png" alt="Settings Connectors catalog with 55+ MCP servers and one-click browser sign-in" />
@@ -147,12 +147,12 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-review.png" alt="Side-by-side editable diff editor with hunk controls and inline comments" />
-      <b>Review in a real diff editor.</b> Side by side or inline, editable, with soft word wrap, Stage/Discard per hunk, and inline diff line comments sent together to the agent. Includes image diff (side-by-side &amp; swipe divider), Chat + Editor split view, go to definition, find &amp; replace, minimap, and tabs.
+      <b>Review in a real diff editor.</b> Side by side or inline, editable, with soft word wrap, Stage/Discard per hunk, and inline diff line comments sent together to the agent. Includes image diff (side-by-side &amp; swipe divider), split views beside your chats, go to definition, find &amp; replace, minimap, and tabs.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/screenshots/stage-documents.png" alt="In-app spreadsheet viewer opened beside chat in Split View" />
+      <img src="assets/screenshots/stage-documents.png" alt="In-app spreadsheet viewer opened beside a chat" />
       <b>Read PDFs, spreadsheets &amp; docs in-app.</b> Open PDFs (with zoom, page navigation, and searchable text), Word/ODT/RTF/EPUB documents, Excel/ODS spreadsheets (virtualized grid, sheet tabs, row filtering, click-to-copy), PowerPoint/ODP decks, and animated GIFs directly in editor tabs right beside your chat.
     </td>
     <td width="50%" valign="top">
@@ -163,7 +163,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
   <tr>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-git.png" alt="Unified right sidebar Source Control panel with inline sync, commit box, branches, and history" />
-      <b>Git and worktrees built in.</b> Source Control shares the unified right sidebar with the Browser panel, featuring inline sync, Stage all &amp; Commit (<code>Cmd/Ctrl+Enter</code>), branch &amp; compare views, pull request dialogs, AI commit messages, and first-class git worktrees with per-repo setup scripts.
+      <b>Git and worktrees built in.</b> Source Control lives in the right sidebar (<code>Cmd/Ctrl+Alt+B</code>), featuring inline sync, Stage all &amp; Commit (<code>Cmd/Ctrl+Enter</code>), branch &amp; compare views, pull request dialogs, AI commit messages, and first-class git worktrees with per-repo setup scripts.
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-plan.png" alt="Plan mode with live checklist and Implement plan action" />
@@ -184,7 +184,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 
 ### More built in
 
-- **Unified right sidebar & agent permission modes:** Git and Browser share one clean right sidebar column with per-mode widths and a common header. Composer permission modes (`Manual`, `Auto-accept edits`, `Bypass permissions`, etc.) directly govern tool approvals and stay synced with ACP/native agent modes across restarts.
+- **Unified right sidebar & agent permission modes:** Explorer, Search, Source Control and History share one right sidebar (`Cmd/Ctrl+Alt+B`). Composer permission modes (`Manual`, `Auto-accept edits`, `Bypass permissions`, etc.) directly govern tool approvals and stay synced with ACP/native agent modes across restarts.
 - **Live voice dictation (Claude + offline Whisper):** In **Settings → Voice**, dictate offline with local **Whisper** (default) or switch to the **Claude dictation engine** for live streaming transcripts directly in the composer (authenticated via your Claude Code login, with Whisper fallback, live mic levels, draft preservation, and send-after-transcript).
 - **Image generation:** Configure **Settings → Image generation** with local `mflux` CLI, OpenAI-compatible `/v1/images/generations` APIs, or remote SSH gateways. Generate images inline via `/image <prompt>` (or the agent `generate_image` tool) with click-to-zoom previews and optional auto-pause/resume of managed `llama-server` on RAM-constrained machines.
 - **Subscription usage badges & composer micro-status:** Connected subscription quotas appear as live badges in the status bar (covering both local and remote servers) with model-scoped cooldowns and a clickable quota popover. While an agent runs, a single micro-status eyebrow above the composer shows the active phase and elapsed time alongside a state-driven border glow and subtle thinking-rail light trail.
@@ -194,7 +194,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 - **Slash commands & learned project rules:** Built-in `/new`, `/compact`, `/plan`, `/evidence`, `/browser`, `/image`, and `/learn [focus]`, plus any dynamic slash commands advertised by the active agent. `/learn` distills corrections from the chat into numbered candidate rules saved to `.oxi/rules/learned.md`—git-excluded and shared across worktrees.
 - **Cross-chat recall, scratchpad & `oxi askpass`:** Agents can search across saved workspace chats (`chat_search`), fetch earlier turns omitted from context (`chat_read`), and read or update the global autosaved scratchpad. `oxi askpass [prompt]` provides a masked GUI secret dialog over the authenticated localhost bridge for `SUDO_ASKPASS` / `SSH_ASKPASS`.
 - **Local daemon, checkpoints & live steering:** Local chats run through the local `oxi` daemon for resilient steering, background commands, and clean reconnects. Git-ref checkpoints (`refs/oxi/checkpoints/`) let you rewind a chat to any turn and optionally restore files even after a restart. Steer running turns mid-flight, queue follow-ups, and attach to running Claude Code sessions.
-- **Split views, searchable Settings & workspace UI:** Side-by-side Chat + Editor split, resizable Split Chat with mirrored "Send to both" mode, breadcrumb header with inline title rename, searchable Settings (`Cmd/Ctrl+F` with arrow-key navigation and auto-save), sidebar Pinned/Projects sections with history filters, Copy/Fork/Rewind reply actions, floating toasts, session import, and recursive folder deletion with unsaved-file protection.
+- **Tabs, split views & workspace UI:** Chats, files, diffs, terminals and web pages open as tabs, kept per worktree. All but diffs come back after a restart. Split the view on any side, as often as there is room, and send one prompt to every chat on screen ("Send to both", "Send to all"). Also: renaming chats from their tabs, searchable Settings (`Cmd/Ctrl+F` with arrow-key navigation and auto-save), pinned projects and chats, a filterable chat History, Copy/Fork/Rewind reply actions, floating toasts, session import, and recursive folder deletion with unsaved-file protection.
 - **Optional Computer use:** Opt-in `agent-desktop` MCP toggle in **Settings → Tools & MCP**. oxi automatically downloads and SHA256-verifies `vercel-labs/agent-desktop`, syncs it to remote SSH hosts, checks macOS Accessibility permissions at launch, and blocks desktop actions in Plan mode.
 - **Themes, fonts & extras:** Seven built-in themes (**Antigravity** default, Dark, Light, Midnight, Zed, Sublime, Sublime 4) plus custom JSON themes in `<config>/oxi/themes/`, bundled **IBM Plex Sans** and **Lilex** fonts, custom system prompts, and keyless web search (DuckDuckGo, Bing, or SearXNG).
 

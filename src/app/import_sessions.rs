@@ -2,6 +2,7 @@
 //! (Claude Code in a terminal, say) and continue it as an oxi chat. See
 //! [`crate::agent::acp::list_sessions`].
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, RichText};
@@ -23,7 +24,6 @@ enum ImportState {
     Listing(Receiver<Result<Vec<ExternalSession>, String>>),
     Listed(Vec<ExternalSession>),
     Importing(Receiver<Result<(String, Vec<ChatMessage>), String>>),
-    Ready(String, Vec<ChatMessage>),
     Failed(String),
 }
 
@@ -125,7 +125,7 @@ impl OxiApp {
     /// A new chat in the dialog's workspace with the imported messages, bound to the agent's
     /// session so the next prompt continues it.
     fn finish_import(&mut self, session_id: &str, mut messages: Vec<ChatMessage>) {
-        let Some(mut dialog) = self.conv.import_sessions.take() else {
+        let Some(dialog) = self.conv.import_sessions.take() else {
             return;
         };
         let Some(wi) = self
@@ -143,12 +143,6 @@ impl OxiApp {
         };
         if wi != self.conv.active_workspace {
             self.select_workspace(wi);
-            if self.conv.active_workspace != wi {
-                // Keep the loaded transcript until the user saves their editor changes.
-                dialog.state = ImportState::Ready(session_id.to_owned(), messages);
-                self.conv.import_sessions = Some(dialog);
-                return;
-            }
         }
         let req = self.import_request(&dialog);
         let cfg = self.conv.settings.provider(dialog.provider).clone();
@@ -188,8 +182,8 @@ impl OxiApp {
             &req.cwd,
             session_id,
         );
-        self.conv.transcript.scroll_to_bottom_once = true;
-        self.conv.composer.focus_next_frame = true;
+        self.transcript_mut(key).scroll_to_bottom_once = true;
+        self.conv.composers.focus_next_frame = true;
     }
 
     pub(crate) fn render_session_import(&mut self, ctx: &egui::Context) {
@@ -241,10 +235,9 @@ impl OxiApp {
         let mut provider = dialog.provider;
         let mut import = None;
         let mut retry = false;
-        let mut finish_ready = false;
         let busy = matches!(
             dialog.state,
-            ImportState::Listing(_) | ImportState::Importing(_) | ImportState::Ready(_, _)
+            ImportState::Listing(_) | ImportState::Importing(_)
         );
         let workspace = std::path::Path::new(dialog.workspace_root.trim())
             .file_name()
@@ -315,16 +308,6 @@ impl OxiApp {
                                 note(ui, "Loading the session…");
                             });
                         }
-                        ImportState::Ready(_, _) => {
-                            note(
-                                ui,
-                                "Save the open files before switching to the imported \
-                                     session's workspace.",
-                            );
-                            ui.add_space(6.0);
-                            finish_ready =
-                                crate::ui::chrome::primary_button(ui, "Finish import").clicked();
-                        }
                         ImportState::Failed(error) => {
                             ui.label(RichText::new(error).size(FS_SMALL).color(c_error_fg()));
                             ui.add_space(6.0);
@@ -341,7 +324,7 @@ impl OxiApp {
                         ImportState::Listed(sessions) => {
                             egui::ScrollArea::vertical()
                                 .max_height(320.0)
-                                .show(ui, |ui| {
+                                .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                                     for session in sessions {
                                         if session_row(ui, session) {
                                             import = Some(session.session_id.clone());
@@ -374,12 +357,6 @@ impl OxiApp {
         dialog.provider = provider;
         if !open {
             self.conv.import_sessions = None;
-        } else if finish_ready {
-            if let ImportState::Ready(session_id, messages) =
-                std::mem::replace(&mut dialog.state, ImportState::Failed(String::new()))
-            {
-                self.finish_import(&session_id, messages);
-            }
         } else if let Some(session_id) = import {
             self.import_session(ctx, session_id);
         } else if retry || changed_provider {
@@ -445,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn imports_wait_for_unsaved_files_and_follow_workspace_identity() {
+    fn imports_keep_unsaved_files_with_their_workspace_and_follow_workspace_identity() {
         crate::secrets::use_mock_store();
         let dir = std::env::temp_dir().join(format!("oxi-import-ui-{}", rand::random::<u64>()));
         let first = dir.join("first");
@@ -465,20 +442,10 @@ mod tests {
         document.dirty = true;
         app.conv.import_sessions = Some(dialog(&target));
         let messages = vec![ChatMessage::user("Imported request", &[])];
-        app.finish_import("external-session", messages.clone());
-        assert_eq!(app.conv.active_workspace, 0);
-        assert_eq!(app.conv.workspaces[0].sessions.len(), 1);
-        assert_eq!(app.conv.workspaces[1].sessions.len(), 1);
-        assert_eq!(app.conv.editor.documents[0].content, "unsaved changes");
-        assert!(matches!(
-            app.conv.import_sessions.as_ref().unwrap().state,
-            ImportState::Ready(_, _)
-        ));
-
-        // Saving lets the same loaded import finish in its intended workspace.
-        app.conv.editor.documents[0].dirty = false;
+        // The import goes to its workspace; the unsaved file stays with the one it was open in.
         app.finish_import("external-session", messages.clone());
         assert_eq!(app.conv.active_workspace, 1);
+        assert!(app.conv.editor.documents.is_empty());
         assert!(app.conv.import_sessions.is_none());
         assert_eq!(app.conv.workspaces[0].sessions.len(), 1);
         assert_eq!(app.active_session().messages[0].text, "Imported request");
@@ -490,6 +457,9 @@ mod tests {
                 .text,
             "Imported request"
         );
+        app.select_workspace(0);
+        assert_eq!(app.conv.editor.documents[0].content, "unsaved changes");
+        app.select_workspace(1);
 
         // Removing an earlier workspace changes the index, but not the import target.
         app.conv.import_sessions = Some(dialog(&target));

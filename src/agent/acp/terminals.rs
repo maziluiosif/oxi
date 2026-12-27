@@ -1,4 +1,4 @@
-//! ACP command terminals, shared with the interactive terminal panel.
+//! ACP command terminals, which the app shows as terminal tabs.
 use super::PromptCtx;
 use crate::agent::AgentEvent;
 use crate::terminal::{TerminalProcess, TerminalSession};

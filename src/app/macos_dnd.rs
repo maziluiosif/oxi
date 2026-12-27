@@ -9,7 +9,7 @@
 //! Installing `NSDraggingDestination` directly on `WinitView` (the window's `contentView`, which
 //! does not implement `NSDraggingDestination` itself) captures all file URLs and raw images cleanly
 //! alongside the exact window drop position, while leaving child `WKWebView` subviews free to handle
-//! drags over the Browser panel.
+//! drags over a browser tab.
 
 #![cfg(target_os = "macos")]
 

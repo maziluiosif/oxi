@@ -135,6 +135,22 @@ pub fn card_divider_color() -> Color32 {
     blend_color(c_border(), c_bg_elevated(), 0.42)
 }
 
+/// Title of a floating (non-modal) window, set like the modal ones.
+pub fn window_title(text: &str) -> RichText {
+    strong_rich(text, FS_BODY, c_text_strong())
+}
+
+/// Where a floating window of `size` first opens: centered, clear of the title bar and the
+/// window buttons in it.
+pub fn window_default_pos(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+    let area = ctx.content_rect();
+    let top = area.top() + crate::ui::window_chrome::TITLEBAR_H + SPACE_SM;
+    egui::pos2(
+        (area.center().x - size.x * 0.5).max(area.left() + SPACE_SM),
+        (area.center().y - size.y * 0.5).max(top),
+    )
+}
+
 /// A group of related settings in an elevated rounded card. Spans the full content width so
 /// a page's groups line up, whatever each one contains.
 pub fn card_frame() -> Card {
@@ -184,6 +200,49 @@ pub fn popup_frame() -> Frame {
                 Color32::from_black_alpha(28)
             },
         })
+}
+
+/// egui's flat menu rows, with the padding [`menu_item_row`] uses so the hover fill has some air
+/// around the label.
+fn menu_row_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.item_spacing.y = 1.0;
+}
+
+/// A menu under `button`, toggled by its clicks, in the app's popup look.
+pub fn button_menu(button: &Response) -> egui::Popup<'_> {
+    egui::Popup::menu(button)
+        .gap(4.0)
+        .frame(popup_frame().inner_margin(Margin::same(4)))
+        .style(menu_row_style)
+}
+
+/// The right-click menu of `response`, in the same look as [`button_menu`]. Use it instead of
+/// [`Response::context_menu`].
+pub fn context_menu(response: &Response, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Popup::context_menu(response)
+        .frame(popup_frame().inner_margin(Margin::same(4)))
+        .style(menu_row_style)
+        .show(add_contents);
+}
+
+/// The faint caption that names what a menu acts on, lined up with the rows under it.
+pub fn menu_caption(ui: &mut Ui, text: &str) -> Response {
+    ui.add_space(3.0);
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(8.0);
+            let response = ui.add(
+                egui::Label::new(RichText::new(text).size(FS_TINY).color(c_text_muted()))
+                    .truncate(),
+            );
+            ui.add_space(8.0);
+            response
+        })
+        .inner;
+    ui.add_space(2.0);
+    response
 }
 
 /// Flat full-width action row for popup menus (leading Nerd-Font icon, label, optional trailing

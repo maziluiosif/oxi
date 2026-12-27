@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::OxiApp;
+use super::chat_history::HistoryProject;
 
 /// Which machine the sidebar and workspace actions currently target.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -327,7 +328,7 @@ impl OxiApp {
             self.conv.servers.ensure_saved(host);
         }
         self.conv.servers.active = target;
-        self.conv.sidebar.history_project = None;
+        self.conv.history.project = HistoryProject::Current;
         self.conv.servers.save();
     }
 
@@ -340,12 +341,6 @@ impl OxiApp {
                 let host = host.clone();
                 self.ensure_remote_connected(&host);
             }
-            return;
-        }
-        if self.conv.editor.any_dirty_workspace_file()
-            && self.workspace_on_active_server(self.conv.active_workspace)
-        {
-            self.conv.sidebar.notice = Some("Save the open file before switching servers.".into());
             return;
         }
         self.select_server_scope(target.clone());

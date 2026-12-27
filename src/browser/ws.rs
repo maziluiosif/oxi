@@ -132,10 +132,6 @@ impl WsWriter {
         self.send_frame(0xA, payload).await
     }
 
-    pub(crate) async fn send_close(&mut self) -> Result<(), String> {
-        self.send_frame(0x8, &[]).await
-    }
-
     async fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
         let mut mask = [0u8; 4];
         rand::rng().fill_bytes(&mut mask);

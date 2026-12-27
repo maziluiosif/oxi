@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit, Ui,
     text::CCursor, text::CCursorRange,
@@ -58,21 +59,21 @@ struct MentionChipCache {
     chips: Vec<MentionChip>,
 }
 
-fn state_id() -> Id {
-    Id::new("composer_mention_menu_state")
+fn state_id(input_id: Id) -> Id {
+    input_id.with("mention_menu")
 }
 
-fn chip_cache_id() -> Id {
-    Id::new("composer_mention_chip_cache")
+fn chip_cache_id(input_id: Id) -> Id {
+    input_id.with("mention_chips")
 }
 
-fn load_state(ctx: &egui::Context) -> MentionMenuState {
-    ctx.data(|d| d.get_temp::<MentionMenuState>(state_id()))
+fn load_state(ctx: &egui::Context, input_id: Id) -> MentionMenuState {
+    ctx.data(|d| d.get_temp::<MentionMenuState>(state_id(input_id)))
         .unwrap_or_default()
 }
 
-fn store_state(ctx: &egui::Context, state: MentionMenuState) {
-    ctx.data_mut(|d| d.insert_temp(state_id(), state));
+fn store_state(ctx: &egui::Context, input_id: Id, state: MentionMenuState) {
+    ctx.data_mut(|d| d.insert_temp(state_id(input_id), state));
 }
 
 /// Active `@query` span immediately before the caret, if any.
@@ -210,15 +211,23 @@ impl OxiApp {
     }
 
     /// Handle keys for the `@` mention menu before `TextEdit` sees them. Returns true while open.
-    pub(super) fn mention_menu_keys(&mut self, ui: &mut Ui, input_id: Id, focused: bool) -> bool {
+    pub(super) fn mention_menu_keys(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        input_id: Id,
+        focused: bool,
+    ) -> bool {
         if !focused || self.confirm_prompt_open() {
             return false;
         }
-        if load_state(ui.ctx()).dismissed.as_deref() == Some(self.conv.composer.input.as_str()) {
+        if load_state(ui.ctx(), input_id).dismissed.as_deref()
+            == Some(self.composer(key).input.as_str())
+        {
             return false;
         }
         let Some((start, end, query)) =
-            active_mention_span(ui.ctx(), input_id, &self.conv.composer.input)
+            active_mention_span(ui.ctx(), input_id, &self.composer(key).input)
         else {
             return false;
         };
@@ -226,7 +235,7 @@ impl OxiApp {
         if items.is_empty() {
             return false;
         }
-        let mut state = load_state(ui.ctx());
+        let mut state = load_state(ui.ctx(), input_id);
         if state.token != query {
             state.token = query;
             state.selected = 0;
@@ -252,12 +261,12 @@ impl OxiApp {
             state.scroll = true;
         }
         if escape {
-            state.dismissed = Some(self.conv.composer.input.clone());
+            state.dismissed = Some(self.composer(key).input.clone());
         }
         let chosen = items[state.selected].clone();
-        store_state(ui.ctx(), state);
+        store_state(ui.ctx(), input_id, state);
         if tab || enter {
-            self.accept_mention(ui.ctx(), input_id, start, end, &chosen);
+            self.accept_mention(ui.ctx(), key, input_id, start, end, &chosen);
         }
         true
     }
@@ -265,22 +274,23 @@ impl OxiApp {
     fn accept_mention(
         &mut self,
         ctx: &egui::Context,
+        key: SessionKey,
         input_id: Id,
         start: usize,
         end: usize,
         candidate: &MentionCandidate,
     ) {
         let replacement = format!("@{} ", candidate.path.trim_end_matches('/'));
-        let mut next = String::with_capacity(self.conv.composer.input.len() + replacement.len());
-        next.push_str(&self.conv.composer.input[..start]);
+        let mut next = String::with_capacity(self.composer(key).input.len() + replacement.len());
+        next.push_str(&self.composer(key).input[..start]);
         next.push_str(&replacement);
         let caret_bytes = next.len();
-        let tail = &self.conv.composer.input[end..];
+        let tail = &self.composer(key).input[end..];
         // Avoid doubling an existing trailing space right after the replaced span.
         next.push_str(tail.strip_prefix(' ').unwrap_or(tail));
-        self.conv.composer.input = next;
+        self.composer_mut(key).input = next;
 
-        let caret_chars = self.conv.composer.input[..caret_bytes].chars().count();
+        let caret_chars = self.composer(key).input[..caret_bytes].chars().count();
         let mut te_state = TextEdit::load_state(ctx, input_id).unwrap_or_default();
         te_state
             .cursor
@@ -293,6 +303,7 @@ impl OxiApp {
     pub(super) fn render_mention_menu(
         &mut self,
         ui: &Ui,
+        key: SessionKey,
         input_id: Id,
         anchor: egui::Rect,
         focused: bool,
@@ -300,12 +311,12 @@ impl OxiApp {
         if !focused {
             return;
         }
-        let mut state = load_state(ui.ctx());
-        if state.dismissed.as_deref() == Some(self.conv.composer.input.as_str()) {
+        let mut state = load_state(ui.ctx(), input_id);
+        if state.dismissed.as_deref() == Some(self.composer(key).input.as_str()) {
             return;
         }
         let Some((start, end, query)) =
-            active_mention_span(ui.ctx(), input_id, &self.conv.composer.input)
+            active_mention_span(ui.ctx(), input_id, &self.composer(key).input)
         else {
             return;
         };
@@ -325,7 +336,7 @@ impl OxiApp {
             anchor.top() - COMPOSER_FRAME_MARGIN - 6.0,
         );
         let mut clicked = None;
-        egui::Area::new(Id::new("composer_mention_menu"))
+        egui::Area::new(input_id.with("mention_menu_popup"))
             .order(Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
@@ -352,7 +363,7 @@ impl OxiApp {
                             .max_height(list_h)
                             .min_scrolled_height(list_h)
                             .auto_shrink([false, true])
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, 4.0, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (i, item) in items.iter().enumerate() {
                                     let is_selected = i == selected;
@@ -374,21 +385,26 @@ impl OxiApp {
             state.token = query;
             state.selected = selected;
             state.scroll = false;
-            store_state(ui.ctx(), state);
+            store_state(ui.ctx(), input_id, state);
         }
         if let Some(item) = clicked {
-            self.accept_mention(ui.ctx(), input_id, start, end, &item);
+            self.accept_mention(ui.ctx(), key, input_id, start, end, &item);
         }
     }
 
     /// Subtle removable chips showing resolved `@path` mentions currently in the draft, with a
     /// warning badge if a file exceeds the 32 KiB inline-context cap.
-    pub(super) fn render_mention_chips(&mut self, ui: &mut Ui) {
-        if !self.conv.composer.input.contains('@') {
+    pub(super) fn render_mention_chips(&mut self, ui: &mut Ui, key: SessionKey) {
+        if !self.composer(key).input.contains('@') {
             return;
         }
-        let root = self.active_workspace().root_path.clone();
-        let chips = cached_mention_chips(ui.ctx(), &root, &self.conv.composer.input);
+        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
+        let chips = cached_mention_chips(
+            ui.ctx(),
+            self.composer_input_id(key),
+            &root,
+            &self.composer(key).input,
+        );
         if chips.is_empty() {
             return;
         }
@@ -454,21 +470,24 @@ impl OxiApp {
         });
         ui.add_space(COMPOSER_GAP);
         if let Some((start, end)) = remove_span
-            && end <= self.conv.composer.input.len()
-            && self.conv.composer.input.is_char_boundary(start)
-            && self.conv.composer.input.is_char_boundary(end)
+            && let input = &mut self.composer_mut(key).input
+            && end <= input.len()
+            && input.is_char_boundary(start)
+            && input.is_char_boundary(end)
         {
-            let tail_trim = usize::from(self.conv.composer.input[end..].starts_with(' '));
-            self.conv
-                .composer
-                .input
-                .replace_range(start..end + tail_trim, "");
+            let tail_trim = usize::from(input[end..].starts_with(' '));
+            input.replace_range(start..end + tail_trim, "");
         }
     }
 }
 
-fn cached_mention_chips(ctx: &egui::Context, root: &str, input: &str) -> Vec<MentionChip> {
-    if let Some(cache) = ctx.data(|d| d.get_temp::<MentionChipCache>(chip_cache_id()))
+fn cached_mention_chips(
+    ctx: &egui::Context,
+    input_id: Id,
+    root: &str,
+    input: &str,
+) -> Vec<MentionChip> {
+    if let Some(cache) = ctx.data(|d| d.get_temp::<MentionChipCache>(chip_cache_id(input_id)))
         && cache.root == root
         && cache.input == input
     {
@@ -518,7 +537,7 @@ fn cached_mention_chips(ctx: &egui::Context, root: &str, input: &str) -> Vec<Men
     }
     ctx.data_mut(|d| {
         d.insert_temp(
-            chip_cache_id(),
+            chip_cache_id(input_id),
             MentionChipCache {
                 root: root.to_owned(),
                 input: input.to_owned(),

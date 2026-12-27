@@ -246,12 +246,14 @@ impl OxiApp {
             return;
         }
         self.save_comments();
-        self.conv.composer.pending_texts.push(UserAttachment::Text {
-            name: format!("{ATTACHMENT} ({})", comments.len()),
-            text: format_comments(&comments),
-        });
-        if self.conv.composer.input.trim().is_empty() {
-            self.conv.composer.input = DEFAULT_PROMPT.to_string();
+        self.current_composer_mut()
+            .pending_texts
+            .push(UserAttachment::Text {
+                name: format!("{ATTACHMENT} ({})", comments.len()),
+                text: format_comments(&comments),
+            });
+        if self.current_composer().input.trim().is_empty() {
+            self.current_composer_mut().input = DEFAULT_PROMPT.to_string();
         }
     }
 
@@ -402,12 +404,15 @@ impl OxiApp {
                     {
                         remove = Some(*index);
                     }
-                    ui.add(
-                        egui::Label::new(RichText::new(note).size(FS_SMALL).color(c_text()))
-                            .truncate()
-                            .selectable(false),
-                    )
-                    .on_hover_text(note);
+                    // The note reads on from its location, not from the far edge.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(note).size(FS_SMALL).color(c_text()))
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(note);
+                    });
                 });
             });
         }

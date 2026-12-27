@@ -46,7 +46,7 @@ pub(in crate::agent::acp) async fn list_sessions(
     req: &AcpImport,
 ) -> Result<Vec<ExternalSession>, String> {
     let (mut child, stdin, stdout, stderr) =
-        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None).await?;
+        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None, None).await?;
     let stdin = Arc::new(AsyncMutex::new(stdin));
     let pending: Pending = Arc::new(AsyncMutex::new(HashMap::new()));
     let turn_ctx: Arc<AsyncMutex<Option<CodexTurnCtx>>> = Arc::new(AsyncMutex::new(None));
@@ -137,7 +137,7 @@ pub(in crate::agent::acp) async fn load_session(
     session_id: &str,
 ) -> Result<Vec<ChatMessage>, String> {
     let (mut child, stdin, stdout, stderr) =
-        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None).await?;
+        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None, None).await?;
     let stdin = Arc::new(AsyncMutex::new(stdin));
     let pending: Pending = Arc::new(AsyncMutex::new(HashMap::new()));
     let turn_ctx: Arc<AsyncMutex<Option<CodexTurnCtx>>> = Arc::new(AsyncMutex::new(None));
