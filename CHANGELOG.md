@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.67.0] - 2026-12-27
+
+### Added
+- Tabs and split groups per work tree (experimental) (#474)
+- Readable secondary text, keyboard focus and a retry for failed replies
+- Make the memory window and menu match the app
+- Line up values with their labels and tidy the assistant hub
+- Offer the way out of a failed reply where it failed
+- One look for every menu, popup and window
+
+### Fixed
+- Show a tab's path only when it says more than the tab
+- Keep code pills off the words next to them, and shorten old dates
+
+
 ## [1.66.0] - 2026-12-21
 
 ### Added
@@ -2118,7 +2133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.66.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.67.0...HEAD
+[1.67.0]: https://github.com/maziluiosif/oxi/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/maziluiosif/oxi/compare/v1.65.1...v1.66.0
 [1.65.1]: https://github.com/maziluiosif/oxi/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/maziluiosif/oxi/compare/v1.64.0...v1.65.0
