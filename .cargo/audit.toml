@@ -31,6 +31,14 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # zbus 5.16.0: unknown D-Bus header field can cut a client/service off from
+    # the bus (DoS, fixed only in zbus >= 6.9.0; no 5.x backport). On Linux it is
+    # pulled in transitively by egui-winit -> accesskit_winit -> accesskit_unix
+    # (even latest accesskit_unix 0.24.2 and atspi 0.30.0 still depend on zbus
+    # ^5) and by zbus-secret-service-keyring-store 1.x. Exposure is limited to
+    # the user's local session D-Bus on Linux. Revisit once accesskit_unix/atspi
+    # migrate to zbus 6 (and bump zbus-secret-service-keyring-store to 2.x).
+    "RUSTSEC-2026-0724",
     # chrono is unmaintained (warning, no known vulnerability). oxi uses it
     # directly for local timestamps and formatting in ~25 files. Revisit by
     # migrating to jiff or time, the advisory's recommended alternatives.

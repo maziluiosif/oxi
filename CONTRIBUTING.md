@@ -123,11 +123,15 @@ frame takes over 4 ms typically or misses a 60 Hz refresh. Rendering requires a 
 - To cut a release, run **Actions → Prepare release**. It opens (or refreshes) the
   `dev` → `master` pull request, titled with the version it will publish and carrying a
   preview of the release notes.
+- **Mandatory CI gate:** Never push directly to `master`, and never merge a PR into
+  `master` or cut/publish a release until **all** CI jobs in `.github/workflows/ci.yml`
+  (`ci`, `audit`, `macos-check`, `windows-check`, `android-check`) are 100% green — not
+  just the required `ci` check. See [AGENTS.md](AGENTS.md) for the summary.
 - Merging into `master` starts the release workflow. It generates release notes and a
   SemVer bump from commits since the latest `v*` tag, builds every supported platform,
-  then commits `CHANGELOG.md`, `Cargo.toml`, and `Cargo.lock`, tags and publishes the
-  release with a `SHA256SUMS` file, then opens a `master` → `dev` sync PR and
-  auto-merges it after CI passes.
+  then commits `CHANGELOG.md`, `Cargo.toml`, and `Cargo.lock` via a release PR, tags and
+  publishes the release with a `SHA256SUMS` file, and finally opens a `master` → `dev`
+  sync PR and auto-merges it after CI passes.
 - CI runs on Linux (fmt, clippy, tests), macOS (clippy, tests) and Windows (clippy), plus
   `cargo audit`. A daily audit also opens an issue when a new RustSec advisory affects
   `dev`.
