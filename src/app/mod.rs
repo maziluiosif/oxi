@@ -347,6 +347,7 @@ impl OxiApp {
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
+                merge_check: None,
                 project_removal: None,
                 trash_when_stopped: Vec::new(),
                 rewind_check: None,

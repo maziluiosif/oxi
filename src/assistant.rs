@@ -258,8 +258,9 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         define(
             WORKTREE_MERGE,
-            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and the branch oxi made for it if clean or empty (a branch of the user's own is kept); keeps them intact and reports exact files on conflicts.".into(),
+            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and the branch oxi made for it if clean or empty (a branch of the user's own is kept); keeps them intact and reports exact files on conflicts. A worktree the user started from a branch they picked needs confirm.".into(),
             json!({
+                "confirm": { "type": "boolean", "description": "Only for a worktree started from a branch the user picked: they agreed in this conversation, after you named the target branch and the number of commits" },
                 "path": { "type": "string", "description": "Worktree path from worktree_list" },
                 "branch": { "type": "string", "description": "Worktree branch name, from worktree_list" },
                 "project": { "type": "string", "description": "Optional project name or folder to disambiguate branch" }

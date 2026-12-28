@@ -1026,6 +1026,25 @@ impl Server {
                 target.branch, target.path
             ));
         }
+        if let Some(start) = &target.started_from
+            && args["confirm"].as_bool() != Some(true)
+        {
+            let preview = crate::git::worktree::merge_preview(Path::new(&target.path))?;
+            return Err(format!(
+                "Worktree \"{}\" was started from branch `{start}`, so merging it can bring commits \
+                 the main checkout was not meant to get: {} commit(s){} would go into `{}`. Nothing \
+                 was changed. Tell the user exactly that, and call this again with confirm: true \
+                 only once they agree.",
+                target.name,
+                preview.commits,
+                if preview.uncommitted {
+                    " and its uncommitted changes"
+                } else {
+                    ""
+                },
+                preview.target,
+            ));
+        }
         let checkout = crate::app::delegation::team::checkout_path(&target.main_root);
         let lease = crate::delegation::reserve_checkout(&checkout)?.ok_or_else(|| {
             format!(
@@ -2210,6 +2229,8 @@ struct OxiWorktree {
     /// What the app shows it as.
     name: String,
     branch: String,
+    /// The branch the user picked to start it from.
+    started_from: Option<String>,
     path: String,
 }
 
@@ -2281,6 +2302,7 @@ fn oxi_worktrees_in(
             main_root,
             name: info.label(),
             branch: info.branch,
+            started_from: info.record.started_from,
             path,
         });
     }
@@ -2335,6 +2357,7 @@ fn resolve_oxi_worktree(
             main_root,
             name: info.label(),
             branch: info.branch,
+            started_from: info.record.started_from,
             path: session_store::normalize_root(&resolved.to_string_lossy()),
         });
     }
@@ -2837,6 +2860,47 @@ mod tests {
             .unwrap();
         assert!(merged.contains("`feature/two` was kept"), "{merged}");
         assert!(!wt.exists() && branches().contains("feature/two"));
+    }
+
+    #[test]
+    fn merging_a_worktree_started_from_a_picked_branch_needs_the_users_word() {
+        let repo = init_wt_repo("wt_tool_picked");
+        git_run(&repo, &["checkout", "-q", "-B", "main"]);
+        git_run(&repo, &["checkout", "-q", "-b", "release"]);
+        for n in 0..2 {
+            std::fs::write(repo.join("release.txt"), format!("{n}\n")).unwrap();
+            git_run(&repo, &["add", "."]);
+            git_run(&repo, &["commit", "-q", "-m", "release"]);
+        }
+        git_run(&repo, &["checkout", "-q", "main"]);
+        let new = crate::git::worktree::NewWorktree {
+            start: Some(crate::git::worktree::Start {
+                branch: "release".into(),
+                remote: false,
+                work_on_it: true,
+            }),
+            ..Default::default()
+        };
+        let wt = crate::git::worktree::create(&repo, &new).unwrap();
+        let worktrees = wt.parent().unwrap().canonicalize().unwrap();
+        let mut server = test_server();
+        let mut merge = |confirm: bool| {
+            server.worktree_merge_in(
+                &json!({"path": wt.to_string_lossy(), "confirm": confirm}),
+                &worktrees,
+                None,
+                |_| super::super::delegation::PostMergeCheck::NotApplicable,
+            )
+        };
+        let asked = merge(false).unwrap_err();
+        assert!(
+            asked.contains("`release`") && asked.contains("2 commit(s) would go into `main`"),
+            "{asked}"
+        );
+        assert!(wt.exists() && !repo.join("release.txt").exists());
+        let merged = merge(true).unwrap();
+        assert!(merged.contains("`release` was kept"), "{merged}");
+        assert!(!wt.exists() && repo.join("release.txt").exists());
     }
 
     #[test]

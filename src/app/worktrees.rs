@@ -10,7 +10,7 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::state::Workspace;
-use crate::git::worktree::NewWorktree;
+use crate::git::worktree::{MergePreview, NewWorktree};
 
 /// The check behind a confirmation that would delete a work tree: what would be lost
 /// (see [`crate::git::worktree::removal_risk`]) and how the user chose to handle it.
@@ -42,6 +42,38 @@ impl WorktreeRiskCheck {
             Some(Ok(risk)) => self.force || !risk.blocks(self.options()),
             Some(Err(_)) => self.force,
         }
+    }
+}
+
+/// The check behind the merge prompt: what the merge would bring.
+pub(crate) struct MergeCheck {
+    /// `None` while it runs.
+    pub result: Option<Result<MergePreview, String>>,
+    rx: Receiver<Result<MergePreview, String>>,
+}
+
+impl MergeCheck {
+    /// Pick up the result; whether it is there.
+    pub(crate) fn poll(&mut self) -> bool {
+        if self.result.is_none() {
+            self.result = match self.rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the check stopped unexpectedly".into()))
+                }
+            };
+        }
+        self.result.is_some()
+    }
+
+    /// What the user agrees to by confirming; `None` when there is nothing to merge.
+    pub(crate) fn agreed(&self) -> Option<&MergePreview> {
+        self.result
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .filter(|preview| !preview.is_empty())
     }
 }
 
@@ -86,8 +118,35 @@ impl OxiApp {
         true
     }
 
-    /// Commit the work tree's changes and merge its branch into the main checkout.
-    pub(crate) fn merge_worktree(&mut self, wi: usize) {
+    /// Merge work tree `wi`, asking first when the user started it from a branch they picked:
+    /// that branch can hold commits the main checkout should not get.
+    pub(crate) fn request_merge_worktree(&mut self, wi: usize) {
+        let asks = self.conv.workspaces[wi]
+            .worktree
+            .as_ref()
+            .is_some_and(|info| info.record.started_from.is_some());
+        if asks {
+            self.request_confirm(super::state::ConfirmAction::MergeWorktree { wi });
+        } else {
+            self.merge_worktree(wi, None);
+        }
+    }
+
+    /// Find out, in the background, what merging work tree `wi` would bring.
+    pub(crate) fn start_merge_check(&self, wi: usize) -> Option<MergeCheck> {
+        let path = PathBuf::from(&self.conv.workspaces.get(wi)?.root_path);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.conv.git_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::git::worktree::merge_preview(&path));
+            ctx.request_repaint();
+        });
+        Some(MergeCheck { result: None, rx })
+    }
+
+    /// Commit the work tree's changes and merge its branch into the main checkout, if that is
+    /// still what the user `agreed` to.
+    pub(crate) fn merge_worktree(&mut self, wi: usize, agreed: Option<MergePreview>) {
         let root = PathBuf::from(&self.conv.workspaces[wi].root_path);
         let title = self.conv.workspaces[wi]
             .sessions
@@ -96,7 +155,11 @@ impl OxiApp {
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Agent work".to_string());
         self.spawn_worktree_op(move || {
-            WorktreeResult::Merged(crate::git::worktree::merge_into_main(&root, &title))
+            WorktreeResult::Merged(crate::git::worktree::merge_into_main(
+                &root,
+                &title,
+                agreed.as_ref(),
+            ))
         });
     }
 

@@ -10,11 +10,14 @@ use git2::{
 
 use super::{current_branch, err, open_repo, repo_root};
 
+#[path = "worktree/branches.rs"]
+mod branches;
 #[path = "worktree/naming.rs"]
 mod naming;
 #[path = "worktree/record.rs"]
 mod record;
 
+pub use branches::{Start, StartBranch, fetch, start_branches};
 pub(crate) use record::clean_label;
 pub use record::{Record, update as update_record};
 
@@ -71,6 +74,8 @@ pub struct NewWorktree {
     /// The title of the task it is for. Without this and a name it gets two random words, and
     /// then the title of its first chat.
     pub title: Option<String>,
+    /// The branch the user picked to start from, instead of the main checkout's `HEAD`.
+    pub start: Option<Start>,
 }
 
 impl NewWorktree {
@@ -84,7 +89,8 @@ impl NewWorktree {
     }
 }
 
-/// Create a work tree with a new branch `oxi/<name>` in the repository containing `cwd`.
+/// Create a work tree with a new branch `oxi/<name>` in the repository containing `cwd`, or on
+/// the branch [`NewWorktree::start`] says to work on.
 /// Returns the work tree folder; when `cwd` is a subfolder of the repository, the same subfolder
 /// inside the new work tree.
 pub fn create(cwd: &Path, new: &NewWorktree) -> Result<PathBuf, String> {
@@ -97,11 +103,15 @@ pub fn create(cwd: &Path, new: &NewWorktree) -> Result<PathBuf, String> {
         return Err("This folder is already a work tree; create it from the main checkout".into());
     }
     let root = repo_root(&repo)?.to_path_buf();
-    let head = match &new.base {
-        Some(base) => git2::Oid::from_str(base)
+    let head = match (&new.base, &new.start) {
+        (None, Some(start)) => branches::find(&repo, start)?
+            .get()
+            .peel_to_commit()
+            .map_err(err)?,
+        (Some(base), _) => git2::Oid::from_str(base)
             .and_then(|id| repo.find_commit(id))
             .map_err(|e| format!("Base commit {base}: {e}"))?,
-        None => repo
+        (None, None) => repo
             .head()
             .and_then(|h| h.peel_to_commit())
             .map_err(|_| "The repository has no commits yet".to_string())?,
@@ -126,27 +136,41 @@ pub fn create(cwd: &Path, new: &NewWorktree) -> Result<PathBuf, String> {
         .ok_or("Could not pick a free work tree name")?;
     let name = new.name.as_deref().and_then(clean_label);
     let title = new.title.as_deref().and_then(clean_label);
-    let branch_name = naming::free_branch(&repo, name.as_deref().or(title.as_deref()))
-        .ok_or("Could not pick a free branch name")?;
     std::fs::create_dir_all(worktrees_dir()).map_err(|e| e.to_string())?;
-    let mut branch = repo.branch(&branch_name, &head, false).map_err(err)?;
+    let (mut branch, just_made, created_branch) = match &new.start {
+        // The user's branch, also when it was made just now to track a remote one.
+        Some(start) if start.work_on_it => {
+            let (branch, just_made) = branches::check_out(&repo, start)?;
+            (branch, just_made, None)
+        }
+        _ => {
+            let made = naming::free_branch(&repo, name.as_deref().or(title.as_deref()))
+                .ok_or("Could not pick a free branch name")?;
+            let branch = repo.branch(&made, &head, false).map_err(err)?;
+            (branch, true, Some(made))
+        }
+    };
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
     if let Err(e) = repo.worktree(&id, &folder, Some(&opts)) {
-        let _ = branch.delete();
+        if just_made {
+            let _ = branch.delete();
+        }
         return Err(err(e));
     }
     let record = Record {
         name,
-        follows_chat: title.is_none(),
+        // On a branch the user picked, that is the name that says what the work is.
+        follows_chat: title.is_none() && created_branch.is_some(),
         title,
         title_chat: None,
-        created_branch: Some(branch_name),
+        created_branch,
+        started_from: new.start.as_ref().map(|start| start.branch.clone()),
     };
     // Without it the work tree still works: it shows its branch, which removing it then keeps.
     if let Err(e) = Repository::open(&folder)
         .map_err(err)
-        .and_then(|wt| record::write(&wt, &record))
+        .and_then(|wt| record::write(wt.path(), &record))
     {
         log::warn!("Could not save the name of {}: {e}", folder.display());
     }
@@ -192,14 +216,77 @@ pub fn info(path: &Path) -> Option<WorktreeInfo> {
         branch: current_branch(&repo),
         main_root,
         main_branch: current_branch(&main),
-        record: record::read(&repo),
+        record: record::read(repo.path()),
+    })
+}
+
+/// What [`merge_into_main`] would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergePreview {
+    /// The branch checked out in the main checkout; `HEAD` when it is on none.
+    pub target: String,
+    /// Commits of the work tree that the target does not have.
+    pub commits: usize,
+    /// The work tree has uncommitted changes, which are committed first: one more commit.
+    pub uncommitted: bool,
+}
+
+impl MergePreview {
+    pub fn is_empty(&self) -> bool {
+        self.commits == 0 && !self.uncommitted
+    }
+}
+
+/// What merging the work tree at `path` into the main checkout would bring.
+pub fn merge_preview(path: &Path) -> Result<MergePreview, String> {
+    let wt = open_repo(&path.to_string_lossy())?;
+    if !wt.is_worktree() {
+        return Err("Not a work tree".into());
+    }
+    let main_root = wt
+        .commondir()
+        .parent()
+        .ok_or("Cannot find the main checkout")?;
+    let main = Repository::open(main_root).map_err(err)?;
+    let head_of = |repo: &Repository| {
+        repo.head()
+            .and_then(|h| h.peel_to_commit())
+            .map(|c| c.id())
+            .map_err(err)
+    };
+    let mut walk = wt.revwalk().map_err(err)?;
+    walk.push(head_of(&wt)?).map_err(err)?;
+    walk.hide(head_of(&main)?).map_err(err)?;
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).include_ignored(false);
+    Ok(MergePreview {
+        target: current_branch(&main),
+        commits: walk.count(),
+        uncommitted: wt
+            .statuses(Some(&mut opts))
+            .map_err(err)?
+            .iter()
+            .any(|s| s.status() != git2::Status::CURRENT),
     })
 }
 
 /// Commit everything in the work tree at `path` (if anything changed), then merge its branch
 /// into the branch checked out in the main checkout. The main checkout must have no uncommitted
-/// changes to tracked files. Returns a short summary for the user.
-pub fn merge_into_main(path: &Path, message: &str) -> Result<String, String> {
+/// changes to tracked files. With `agreed`, what the user was shown, it refuses when that is no
+/// longer what would happen. Returns a short summary for the user.
+pub fn merge_into_main(
+    path: &Path,
+    message: &str,
+    agreed: Option<&MergePreview>,
+) -> Result<String, String> {
+    if let Some(agreed) = agreed
+        && merge_preview(path)? != *agreed
+    {
+        return Err(
+            "the work tree or the main checkout changed since you were asked; nothing was merged"
+                .into(),
+        );
+    }
     let wt = open_repo(&path.to_string_lossy())?;
     if !wt.is_worktree() {
         return Err("Not a work tree".into());
@@ -357,7 +444,7 @@ pub fn removal_risk(path: &Path) -> Result<RemovalRisk, String> {
         ..Default::default()
     };
     risk.owns_branch =
-        !risk.detached && record::read(&wt).created_branch.as_ref() == Some(&risk.branch);
+        !risk.detached && record::read(wt.path()).created_branch.as_ref() == Some(&risk.branch);
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
@@ -468,7 +555,7 @@ pub fn remove(path: &Path, opts: RemoveOptions) -> Result<Removed, String> {
     }
     let folder = repo_root(&wt)?.to_path_buf();
     let branch = current_branch(&wt);
-    let created = record::read(&wt).created_branch;
+    let created = record::read(wt.path()).created_branch;
     let main_root = wt
         .commondir()
         .parent()
@@ -596,7 +683,7 @@ mod tests {
 
         std::fs::write(folder.join("a.txt"), "two\n").unwrap();
         std::fs::write(folder.join("b.txt"), "new\n").unwrap();
-        let summary = merge_into_main(&folder, "agent work").unwrap();
+        let summary = merge_into_main(&folder, "agent work", None).unwrap();
         assert!(summary.contains("Committed"), "{summary}");
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
@@ -705,7 +792,7 @@ mod tests {
         let _cleanup = TempRepo(folder.clone());
         std::fs::write(folder.join("a.txt"), "agent\n").unwrap();
         std::fs::write(root.join("a.txt"), "local edit\n").unwrap();
-        let error = merge_into_main(&folder, "agent work").unwrap_err();
+        let error = merge_into_main(&folder, "agent work", None).unwrap_err();
         assert!(error.contains("uncommitted"), "{error}");
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
@@ -970,5 +1057,212 @@ mod tests {
         std::fs::write(root.join(".git/worktrees"), "").unwrap();
         assert!(create(&root, &named("Fix login")).is_err());
         assert!(!has_branch(&root, "oxi/fix-login"));
+    }
+
+    fn from(branch: &str, remote: bool, work_on_it: bool) -> NewWorktree {
+        NewWorktree {
+            start: Some(Start {
+                branch: branch.into(),
+                remote,
+                work_on_it,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// A commit on `branch` only, made without checking it out.
+    fn commit_on(root: &Path, branch: &str, file: &str) {
+        let repo = Repository::open(root).unwrap();
+        let name = format!("refs/heads/{branch}");
+        let parent = repo
+            .find_reference(&name)
+            .and_then(|r| r.peel_to_commit())
+            .or_else(|_| repo.head().and_then(|h| h.peel_to_commit()))
+            .unwrap();
+        let blob = repo.blob(file.as_bytes()).unwrap();
+        let mut tree = repo.treebuilder(Some(&parent.tree().unwrap())).unwrap();
+        tree.insert(file, blob, 0o100644).unwrap();
+        let tree = repo.find_tree(tree.write().unwrap()).unwrap();
+        let sig = repo.signature().unwrap();
+        if repo.find_reference(&name).is_err() {
+            repo.reference(&name, parent.id(), false, "test").unwrap();
+        }
+        repo.commit(Some(&name), &sig, &sig, file, &tree, &[&parent])
+            .unwrap();
+    }
+
+    fn choice(root: &Path, name: &str) -> StartBranch {
+        start_branches(root)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_branch_from_a_picked_one_leaves_that_alone() {
+        let (_guard, root) = init();
+        commit_on(&root, "release", "release.txt");
+        let tree = TempRepo(
+            create(
+                &root,
+                &NewWorktree {
+                    name: Some("Fix login".into()),
+                    ..from("release", false, false)
+                },
+            )
+            .unwrap(),
+        );
+        let info = super::info(&tree.0).unwrap();
+        assert_eq!(info.branch, "oxi/fix-login");
+        assert_eq!(info.record.started_from.as_deref(), Some("release"));
+        assert!(info.owns_branch() && tree.0.join("release.txt").is_file());
+        assert!(remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(has_branch(&root, "release"));
+    }
+
+    #[test]
+    fn working_on_a_picked_branch_never_deletes_it() {
+        let (_guard, root) = init();
+        commit_on(&root, "feature", "feature.txt");
+        let tree = TempRepo(create(&root, &from("feature", false, true)).unwrap());
+        let info = super::info(&tree.0).unwrap();
+        assert_eq!(
+            (info.branch.as_str(), info.label().as_str()),
+            ("feature", "feature")
+        );
+        assert!(!info.owns_branch() && !info.record.follows_chat);
+        assert!(!remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(has_branch(&root, "feature"));
+    }
+
+    #[test]
+    fn a_remote_branch_is_worked_on_in_a_local_one_that_tracks_it() {
+        let (_guard, root) = init();
+        let origin = TempRepo(root.with_extension("origin"));
+        git(
+            &root,
+            &["init", "-q", "--bare", &origin.0.to_string_lossy()],
+        );
+        git(
+            &root,
+            &["remote", "add", "origin", &origin.0.to_string_lossy()],
+        );
+        commit_on(&root, "team/login", "login.txt");
+        git(&root, &["push", "-q", "origin", "team/login"]);
+        git(&root, &["branch", "-D", "team/login"]);
+        git(
+            &root,
+            &["update-ref", "-d", "refs/remotes/origin/team/login"],
+        );
+        assert!(start_branches(&root).unwrap().iter().all(|b| !b.remote));
+        fetch(&root).unwrap();
+        assert_eq!(choice(&root, "origin/team/login").blocked, None);
+
+        let tree = TempRepo(create(&root, &from("origin/team/login", true, true)).unwrap());
+        let info = super::info(&tree.0).unwrap();
+        assert_eq!(info.branch, "team/login");
+        assert!(!info.owns_branch() && tree.0.join("login.txt").is_file());
+        {
+            let repo = Repository::open(&root).unwrap();
+            let local = repo.find_branch("team/login", BranchType::Local).unwrap();
+            let upstream = local.upstream().unwrap();
+            assert_eq!(upstream.name().unwrap(), Some("origin/team/login"));
+        }
+        // Now there is a local one: that is the one to work on.
+        let blocked = choice(&root, "origin/team/login").blocked.unwrap();
+        assert!(blocked.contains("local branch team/login"), "{blocked}");
+        let error = create(&root, &from("origin/team/login", true, true)).unwrap_err();
+        assert_eq!(error, blocked);
+        assert!(!remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(has_branch(&root, "team/login"));
+
+        // A new branch from it tracks nothing.
+        let tree = TempRepo(create(&root, &from("origin/team/login", true, false)).unwrap());
+        let made = super::info(&tree.0).unwrap().branch;
+        let repo = Repository::open(&root).unwrap();
+        let made = repo.find_branch(&made, BranchType::Local).unwrap();
+        assert!(made.upstream().is_err());
+
+        // Its remote is gone, but the branch git fetched is still there.
+        git(&root, &["branch", "-D", "team/login"]);
+        git(&root, &["update-ref", "refs/remotes/old/x", "HEAD"]);
+        let blocked = choice(&root, "old/x").blocked.unwrap();
+        assert!(blocked.contains("no single remote"), "{blocked}");
+    }
+
+    #[test]
+    fn a_branch_open_elsewhere_only_gives_a_new_branch() {
+        let (_guard, root) = init();
+        let main = current_branch(&Repository::open(&root).unwrap());
+        git(&root, &["branch", "feature"]);
+        git(&root, &["branch", "rebasing"]);
+        let tree = TempRepo(
+            create(
+                &root,
+                &NewWorktree {
+                    name: Some("Login".into()),
+                    ..from("feature", false, true)
+                },
+            )
+            .unwrap(),
+        );
+        let blocked = |name: &str| choice(&root, name).blocked;
+        assert!(blocked(&main).unwrap().contains("the main checkout"));
+        assert!(
+            blocked("feature")
+                .unwrap()
+                .contains("the work tree “Login”")
+        );
+        assert_eq!(blocked("rebasing"), None);
+        for branch in [main.as_str(), "feature"] {
+            assert!(
+                create(&root, &from(branch, false, true)).is_err(),
+                "{branch}"
+            );
+            let other = TempRepo(create(&root, &from(branch, false, false)).unwrap());
+            assert!(super::info(&other.0).unwrap().owns_branch());
+        }
+        // Detached for a rebase, which moves its branch at the end.
+        let git_dir = Repository::open(&tree.0).unwrap().path().to_path_buf();
+        git(&tree.0, &["checkout", "-q", "--detach"]);
+        std::fs::create_dir(git_dir.join("rebase-merge")).unwrap();
+        std::fs::write(
+            git_dir.join("rebase-merge/head-name"),
+            "refs/heads/rebasing\n",
+        )
+        .unwrap();
+        assert!(blocked("rebasing").is_some());
+        assert_eq!(blocked("feature"), None);
+        // Gone since it was picked.
+        assert!(create(&root, &from("gone", false, false)).is_err());
+    }
+
+    #[test]
+    fn the_merge_preview_counts_what_the_target_lacks() {
+        let (_guard, root) = init();
+        let main = current_branch(&Repository::open(&root).unwrap());
+        commit_on(&root, "release", "one.txt");
+        commit_on(&root, "release", "two.txt");
+        let tree = TempRepo(create(&root, &from("release", false, false)).unwrap());
+        let preview = |commits, uncommitted| MergePreview {
+            target: main.clone(),
+            commits,
+            uncommitted,
+        };
+        assert_eq!(merge_preview(&tree.0).unwrap(), preview(2, false));
+        std::fs::write(tree.0.join("three.txt"), "3\n").unwrap();
+        let agreed = merge_preview(&tree.0).unwrap();
+        assert_eq!(agreed, preview(2, true));
+
+        // The main checkout moves to another branch while the prompt is open.
+        git(&root, &["checkout", "-q", "-b", "other"]);
+        let error = merge_into_main(&tree.0, "work", Some(&agreed)).unwrap_err();
+        assert!(error.contains("nothing was merged"), "{error}");
+        assert_eq!(merge_preview(&tree.0).unwrap().commits, 2, "nor committed");
+        git(&root, &["checkout", "-q", &main]);
+        merge_into_main(&tree.0, "work", Some(&agreed)).unwrap();
+        assert!(root.join("one.txt").is_file() && root.join("three.txt").is_file());
+        assert!(merge_preview(&tree.0).unwrap().is_empty());
     }
 }

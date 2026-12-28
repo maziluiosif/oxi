@@ -49,7 +49,7 @@ pub(crate) enum AppAction {
     AssistantTab(RightSidebarTab),
     ChatSplit,
     NewWorktreeChat,
-    /// The same, asking for a name first.
+    /// The same, asking for a name and a branch to start from first.
     NewWorktree,
     FocusNextGroup,
     /// The group that touches the focused one on this side.

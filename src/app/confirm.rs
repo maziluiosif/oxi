@@ -46,6 +46,10 @@ impl OxiApp {
             | ConfirmAction::RemoveWorktree { wi } => self.start_worktree_risk_check(wi),
             _ => self.conv.worktree_risk = None,
         }
+        self.conv.merge_check = match action {
+            ConfirmAction::MergeWorktree { wi } => self.start_merge_check(wi),
+            _ => None,
+        };
         // And what deleting a project's folder would lose, in case the user ticks that.
         match action {
             ConfirmAction::DeleteWorkspace { wi, .. } => self.start_project_removal_check(wi),
@@ -92,6 +96,7 @@ impl OxiApp {
         } else if *wi == gone {
             self.conv.confirm_prompt = None;
             self.conv.worktree_risk = None;
+            self.conv.merge_check = None;
             self.conv.project_removal = None;
             self.conv.rewind_check = None;
         }
@@ -131,6 +136,14 @@ impl OxiApp {
             return;
         };
         self.poll_worktree_risk();
+        if self
+            .conv
+            .merge_check
+            .as_mut()
+            .is_some_and(|check| !check.poll())
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         self.poll_project_removal_check();
         self.poll_rewind_check();
 
@@ -196,7 +209,13 @@ impl OxiApp {
         let confirm_enabled = (!removes_worktree
             || check.as_ref().is_some_and(|c| c.allows_removal()))
             && (!deletes_folder || project.as_ref().is_some_and(|c| c.allows_trash()))
-            && rewind_ready(restores_files && option_label.is_some());
+            && rewind_ready(restores_files && option_label.is_some())
+            && (!matches!(action, ConfirmAction::MergeWorktree { .. })
+                || self
+                    .conv
+                    .merge_check
+                    .as_ref()
+                    .is_some_and(|check| check.agreed().is_some()));
         let outcome = confirm_modal(
             ctx,
             "app_confirm_prompt",
@@ -258,6 +277,7 @@ impl OxiApp {
             ModalOutcome::Cancelled => {
                 self.conv.confirm_prompt = None;
                 self.conv.worktree_risk = None;
+                self.conv.merge_check = None;
                 self.conv.project_removal = None;
                 self.conv.rewind_check = None;
             }
@@ -397,6 +417,63 @@ impl OxiApp {
         }
     }
 
+    /// The merge prompt: where the work goes and how many commits come with it.
+    fn merge_texts(&self, wi: usize) -> (String, String, Option<String>, String) {
+        let started_from = self
+            .conv
+            .workspaces
+            .get(wi)
+            .and_then(|w| w.worktree.as_ref()?.record.started_from.clone())
+            .unwrap_or_default();
+        let result = self
+            .conv
+            .merge_check
+            .as_ref()
+            .and_then(|check| check.result.as_ref());
+        let (title, body) = match result {
+            None => (
+                "Merge work tree?".to_string(),
+                "Counting the commits it would bring\u{2026}".to_string(),
+            ),
+            Some(Err(e)) => (
+                "Merge work tree?".to_string(),
+                format!("Could not find out what merging brings: {e}"),
+            ),
+            Some(Ok(preview)) => {
+                let target = match preview.target.as_str() {
+                    // On no branch.
+                    "HEAD" => "the main checkout".to_string(),
+                    branch => format!("\u{201c}{branch}\u{201d}"),
+                };
+                let commits = match (preview.commits, preview.uncommitted) {
+                    (0, false) => {
+                        return (
+                            "Nothing to merge".to_string(),
+                            format!("{target} already contains this work."),
+                            None,
+                            "Merge".to_string(),
+                        );
+                    }
+                    (0, true) => "its uncommitted changes, as 1 commit,".to_string(),
+                    (n, false) => plural(n, "commit", "commits"),
+                    (n, true) => format!(
+                        "{} and its uncommitted changes, as 1 more,",
+                        plural(n, "commit", "commits")
+                    ),
+                };
+                (
+                    format!("Merge into {target}?"),
+                    format!(
+                        "\u{201c}{}\u{201d} started from \u{201c}{started_from}\u{201d}. Merging \
+                         it brings {commits} into {target}.",
+                        self.worktree_name(wi)
+                    ),
+                )
+            }
+        };
+        (title, body, None, "Merge".to_string())
+    }
+
     pub(super) fn confirm_texts(
         &self,
         action: &ConfirmAction,
@@ -512,6 +589,7 @@ impl OxiApp {
                     "Remove".to_string(),
                 )
             }
+            ConfirmAction::MergeWorktree { wi } => self.merge_texts(*wi),
             ConfirmAction::Rewind { wi, si, index, .. } => {
                 let later = self
                     .conv
@@ -669,6 +747,12 @@ impl OxiApp {
                 }
             }
             ConfirmAction::RemoveWorktree { wi } => self.remove_worktree(wi, worktree),
+            ConfirmAction::MergeWorktree { wi } => {
+                let agreed = self.conv.merge_check.take();
+                if let Some(agreed) = agreed.as_ref().and_then(|check| check.agreed()) {
+                    self.merge_worktree(wi, Some(agreed.clone()));
+                }
+            }
             ConfirmAction::Rewind {
                 wi,
                 si,

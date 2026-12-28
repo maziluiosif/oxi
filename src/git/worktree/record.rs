@@ -3,9 +3,8 @@
 //! so the app and the headless server read the same thing, `git worktree move` keeps it and it
 //! goes when the work tree does.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use git2::Repository;
 use serde::{Deserialize, Serialize};
 
 use super::super::{err, open_repo};
@@ -32,6 +31,10 @@ pub struct Record {
     /// The branch oxi made for this work tree: the only one removing it may delete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_branch: Option<String>,
+    /// The branch the user picked to start it from, or to work on in it. Such work can hold
+    /// commits the main checkout was never meant to get, so merging it asks first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
 }
 
 impl Record {
@@ -73,14 +76,10 @@ pub(crate) fn clean_label(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-fn file_of(wt: &Repository) -> PathBuf {
-    wt.path().join(FILE)
-}
-
-/// The record of the linked work tree `wt`. One made before oxi kept records has none: its
+/// The record of the linked work tree git keeps in `git_dir` (`.git/worktrees/<id>`). One made before oxi kept records has none: its
 /// branch is known from git's name for the work tree, which oxi made from the same time.
-pub(super) fn read(wt: &Repository) -> Record {
-    let file = file_of(wt);
+pub(super) fn read(git_dir: &Path) -> Record {
+    let file = git_dir.join(FILE);
     match std::fs::read(&file) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
             // Nothing in it can be trusted, least of all which branch may be deleted.
@@ -88,8 +87,7 @@ pub(super) fn read(wt: &Repository) -> Record {
             Record::default()
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Record {
-            created_branch: wt
-                .path()
+            created_branch: git_dir
                 .file_name()
                 .and_then(|id| id.to_str())
                 .and_then(timestamp_branch),
@@ -102,9 +100,9 @@ pub(super) fn read(wt: &Repository) -> Record {
     }
 }
 
-pub(super) fn write(wt: &Repository, record: &Record) -> Result<(), String> {
+pub(super) fn write(git_dir: &Path, record: &Record) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(record).map_err(err)?;
-    crate::fsutil::write_atomic(&file_of(wt), &json)
+    crate::fsutil::write_atomic(&git_dir.join(FILE), &json)
 }
 
 /// Change the record of the work tree containing `path`, and return what it is now.
@@ -113,11 +111,11 @@ pub fn update(path: &Path, change: impl FnOnce(&mut Record)) -> Result<Record, S
     if !wt.is_worktree() {
         return Err("Not a work tree".into());
     }
-    let mut record = read(&wt);
+    let mut record = read(wt.path());
     let before = record.clone();
     change(&mut record);
     if record != before {
-        write(&wt, &record)?;
+        write(wt.path(), &record)?;
     }
     Ok(record)
 }
@@ -155,6 +153,7 @@ mod tests {
             follows_chat: true,
             title_chat: None,
             created_branch: Some("oxi/calm-otter".into()),
+            started_from: None,
         };
         assert_eq!(record.label("oxi/calm-otter"), "Mine");
         record.name = None;

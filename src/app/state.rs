@@ -112,6 +112,10 @@ pub enum ConfirmAction {
     RemoveWorktree {
         wi: usize,
     },
+    /// Merge a work tree that was started from a branch the user picked into the main checkout.
+    MergeWorktree {
+        wi: usize,
+    },
     /// Go back to before user message `index` of a chat (see [`super::rewind`]).
     Rewind {
         wi: usize,
@@ -166,6 +170,7 @@ impl ConfirmAction {
             Self::DeleteSession { wi, .. }
             | Self::DeleteWorkspace { wi, .. }
             | Self::RemoveWorktree { wi }
+            | Self::MergeWorktree { wi }
             | Self::Rewind { wi, .. }
             | Self::CloseTabs { wi, .. }
             | Self::RestartTerminal { wi, .. } => Some(wi),
@@ -1137,6 +1142,8 @@ pub struct ConversationState {
     /// What removing the work tree behind [`Self::confirm_prompt`] would lose, and the
     /// user's choices about it.
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
+    /// What the merge behind [`Self::confirm_prompt`] would bring into the main checkout.
+    pub merge_check: Option<super::worktrees::MergeCheck>,
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
     pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
     /// A confirmed move to the Trash that waits for the project's chats to stop.

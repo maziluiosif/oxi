@@ -18,6 +18,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use super::OxiApp;
+use super::worktree_dialog::WorktreeDialog;
 use crate::agent::tools::{ToolEnv, run_tool};
 use crate::agent::{AgentEvent, AgentOutcome, TokenUsage};
 use crate::model::{AssistantBlock, MsgRole};
@@ -177,6 +178,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     }
     if std::env::var_os("OXI_WORKTREE_REVIEW").is_some() {
         review_worktree_sidebar(rec);
+        return;
+    }
+    if std::env::var_os("OXI_WORKTREE_DIALOG_REVIEW").is_some() {
+        review_worktree_dialogs(rec);
         return;
     }
     if std::env::var_os("OXI_PROJECT_SIDEBAR_REVIEW").is_some() {
@@ -4545,15 +4550,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.run_steps(3);
     rec.app().select_workspace(before);
     rec.harness.run_steps(3);
-    let tree_label = format!(
-        "Work tree {}",
-        rec.app()
-            .active_workspace()
-            .worktree
-            .as_ref()
-            .unwrap()
-            .branch
-    );
+    let tree_label = format!("Work tree {}", rec.app().worktree_name(before));
     rec.harness.get_by_label(&tree_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(rec.harness.query_by_label("Remove work tree…").is_some());
@@ -4585,19 +4582,12 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
     // Folding preserves the selected worktree while hiding inactive checkouts.
-    let branch = rec
-        .app()
-        .active_workspace()
-        .worktree
-        .as_ref()
-        .unwrap()
-        .branch
-        .clone();
+    let name = rec.app().worktree_name(before);
     rec.app().conv.workspaces[0].sidebar_folded = true;
     rec.harness.run_steps(3);
     assert!(
         rec.harness
-            .query_all_by_label(&branch)
+            .query_all_by_label(&name)
             .any(|node| node.rect().center().x < 250.0)
     );
     assert_eq!(
@@ -4637,6 +4627,127 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     assert!(!rec.app().conv.workspaces[0].sidebar_folded);
     rec.harness.run_steps(3);
     rec.still("worktree-create-from-linked-checkout");
+}
+
+/// Naming a work tree, starting it from a branch, renaming it, and merging it
+/// (`OXI_WORKTREE_DIALOG_REVIEW=1`).
+fn review_worktree_dialogs(rec: &mut Recorder) {
+    // Clicks land in physical pixels.
+    rec.harness.set_pixels_per_point(1.0);
+    let project = rec.project.clone();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["branch", "release/2.0"]);
+    git(&["branch", "fix-login"]);
+    git(&["remote", "add", "origin", "/nonexistent"]);
+    git(&["update-ref", "refs/remotes/origin/team/search", "HEAD"]);
+    let wait = |rec: &mut Recorder, done: &dyn Fn(&mut OxiApp) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(rec.app()) {
+            assert!(Instant::now() < deadline, "timed out");
+            rec.harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rec.harness.run_steps(4);
+    };
+    let listed = |app: &mut OxiApp| match &app.conv.worktree_dialog {
+        Some(WorktreeDialog::New(draft)) => !draft.is_listing(),
+        _ => false,
+    };
+    let pick = |rec: &mut Recorder, shown: &str, branch: &str| {
+        rec.harness.get_by_label(shown).click();
+        rec.harness.run_steps(4);
+        rec.still(&format!("worktree-new-list-{}", branch.replace('/', "-")));
+        rec.harness.get_by_label(branch).click();
+        rec.harness.run_steps(4);
+    };
+    rec.app().open_new_worktree_dialog(0);
+    wait(rec, &listed);
+    rec.still("worktree-new");
+    let current = match &rec.app().conv.worktree_dialog {
+        Some(WorktreeDialog::New(draft)) => draft.current_label(),
+        _ => unreachable!(),
+    };
+    pick(rec, &current, "origin/team/search");
+    rec.still("worktree-new-from-remote");
+    rec.harness.get_by_label("Work on it").click();
+    rec.harness.run_steps(4);
+    rec.still("worktree-new-on-remote");
+    pick(rec, "origin/team/search", "release/2.0");
+    if let Some(WorktreeDialog::New(draft)) = &mut rec.app().conv.worktree_dialog {
+        draft.name = "Search filters".into();
+    }
+    rec.harness.run_steps(4);
+    rec.still("worktree-new-from-local");
+    let before = rec.app().conv.workspaces.len();
+    rec.harness.get_by_label("Create").click();
+    wait(rec, &|app| app.conv.workspaces.len() > before);
+    assert_eq!(rec.app().worktree_name(before), "Search filters");
+    rec.still("worktree-named");
+
+    let row = "Work tree Search filters";
+    rec.harness.get_by_label(row).click_secondary();
+    rec.harness.run_steps(3);
+    rec.still("worktree-named-menu");
+    rec.harness.get_by_label("Rename…").click();
+    rec.harness.run_steps(4);
+    rec.still("worktree-rename");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+
+    let tree = rec.app().conv.workspaces[before].root_path.clone();
+    std::fs::write(Path::new(&tree).join("filters.txt"), "filters\n").unwrap();
+    rec.app().request_merge_worktree(before);
+    wait(rec, &|app| {
+        app.conv
+            .merge_check
+            .as_ref()
+            .is_some_and(|c| c.agreed().is_some())
+    });
+    rec.still("worktree-merge");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    rec.app()
+        .request_confirm(super::state::ConfirmAction::RemoveWorktree { wi: before });
+    wait(rec, &|app| {
+        app.conv
+            .worktree_risk
+            .as_ref()
+            .is_some_and(|c| c.result.is_some())
+    });
+    rec.still("worktree-remove");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+
+    // A branch that is open already only gives a new one.
+    rec.app().open_new_worktree_dialog(0);
+    wait(rec, &listed);
+    let main = match &rec.app().conv.worktree_dialog {
+        Some(WorktreeDialog::New(draft)) => {
+            let open = draft.branches.iter().position(|b| b.blocked.is_some());
+            draft.branches[open.unwrap()].name.clone()
+        }
+        _ => unreachable!(),
+    };
+    if let Some(WorktreeDialog::New(draft)) = &mut rec.app().conv.worktree_dialog {
+        let index = draft.branches.iter().position(|b| b.name == main);
+        draft.pick(index.unwrap());
+    }
+    rec.harness.run_steps(4);
+    rec.still("worktree-new-in-use");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
 }
 
 /// Keyboard chat switching: `#` in Goto Anything (Cmd+Shift+O) and Ctrl+Tab, driven with real

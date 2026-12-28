@@ -433,9 +433,13 @@ impl OxiApp {
         let worktree = self.conv.workspaces[wi].worktree.clone();
         let mut tip: Vec<String> = match &worktree {
             Some(info) => vec![format!(
-                "Work tree · {}\nBranch: {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click to rename, merge or remove",
+                "Work tree · {}\nBranch: {}{}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click to rename, merge or remove",
                 self.worktree_name(wi),
                 self.sidebar_branch_label(wi),
+                match &info.record.started_from {
+                    Some(start) if *start != info.branch => format!(" (from {start})"),
+                    _ => String::new(),
+                },
                 info.main_root.display(),
                 info.main_branch,
                 root_path,
@@ -490,7 +494,7 @@ impl OxiApp {
                     }
                     if ui
                         .button("New work tree…")
-                        .on_hover_text("The same, with a name you choose")
+                        .on_hover_text("The same, with a name or a branch to start from")
                         .clicked()
                     {
                         self.open_new_worktree_dialog(wi);
@@ -528,13 +532,22 @@ impl OxiApp {
                     let merge = ui
                         .add_enabled(
                             !ws_running,
-                            egui::Button::new(format!("Merge into {}", info.main_branch)),
+                            egui::Button::new(format!(
+                                "Merge into {}{}",
+                                info.main_branch,
+                                // It asks first.
+                                if info.record.started_from.is_some() {
+                                    "…"
+                                } else {
+                                    ""
+                                }
+                            )),
                         )
                         .on_hover_text(
                             "Commit everything in this work tree and merge its branch into the main checkout",
                         );
                     if merge.clicked() {
-                        self.merge_worktree(wi);
+                        self.request_merge_worktree(wi);
                         ui.close();
                     }
                     // A running chat doesn't block it: the prompt names what removing stops.

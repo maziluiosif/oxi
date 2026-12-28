@@ -7,7 +7,8 @@ use eframe::egui;
 
 use super::super::OxiApp;
 use super::super::state::ConfirmAction;
-use crate::git::worktree::{NewWorktree, RemoveOptions};
+use super::super::worktree_dialog::{NewDraft, WorktreeDialog};
+use crate::git::worktree::{NewWorktree, RemoveOptions, Start};
 
 pub(super) struct Project {
     pub app: OxiApp,
@@ -261,4 +262,108 @@ fn the_removal_prompt_names_the_branch_and_says_if_it_stays() {
         body(&mut p),
         "The work tree “Fix login” will be deleted. Its branch “feature” is kept."
     );
+}
+
+fn wait_for_merge_check(p: &mut Project) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !p.app.conv.merge_check.as_mut().unwrap().poll() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn merging_work_from_a_picked_branch_asks_with_the_target_and_the_commits() {
+    let mut p = Project::new("wt-merge-ask");
+    git(&p.root, &["checkout", "-q", "-b", "release"]);
+    for n in 0..3 {
+        std::fs::write(p.root.join("release.txt"), format!("{n}\n")).unwrap();
+        git(&p.root, &["add", "."]);
+        git(&p.root, &["commit", "-q", "-m", "release"]);
+    }
+    git(&p.root, &["checkout", "-q", "main"]);
+    let wi = p.create(NewWorktree {
+        start: Some(Start {
+            branch: "release".into(),
+            remote: false,
+            work_on_it: false,
+        }),
+        ..named("Fix login")
+    });
+    let action = ConfirmAction::MergeWorktree { wi };
+    p.app.request_merge_worktree(wi);
+    assert!(p.app.conv.worktree_ops.is_empty(), "it asks first");
+    assert!(p.app.conv.merge_check.as_ref().unwrap().agreed().is_none());
+    wait_for_merge_check(&mut p);
+    let (title, body, ..) = p.app.confirm_texts(&action);
+    assert_eq!(title, "Merge into “main”?");
+    assert_eq!(
+        body,
+        "“Fix login” started from “release”. Merging it brings 3 commits into “main”."
+    );
+    std::fs::write(p.path(wi).join("new.txt"), "new\n").unwrap();
+    p.app.request_merge_worktree(wi);
+    wait_for_merge_check(&mut p);
+    let body = p.app.confirm_texts(&action).1;
+    assert!(
+        body.contains("3 commits and its uncommitted changes, as 1 more, into “main”"),
+        "{body}"
+    );
+    let agreed = p.app.conv.merge_check.as_ref().unwrap().agreed().cloned();
+    p.app.merge_worktree(wi, agreed);
+    p.finish_operation();
+    assert!(p.root.join("release.txt").is_file() && p.root.join("new.txt").is_file());
+
+    p.app.request_merge_worktree(wi);
+    wait_for_merge_check(&mut p);
+    assert_eq!(p.app.confirm_texts(&action).0, "Nothing to merge");
+    assert!(p.app.conv.merge_check.as_ref().unwrap().agreed().is_none());
+}
+
+#[test]
+fn merging_ordinary_work_does_not_ask() {
+    let mut p = Project::new("wt-merge-plain");
+    let wi = p.create(named("Fix login"));
+    std::fs::write(p.path(wi).join("new.txt"), "new\n").unwrap();
+    p.app.request_merge_worktree(wi);
+    assert!(p.app.conv.confirm_prompt.is_none());
+    p.finish_operation();
+    assert!(p.root.join("new.txt").is_file());
+}
+
+#[test]
+fn the_dialog_offers_work_on_a_branch_only_when_it_is_free() {
+    let mut p = Project::new("wt-dialog");
+    git(&p.root, &["branch", "feature"]);
+    p.app.open_new_worktree_dialog(0);
+    let Some(WorktreeDialog::New(mut draft)) = p.app.conv.worktree_dialog.take() else {
+        panic!("no dialog");
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while draft.is_listing() {
+        assert!(Instant::now() < deadline);
+        draft.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let index = |draft: &NewDraft, name: &str| {
+        let found = draft.branches.iter().position(|b| b.name == name);
+        found.unwrap()
+    };
+    draft.pick(index(&draft, "main"));
+    draft.work_on_it(true);
+    assert!(
+        !draft.start.as_ref().unwrap().work_on_it,
+        "the project has it open"
+    );
+    draft.pick(index(&draft, "feature"));
+    assert!(!draft.start.as_ref().unwrap().work_on_it, "until chosen");
+    draft.work_on_it(true);
+    let start = draft.start.clone().unwrap();
+    assert!(start.work_on_it);
+    let wi = p.create(NewWorktree {
+        start: Some(start),
+        ..Default::default()
+    });
+    assert_eq!(p.app.worktree_name(wi), "feature");
+    assert_eq!(p.branches(), ["feature", "main"]);
 }
