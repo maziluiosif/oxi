@@ -1051,6 +1051,8 @@ pub struct GitUiState {
     pub auto_refresh_pending: bool,
     /// Counts finished Git snapshots: diff tabs re-read their base when it changes.
     pub epoch: u64,
+    /// What the last snapshot that could tell said about being in a repository.
+    pub in_repo: Option<bool>,
 }
 
 /// Update check against GitHub releases.
@@ -1124,7 +1126,7 @@ pub struct ConversationState {
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,
-    pub assistant_panel: super::assistant::AssistantPanel,
+    pub assistant_panels: super::assistant::AssistantPanels,
     pub git_ui: GitUiState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /

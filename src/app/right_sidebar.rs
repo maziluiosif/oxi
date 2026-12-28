@@ -4,9 +4,9 @@
 //! chat adds its own: Home, Memory and Scheduled (`assistant/`).
 //!
 //! Its open state and width are global and remembered in settings, as are its selected tabs: one
-//! for the projects, one for the assistant; its content
-//! follows the active worktree (the git worker re-roots on every worktree switch, see
-//! `refresh_git_cwd`). Distraction Free mode hides it without touching the saved state.
+//! for the projects, one for the assistant. Its content follows the active worktree (the git
+//! worker re-roots on every worktree switch, see `refresh_git_cwd`). Distraction Free mode hides
+//! it without touching the saved state.
 
 use eframe::egui::{self, CornerRadius, Margin, Sense, Ui};
 
@@ -71,9 +71,6 @@ fn tab_icon(tab: RightSidebarTab) -> &'static str {
 /// The keys that show `tab`, for its hover text.
 fn tab_shortcut(tab: RightSidebarTab) -> Option<String> {
     Some(match tab {
-        RightSidebarTab::Home | RightSidebarTab::Memory | RightSidebarTab::Scheduled => {
-            return None;
-        }
         RightSidebarTab::Explorer => {
             super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E)
         }
@@ -89,6 +86,7 @@ fn tab_shortcut(tab: RightSidebarTab) -> Option<String> {
             egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             egui::Key::H,
         ),
+        _ => return None,
     })
 }
 
@@ -199,14 +197,14 @@ impl OxiApp {
     /// belong to its chat, Source Control to a git repository.
     fn right_sidebar_tab_available(&self, tab: RightSidebarTab) -> bool {
         match tab {
-            RightSidebarTab::Home | RightSidebarTab::Memory | RightSidebarTab::Scheduled => {
-                self.assistant_shown()
-            }
-            RightSidebarTab::Explorer | RightSidebarTab::Search | RightSidebarTab::History => true,
-            // A busy snapshot keeps the last answer. Before the first one it is not known yet.
+            tab if tab.is_assistants() => self.assistant_shown(),
+            // While git works or its host does not answer, the last answer stands.
             RightSidebarTab::SourceControl => {
-                self.conv.git.repo || (self.conv.git.busy && self.conv.git_ui.epoch == 0)
+                let git = &self.conv.git;
+                let unknown = git.busy || git.unreachable;
+                git.repo || (unknown && self.conv.git_ui.in_repo.unwrap_or(true))
             }
+            _ => true,
         }
     }
 
@@ -216,7 +214,7 @@ impl OxiApp {
             && self.conv.git_ui.rx.is_none()
         {
             // The sidebar can come up open straight from settings, so make sure the worker
-            // exists and we don't sit on a stale "Not a git repository" default state.
+            // exists: it tells whether the tab has anything to show.
             self.ensure_git_channels();
             let _ = self
                 .conv
@@ -248,8 +246,8 @@ impl OxiApp {
         ui.expand_to_include_rect(ui.max_rect());
     }
 
-    /// One button per tab that has something to show, the selected tab's title and its actions. The top-right corner's
-    /// toggle floats over the end of this row.
+    /// One button per tab that has something to show, then the selected tab's title and its
+    /// actions. The top-right corner's toggle floats over the end of this row.
     fn render_right_sidebar_tab_bar(&mut self, ui: &mut Ui) {
         let selected = self.right_sidebar_tab();
         let mut tabs = RightSidebarTab::ALL.to_vec();
@@ -258,7 +256,11 @@ impl OxiApp {
         ui.horizontal(|ui| {
             ui.set_height(SIDEBAR_HEADER_H);
             // All of them, in an assistant folder under git, only fit closer together.
-            ui.spacing_mut().item_spacing.x = if tabs.len() > 6 { BUTTON_GAP } else { 6.0 };
+            ui.spacing_mut().item_spacing.x = if tabs.len() == RightSidebarTab::ALL.len() {
+                BUTTON_GAP
+            } else {
+                6.0
+            };
             for tab in tabs {
                 let waits = tab == RightSidebarTab::Home && task_waits;
                 if tab_button(ui, tab, tab == selected, waits).clicked() {
@@ -409,7 +411,7 @@ mod tests {
     fn git_at_work_leaves_the_source_control_button_as_it_was() {
         let mut app = app();
         app.conv.git = crate::git::GitState::default();
-        app.conv.git_ui.epoch = 1;
+        app.conv.git_ui.in_repo = Some(false);
         app.conv.git.busy = true;
         let mut harness = sidebar_harness(app);
         assert!(harness.query_by_label("Source Control").is_none());
@@ -417,6 +419,29 @@ mod tests {
         harness.state_mut().conv.git.repo = true;
         harness.run_steps(3);
         assert!(harness.query_by_label("Source Control").is_some());
+    }
+
+    #[test]
+    fn source_control_stays_while_its_host_does_not_answer() {
+        let mut app = app();
+        let (snapshots, rx) = std::sync::mpsc::channel();
+        app.conv.git_ui.rx = Some(rx);
+        app.conv.right_sidebar.open = true;
+        app.conv.right_sidebar.tab = RightSidebarTab::SourceControl;
+        let mut answer = |repo, unreachable| {
+            let state = crate::git::GitState {
+                repo,
+                unreachable,
+                ..Default::default()
+            };
+            snapshots.send(state).unwrap();
+            app.drain_git(&egui::Context::default());
+            app.source_control_shown()
+        };
+        assert!(answer(true, false));
+        assert!(answer(false, true), "the connection dropped");
+        assert!(!answer(false, false), "no repository any more");
+        assert!(!answer(false, true));
     }
 
     #[test]
@@ -512,15 +537,13 @@ mod tests {
         app.conv.git.branch = "main".into();
         let harness = sidebar_harness(app);
 
-        let tab = harness.get_by_role_and_label(Role::Button, "Source Control");
-        assert!(!tab.accesskit_node().is_disabled());
+        harness.get_by_role_and_label(Role::Button, "Source Control");
         for label in ["Changes", "Branches", "Git History", "Compare"] {
             assert!(
                 harness.query_all_by_label(label).next().is_some(),
                 "{label} sub-tab"
             );
         }
-        assert!(harness.query_by_label("Not a git repository").is_none());
     }
 
     /// The whole window on `folder` with the right sidebar open. The settings its clicks save are

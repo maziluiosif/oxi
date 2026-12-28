@@ -3,8 +3,9 @@
 
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone as _, Timelike as _};
 
-use super::home::{empty_note, scroll};
-use super::memory::{FormAction, add_button, confirm_delete, form_card, row_button};
+use super::widgets::{
+    FormAction, add_button, confirm_delete, empty_note, form_card, row_button, scroll,
+};
 use super::*;
 use crate::app::right_sidebar::{CONTENT_GAP, FIELD_GAP, LIST_GAP};
 use crate::assistant::schedule::{EVERY_DAY, Weekly};
@@ -23,6 +24,7 @@ pub(super) struct ScheduleRow {
     /// Ran once and has nothing left to do.
     done: bool,
     next_run: Option<i64>,
+    last_run: Option<i64>,
     /// Its last run failed and is tried again then.
     retry_at: Option<i64>,
 }
@@ -40,8 +42,19 @@ impl ScheduleRow {
             enabled: v["enabled"].as_bool().unwrap_or(false),
             done: v["cron"].is_null() && next_run.is_none() && !v["last_run"].is_null(),
             next_run,
+            last_run: v["last_run"].as_i64(),
             retry_at: v["retry_at"].as_i64(),
         }
+    }
+
+    /// Runs at set hours, unlike "every 30 minutes", which is the same in every time zone.
+    fn goes_by_the_clock(&self) -> bool {
+        let Some(cron) = &self.cron else {
+            return false;
+        };
+        let mut fields = cron.split_whitespace().skip(1);
+        let any_hour = fields.next().is_some_and(|hour| hour.starts_with('*'));
+        !any_hour || fields.any(|field| field != "*")
     }
 
     /// When it runs and how it stands. A repeating one runs by the clock of its server, `zone`
@@ -51,9 +64,7 @@ impl ScheduleRow {
             return format!("Failed, tries again at {}", clock_time(at));
         }
         let mut when = self.when.clone();
-        // "Every 30 minutes" is the same everywhere.
-        let interval = when.starts_with("Every ") && !when.contains(" at ");
-        if let (Some(zone), Some(_), false) = (zone, &self.cron, interval) {
+        if let Some(zone) = zone.filter(|_| self.goes_by_the_clock()) {
             when = format!("{when} ({zone}\u{2019}s time)");
         }
         match self.next_run {
@@ -102,7 +113,7 @@ pub(super) struct SchedulesTab {
 
 impl SchedulesTab {
     pub(super) fn settle(&mut self, id: u64, result: &Result<Value, String>) -> bool {
-        Save::settle(&mut self.form, |form| &mut form.save, id, result)
+        SaveState::settle(&mut self.form, |form| &mut form.save, id, result)
     }
 }
 
@@ -148,9 +159,9 @@ struct ScheduleForm {
     /// When the schedule it changes runs. It is only sent once it differs: the server refuses a
     /// time that went by.
     before: Option<Timing>,
-    /// It changes one that ran and is over, which has to be switched on again.
+    /// It changes one that ran and is over. A new time switches it on again.
     done: bool,
-    save: Save,
+    save: SaveState,
 }
 
 impl ScheduleForm {
@@ -169,7 +180,7 @@ impl ScheduleForm {
             cron: String::new(),
             before: None,
             done: false,
-            save: Save::default(),
+            save: SaveState::default(),
         }
     }
 
@@ -194,14 +205,12 @@ impl ScheduleForm {
             }
         } else {
             form.repeat = Repeat::Once;
-            if let Some(at) = item.next_run {
+            if let Some(at) = item.next_run.or(item.last_run) {
                 form.date = format_time(at, "%Y-%m-%d");
                 form.time = format_time(at, "%H:%M");
             }
         }
-        if !item.done {
-            form.before = form.timing().ok();
-        }
+        form.before = form.timing().ok();
         form
     }
 
@@ -245,14 +254,12 @@ impl ScheduleForm {
         if let Some(id) = &self.id {
             params["id"] = json!(id);
         }
-        if self.done {
+        let timing = self.timing().ok();
+        let timing = timing.filter(|timing| Some(timing) != self.before.as_ref());
+        if self.done && timing.is_some() {
             params["enabled"] = json!(true);
         }
-        match self
-            .timing()
-            .ok()
-            .filter(|t| Some(t) != self.before.as_ref())
-        {
+        match timing {
             Some(Timing::At(at)) => params["at"] = json!(at),
             Some(Timing::Cron(cron)) => params["cron"] = json!(cron),
             None => {}
@@ -260,7 +267,12 @@ impl ScheduleForm {
         params
     }
 
-    fn show(&mut self, ui: &mut Ui, zone: Option<&str>) -> Option<FormAction> {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        zone: Option<&str>,
+        unavailable: Option<&str>,
+    ) -> Option<FormAction> {
         let title = if self.id.is_some() {
             "Edit schedule"
         } else {
@@ -273,7 +285,7 @@ impl ScheduleForm {
             timing.as_ref().err().copied()
         };
         let save = std::mem::take(&mut self.save);
-        let action = form_card(ui, title, &save, missing, |ui| {
+        let action = form_card(ui, title, &save, unavailable.or(missing), |ui| {
             chrome::settings_text_field(ui, &mut self.title, "Title, e.g. Morning report");
             chrome::settings_text_area(ui, &mut self.prompt, "What the assistant should do", 3);
             self.show_timing(ui);
@@ -312,8 +324,9 @@ impl ScheduleForm {
             });
         if let Some(i) = picked {
             let repeat = Repeat::ALL[i].0;
-            // Custom goes on from what was picked before.
+            // Custom starts from what was picked before, unless it has a cron already.
             if repeat == Repeat::Custom
+                && self.cron.trim().is_empty()
                 && let Ok(Timing::Cron(cron)) = self.timing()
             {
                 self.cron = cron;
@@ -383,10 +396,11 @@ impl ScheduleForm {
 impl OxiApp {
     /// The Scheduled tab of the right sidebar.
     pub(in crate::app) fn render_assistant_schedules(&mut self, ui: &mut Ui) {
-        let available = self.assistant_hub_unavailable_message().is_none();
+        let unavailable = self.assistant_unavailable_message();
+        let available = unavailable.is_none();
         let info = self.assistant_info();
         let schedules = info.map(|info| info.schedules.clone()).unwrap_or_default();
-        let mut tab = std::mem::take(&mut self.conv.assistant_panel.schedules);
+        let mut tab = std::mem::take(&mut self.assistant_panel().schedules);
         let zone = self.assistant_schedule_zone();
         let mut ask = None;
         let mut action = None;
@@ -403,7 +417,7 @@ impl OxiApp {
         ui.add_space(FIELD_GAP);
         scroll(ui, "assistant_schedules", |ui| {
             if let Some(form) = &mut tab.form {
-                action = form.show(ui, zone.as_deref());
+                action = form.show(ui, zone.as_deref(), unavailable.as_deref());
                 ui.add_space(LIST_GAP);
             }
             if schedules.is_empty() {
@@ -438,7 +452,7 @@ impl OxiApp {
             (Some(FormAction::Cancel), _) => tab.form = None,
             _ => {}
         }
-        self.conv.assistant_panel.schedules = tab;
+        self.assistant_panel().schedules = tab;
         if let Some((method, params)) = ask {
             self.route_assistant_action(method, params, "Could not change the schedule");
         }
@@ -466,7 +480,7 @@ fn render_schedule(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if tab.confirm_delete.as_ref() == Some(&item.id) {
-                if let Some(sure) = confirm_delete(ui) {
+                if let Some(sure) = confirm_delete(ui, available) {
                     tab.confirm_delete = None;
                     if sure {
                         *ask = Some(("schedule.delete", json!({"id": item.id})));
@@ -479,6 +493,7 @@ fn render_schedule(
                 let can_edit = available && tab.form.is_none();
                 if row_button(ui, ICON_PENCIL, "Edit", label("Edit"), can_edit) {
                     tab.form = Some(ScheduleForm::of(item, Local::now()));
+                    tab.confirm_delete = None;
                 }
                 if row_button(ui, ICON_PLAY, "Run now", label("Run"), available) {
                     *ask = Some(("schedule.run", json!({"id": item.id})));
@@ -629,11 +644,17 @@ mod tests {
     }
 
     #[test]
-    fn a_one_time_schedule_that_ran_is_switched_on_again() {
-        let item = row(json!({"enabled": false, "last_run": 5}));
-        let params = ScheduleForm::of(&item, morning()).params();
-        assert_eq!(params["enabled"], true);
-        assert!(params["at"].is_string());
+    fn a_one_time_schedule_that_ran_runs_again_only_at_a_new_time() {
+        let ran = morning().timestamp();
+        let item = row(json!({"enabled": false, "last_run": ran}));
+        let mut form = ScheduleForm::of(&item, morning());
+        assert_eq!((&*form.date, &*form.time), ("2026-12-29", "08:30"));
+        form.title = "Summary".into();
+        let params = json!({"id": "a", "title": "Summary", "prompt": "Sum up"});
+        assert_eq!(form.params(), params);
+        form.date = "2026-12-30".into();
+        assert_eq!(form.params()["enabled"], true);
+        assert!(form.params()["at"].is_string());
     }
 
     #[test]
@@ -646,11 +667,11 @@ mod tests {
         tab.get_by_label("Not connected to the assistant's server");
         tab.get_by_label("New schedule");
 
-        let form = |tab: &mut Tab| tab.state_mut().conv.assistant_panel.schedules.form.take();
+        let form = |tab: &mut Tab| tab.state_mut().assistant_panel().schedules.form.take();
         let mut sent = form(&mut tab).unwrap();
         assert_eq!(sent.params()["title"], "Report");
         sent.save.asked = Some(9);
-        tab.state_mut().conv.assistant_panel.schedules.form = Some(sent);
+        tab.state_mut().assistant_panel().schedules.form = Some(sent);
         let past = "2020-01-01 08:00 is in the past";
         tab.state_mut().on_assistant_form_saved(9, Err(past.into()));
         tab.run_steps(3);

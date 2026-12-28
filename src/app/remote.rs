@@ -1148,6 +1148,9 @@ impl OxiApp {
                             cache.pending_fallback.clear();
                         }
                     }
+                    Asked::AssistantForm(id) => {
+                        self.on_assistant_form_saved(id, Err("The connection was closed".into()));
+                    }
                     _ => {}
                 },
             }

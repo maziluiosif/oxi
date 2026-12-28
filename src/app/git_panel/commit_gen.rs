@@ -255,6 +255,9 @@ impl OxiApp {
         if let Some(state) = latest {
             if !state.busy {
                 self.conv.git_ui.epoch += 1;
+                if !state.unreachable {
+                    self.conv.git_ui.in_repo = Some(state.repo);
+                }
             }
             self.conv.git = state;
             self.settle_branch_delete();

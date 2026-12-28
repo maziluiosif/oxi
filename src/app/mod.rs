@@ -340,7 +340,7 @@ impl OxiApp {
                 setup_script_editor: None,
                 chores: Vec::new(),
                 right_sidebar,
-                assistant_panel: Default::default(),
+                assistant_panels: Default::default(),
                 git_ui: state::GitUiState::default(),
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,

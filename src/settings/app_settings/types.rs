@@ -328,6 +328,11 @@ impl RightSidebarTab {
         Self::History,
     ];
 
+    /// Whether the tab belongs to the assistant's chat.
+    pub fn is_assistants(self) -> bool {
+        matches!(self, Self::Home | Self::Memory | Self::Scheduled)
+    }
+
     /// The tab the first launch after the upgrade opens on.
     pub const FIRST_LAUNCH: Self = Self::Explorer;
 

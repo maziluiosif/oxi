@@ -90,6 +90,9 @@ pub struct GitLineChange {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GitState {
     pub repo: bool,
+    /// The host of a remote root did not answer, so whether it is a repository is not known.
+    #[serde(skip)]
+    pub unreachable: bool,
     pub branch: String,
     pub branches: Vec<String>,
     pub ahead: usize,
@@ -503,7 +506,7 @@ fn branch_status(cwd: &str) -> GitState {
             Err(error) if error.contains("unknown git call: branch_status") => {
                 handle_op(cwd, GitOp::Refresh)
             }
-            result => result.unwrap_or_else(|error| non_repo(Some(error))),
+            result => result.unwrap_or_else(unreachable),
         };
     }
     match open_repo(cwd) {
@@ -783,6 +786,13 @@ fn non_repo(error: Option<String>) -> GitState {
     }
 }
 
+fn unreachable(error: String) -> GitState {
+    GitState {
+        unreachable: true,
+        ..non_repo(Some(error))
+    }
+}
+
 /// Run one operation on the repository at `cwd` and return the snapshot after it, on the
 /// caller's thread (`oxi headless` answers git requests this way).
 pub fn run_op(cwd: &str, op: GitOp) -> GitState {
@@ -794,7 +804,7 @@ fn handle_op(cwd: &str, op: GitOp) -> GitState {
         return branch_status(cwd);
     }
     if let Some(result) = remote::call(cwd, "op", serde_json::json!({ "op": op })) {
-        return result.unwrap_or_else(|e| non_repo(Some(e)));
+        return result.unwrap_or_else(unreachable);
     }
     let repo = match open_repo(cwd) {
         Ok(repo) if !repo.is_bare() => repo,

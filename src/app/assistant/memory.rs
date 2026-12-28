@@ -1,7 +1,9 @@
 //! The Memory tab: what the assistant remembers between chats, and the form that adds an entry
 //! or changes one.
 
-use super::home::{empty_note, scroll};
+use super::widgets::{
+    FormAction, add_button, confirm_delete, empty_note, form_card, row_button, scroll,
+};
 use super::*;
 use crate::app::right_sidebar::{CONTENT_GAP, FIELD_GAP, LIST_GAP};
 use crate::ui::select_menu::{SelectMenu, SelectOption};
@@ -59,7 +61,7 @@ pub(super) struct MemoryTab {
 
 impl MemoryTab {
     pub(super) fn settle(&mut self, id: u64, result: &Result<Value, String>) -> bool {
-        Save::settle(&mut self.form, |form| &mut form.save, id, result)
+        SaveState::settle(&mut self.form, |form| &mut form.save, id, result)
     }
 }
 
@@ -69,7 +71,7 @@ struct MemoryForm {
     section: String,
     key: String,
     content: String,
-    save: Save,
+    save: SaveState,
 }
 
 impl Default for MemoryForm {
@@ -79,7 +81,7 @@ impl Default for MemoryForm {
             section: SECTIONS[0].0.into(),
             key: String::new(),
             content: String::new(),
-            save: Save::default(),
+            save: SaveState::default(),
         }
     }
 }
@@ -91,7 +93,7 @@ impl MemoryForm {
             section: entry.section.clone(),
             key: entry.key.clone(),
             content: entry.content.clone(),
-            save: Save::default(),
+            save: SaveState::default(),
         }
     }
 
@@ -107,7 +109,7 @@ impl MemoryForm {
         params
     }
 
-    fn show(&mut self, ui: &mut Ui) -> Option<FormAction> {
+    fn show(&mut self, ui: &mut Ui, unavailable: Option<&str>) -> Option<FormAction> {
         let title = if self.id.is_some() {
             "Edit entry"
         } else {
@@ -115,7 +117,7 @@ impl MemoryForm {
         };
         let complete = !self.key.trim().is_empty() && !self.content.trim().is_empty();
         let missing = (!complete).then_some("Fill in the name and what to remember");
-        form_card(ui, title, &self.save, missing, |ui| {
+        form_card(ui, title, &self.save, unavailable.or(missing), |ui| {
             let selected = SECTIONS.iter().position(|(slug, _)| *slug == self.section);
             let label = selected.map_or(self.section.as_str(), |i| SECTIONS[i].1);
             let picked = SelectMenu::new("assistant_memory_section", label)
@@ -140,74 +142,14 @@ impl MemoryForm {
     }
 }
 
-/// What a form's buttons ask for.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum FormAction {
-    Save,
-    Cancel,
-}
-
-/// A form of the assistant's tabs: its fields, the server's error and its buttons. `missing` says
-/// what keeps it from being saved.
-pub(super) fn form_card(
-    ui: &mut Ui,
-    title: &str,
-    save: &Save,
-    missing: Option<&str>,
-    fields: impl FnOnce(&mut Ui),
-) -> Option<FormAction> {
-    let mut action = None;
-    chrome::card_frame().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(strong_rich(title, FS_SMALL, c_text_strong()));
-        let saving = save.asked.is_some();
-        ui.add_enabled_ui(!saving, fields);
-        if let Some(error) = &save.error {
-            let error = RichText::new(error).size(FS_TINY).color(c_danger());
-            ui.add(egui::Label::new(error).wrap());
-        }
-        ui.horizontal(|ui| {
-            let button = chrome::primary_button_widget("Save");
-            let button = ui
-                .add_enabled(!saving && missing.is_none(), button)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_disabled_hover_text(missing.unwrap_or("Saving\u{2026}"));
-            if button.clicked() {
-                action = Some(FormAction::Save);
-            }
-            if chrome::ghost_button(ui, "Cancel", false).clicked() {
-                action = Some(FormAction::Cancel);
-            }
-            if saving {
-                crate::theme::small_spinner(ui);
-            }
-        });
-    });
-    action
-}
-
-/// The buttons in place of a row's own while its deletion waits for a second click, laid out from
-/// the right. `Some(true)` deletes.
-pub(super) fn confirm_delete(ui: &mut Ui) -> Option<bool> {
-    let keep = chrome::mini_button(ui, "Keep").clicked();
-    let delete = chrome::mini_button_icon_danger(ui, ICON_TRASH, "Delete", true).clicked();
-    (keep || delete).then_some(delete)
-}
-
-/// The button that opens a tab's empty form.
-pub(super) fn add_button(ui: &mut Ui, label: &str, enabled: bool) -> bool {
-    let button = chrome::mini_button_icon_enabled(ui, ICON_PLUS, "Add", enabled);
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    button.on_hover_text(label).clicked()
-}
-
 impl OxiApp {
     /// The Memory tab of the right sidebar.
     pub(in crate::app) fn render_assistant_memory(&mut self, ui: &mut Ui) {
-        let available = self.assistant_hub_unavailable_message().is_none();
+        let unavailable = self.assistant_unavailable_message();
+        let available = unavailable.is_none();
         let info = self.assistant_info();
         let entries = info.map(|info| info.memory.clone()).unwrap_or_default();
-        let mut tab = std::mem::take(&mut self.conv.assistant_panel.memory);
+        let mut tab = std::mem::take(&mut self.assistant_panel().memory);
         // One form at a time, so opening another never drops what was typed.
         let can_open = available && tab.form.is_none();
 
@@ -226,7 +168,7 @@ impl OxiApp {
         let mut delete = None;
         scroll(ui, "assistant_memory", |ui| {
             if let Some(form) = &mut tab.form {
-                action = form.show(ui);
+                action = form.show(ui, unavailable.as_deref());
                 ui.add_space(LIST_GAP);
             }
             if entries.is_empty() {
@@ -266,14 +208,11 @@ impl OxiApp {
             (Some(FormAction::Cancel), _) => tab.form = None,
             _ => {}
         }
-        self.conv.assistant_panel.memory = tab;
+        self.assistant_panel().memory = tab;
         if let Some(id) = delete {
-            self.memory_action("memory.delete", json!({"id": id}));
+            let failed = "Could not update assistant memory";
+            self.route_assistant_action("memory.delete", json!({"id": id}), failed);
         }
-    }
-
-    fn memory_action(&mut self, method: &str, params: Value) {
-        self.route_assistant_action(method, params, "Could not update assistant memory");
     }
 }
 
@@ -288,7 +227,7 @@ fn render_entry(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if tab.confirm_delete.as_ref() == Some(&entry.id) {
-                if let Some(sure) = confirm_delete(ui) {
+                if let Some(sure) = confirm_delete(ui, available) {
                     tab.confirm_delete = None;
                     *delete = sure.then(|| entry.id.clone());
                 }
@@ -316,13 +255,6 @@ fn render_entry(
     ui.add(egui::Label::new(content).wrap().selectable(true));
 }
 
-/// An icon button of a row, whose `name` says which row it acts on.
-pub(super) fn row_button(ui: &mut Ui, icon: &str, hint: &str, name: String, enabled: bool) -> bool {
-    let button = chrome::icon_button_plain_enabled(ui, icon, 22.0, false, enabled);
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name));
-    button.on_hover_text(hint).clicked()
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Tab, click, fill, tab_harness};
@@ -343,12 +275,12 @@ mod tests {
         let mut tab = memory();
         tab.get_by_label("Language");
         for needle in ["friday", "open loop", "INVOICES"] {
-            tab.state_mut().conv.assistant_panel.memory.filter = needle.into();
+            tab.state_mut().assistant_panel().memory.filter = needle.into();
             tab.run_steps(3);
             tab.get_by_label("Invoices");
             assert!(tab.query_by_label("Language").is_none(), "{needle}");
         }
-        tab.state_mut().conv.assistant_panel.memory.filter = "nothing".into();
+        tab.state_mut().assistant_panel().memory.filter = "nothing".into();
         tab.run_steps(3);
         tab.get_by_label("No entries match the filter");
     }
@@ -374,7 +306,7 @@ mod tests {
         tab.state_mut()
             .show_right_sidebar_tab(RightSidebarTab::Memory);
         tab.run_steps(3);
-        let form = tab.state().conv.assistant_panel.memory.form.as_ref();
+        let form = tab.state_mut().assistant_panel().memory.form.as_ref();
         let params = json!({"section": "profile", "key": "Tea", "content": "No sugar"});
         assert_eq!(form.unwrap().params(), params);
     }
@@ -384,22 +316,22 @@ mod tests {
         let mut tab = memory();
         click(&mut tab, "Edit \u{201c}Language\u{201d}");
         tab.get_by_label("Edit entry");
-        let form = |tab: &mut Tab| tab.state_mut().conv.assistant_panel.memory.form.take();
+        let form = |tab: &mut Tab| tab.state_mut().assistant_panel().memory.form.take();
         let mut sent = form(&mut tab).unwrap();
         assert_eq!(sent.params()["id"], "m1");
         sent.save.asked = Some(2);
-        tab.state_mut().conv.assistant_panel.memory.form = Some(sent);
+        tab.state_mut().assistant_panel().memory.form = Some(sent);
 
         let app = tab.state_mut();
         app.on_assistant_form_saved(1, Ok(Value::Null));
-        assert!(app.conv.assistant_panel.memory.form.is_some(), "not its");
+        assert!(app.assistant_panel().memory.form.is_some(), "not its");
         app.on_assistant_form_saved(2, Err("Too long".into()));
         tab.run_steps(3);
         tab.get_by_label("Too long");
 
         let mut again = form(&mut tab).unwrap();
         again.save.asked = Some(3);
-        tab.state_mut().conv.assistant_panel.memory.form = Some(again);
+        tab.state_mut().assistant_panel().memory.form = Some(again);
         tab.state_mut().on_assistant_form_saved(3, Ok(Value::Null));
         assert!(form(&mut tab).is_none());
     }

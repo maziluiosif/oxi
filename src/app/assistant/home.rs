@@ -1,11 +1,9 @@
 //! The Home tab: the hub the assistant runs on, the work it has going on in projects, and its
 //! conversation: how much it holds and the ways to make it smaller.
 
-use eframe::egui::{ScrollArea, scroll_area::ScrollBarVisibility};
-
+use super::widgets::{scroll, section_title};
 use super::*;
-use crate::app::right_sidebar::{CONTENT_GAP, FIELD_GAP, PADDING};
-use crate::ui::scrollbar::ScrollAreaExt as _;
+use crate::app::right_sidebar::{CONTENT_GAP, FIELD_GAP};
 
 pub(super) const START_FRESH_HINT: &str = "A blank conversation; this one stays in History";
 /// Between Home's sections.
@@ -26,29 +24,6 @@ impl AssistantContextInfo {
             ("Earlier chapters", self.chapters_rotated.to_string()),
         ]
     }
-}
-
-pub(super) fn section_title(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .font(FontId::new(FS_TINY, strong_font()))
-            .color(c_sidebar_section()),
-    );
-}
-
-/// The faint text of an empty list.
-pub(super) fn empty_note(ui: &mut Ui, text: &str) {
-    let text = RichText::new(text).size(FS_SMALL).color(c_text_muted());
-    ui.add(egui::Label::new(text).wrap());
-}
-
-/// The scrolling part of a tab.
-pub(super) fn scroll(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
-    ScrollArea::vertical()
-        .id_salt(id)
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-        .show_in_padding(ui, PADDING, add_contents);
 }
 
 impl OxiApp {
@@ -128,7 +103,7 @@ impl OxiApp {
             });
         }
         ui.add_space(FIELD_GAP);
-        let unavailable = self.assistant_hub_unavailable_message();
+        let unavailable = self.assistant_unavailable_message();
         ui.horizontal_wrapped(|ui| {
             if unavailable.is_some() {
                 ui.disable();
@@ -181,6 +156,7 @@ impl OxiApp {
             resumable: bool,
         }
         let host = self.assistant_daemon_host().to_string();
+        let available = self.assistant_unavailable_message().is_none();
         let rows: Vec<TaskRow> = self
             .assistant_tasks()
             .into_iter()
@@ -233,27 +209,33 @@ impl OxiApp {
                         crate::theme::small_spinner(ui);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ended
-                            && chrome::dismiss_button(ui)
-                                .on_hover_text("Dismiss")
-                                .clicked()
-                        {
-                            dismiss = Some(row);
-                        }
-                        if row.resumable
-                            && chrome::mini_button(ui, "Resume")
-                                .on_hover_text("Go on where it was cut short")
-                                .clicked()
-                        {
-                            resume = Some(row);
-                        }
-                        if !ended
-                            && chrome::mini_button(ui, "Stop")
-                                .on_hover_text("Stop this task")
-                                .clicked()
-                        {
-                            stop = Some(row);
-                        }
+                        // These ask the server; opening the chat does not.
+                        ui.scope(|ui| {
+                            if !available {
+                                ui.disable();
+                            }
+                            if ended
+                                && chrome::dismiss_button(ui)
+                                    .on_hover_text("Dismiss")
+                                    .clicked()
+                            {
+                                dismiss = Some(row);
+                            }
+                            if row.resumable
+                                && chrome::mini_button(ui, "Resume")
+                                    .on_hover_text("Go on where it was cut short")
+                                    .clicked()
+                            {
+                                resume = Some(row);
+                            }
+                            if !ended
+                                && chrome::mini_button(ui, "Stop")
+                                    .on_hover_text("Stop this task")
+                                    .clicked()
+                            {
+                                stop = Some(row);
+                            }
+                        });
                         if row.chat.is_some()
                             && chrome::mini_button(
                                 ui,

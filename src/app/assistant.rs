@@ -17,52 +17,28 @@ use crate::theme::*;
 use crate::ui::chrome;
 use memory::{MemoryRow, memory_from_wire};
 use schedules::{ScheduleRow, schedules_from_wire};
+use widgets::SaveState;
 
 mod home;
 mod hub;
 mod memory;
 mod schedules;
+mod widgets;
 pub(super) use hub::HubState;
 
-/// What the assistant's tabs of the right sidebar keep between frames.
+/// What the assistant's tabs of the right sidebar keep between frames, for each server: an entry
+/// being edited is one of its own, and another server can have a different one by the same id.
 #[derive(Default)]
-pub(crate) struct AssistantPanel {
-    memory: memory::MemoryTab,
-    schedules: schedules::SchedulesTab,
+pub(crate) struct AssistantPanels {
+    by_host: std::collections::HashMap<String, AssistantPanel>,
     /// Counts the forms' saves, to know which one an answer is for.
     saves: u64,
 }
 
-/// Where a form's save stands. The form keeps its text until the server took it.
 #[derive(Default)]
-struct Save {
-    /// The save that is on its way.
-    asked: Option<u64>,
-    /// Why the last one did not work.
-    error: Option<String>,
-}
-
-impl Save {
-    /// Takes the answer to save `id`, for the form in `slot`, which closes once the server has
-    /// what it holds. False when the answer is not for it.
-    fn settle<F>(
-        slot: &mut Option<F>,
-        save: impl Fn(&mut F) -> &mut Save,
-        id: u64,
-        result: &Result<Value, String>,
-    ) -> bool {
-        let Some(form) = slot.as_mut().map(save).filter(|s| s.asked == Some(id)) else {
-            return false;
-        };
-        match result {
-            Ok(_) => *slot = None,
-            Err(error) => {
-                form.asked = None;
-                form.error = Some(error.clone());
-            }
-        }
-        true
-    }
+struct AssistantPanel {
+    memory: memory::MemoryTab,
+    schedules: schedules::SchedulesTab,
 }
 
 /// Status of the configured primary assistant host (hub).
@@ -269,8 +245,31 @@ impl OxiApp {
         }
     }
 
+    /// Why nothing can be asked of the assistant's server now: its hub is unavailable, or the
+    /// server it follows without one is not connected.
+    fn assistant_unavailable_message(&self) -> Option<String> {
+        self.assistant_hub_unavailable_message().or_else(|| {
+            let host = self.assistant_daemon_host();
+            if self.remote.connected(host).is_some() {
+                None
+            } else if host != LOCAL_MACHINE {
+                let name = self.conv.servers.display_name(host);
+                Some(format!("Not connected to {name}"))
+            } else {
+                self.uses_local_daemon()
+                    .then(|| "The oxi server in the background is not connected".into())
+            }
+        })
+    }
+
+    /// What its tabs keep for the server it is on.
+    fn assistant_panel(&mut self) -> &mut AssistantPanel {
+        let host = self.assistant_daemon_host().to_string();
+        self.conv.assistant_panels.by_host.entry(host).or_default()
+    }
+
     /// Work the assistant handed to project chats that is still going, or was interrupted and
-    /// waits for the user: what the sidebar row and its menu show from anywhere in the app.
+    /// waits for the user: what Home lists, and the sidebar row counts from anywhere in the app.
     fn assistant_tasks(&self) -> Vec<&super::remote::DaemonDelegationRow> {
         let host = self.assistant_daemon_host();
         self.remote
@@ -802,8 +801,8 @@ impl OxiApp {
 
     /// Send what a form holds to the assistant's server. The form keeps the result: the save that
     /// is on its way, or why it could not be sent.
-    fn send_assistant_form(&mut self, method: &str, params: Value) -> Save {
-        let failed = |error: String| Save {
+    fn send_assistant_form(&mut self, method: &str, params: Value) -> SaveState {
+        let failed = |error: String| SaveState {
             asked: None,
             error: Some(error),
         };
@@ -811,12 +810,12 @@ impl OxiApp {
             return failed(message);
         }
         let host = self.assistant_daemon_host().to_string();
-        let id = self.conv.assistant_panel.saves + 1;
-        self.conv.assistant_panel.saves = id;
+        self.conv.assistant_panels.saves += 1;
+        let id = self.conv.assistant_panels.saves;
         if !self.remote_save_assistant_form(&host, method, params, id) {
             return failed("Not connected to the assistant's server".into());
         }
-        Save {
+        SaveState {
             asked: Some(id),
             error: None,
         }
@@ -825,11 +824,10 @@ impl OxiApp {
     /// The server answered save `id`: its form closes, or shows what is wrong. The form may be
     /// gone by then.
     pub(super) fn on_assistant_form_saved(&mut self, id: u64, result: Result<Value, String>) {
-        let panel = &mut self.conv.assistant_panel;
-        if !panel.memory.settle(id, &result)
-            && !panel.schedules.settle(id, &result)
-            && let Err(error) = result
-        {
+        let mut panels = self.conv.assistant_panels.by_host.values_mut();
+        let taken = panels
+            .any(|panel| panel.memory.settle(id, &result) || panel.schedules.settle(id, &result));
+        if let (false, Err(error)) = (taken, result) {
             self.conv.sidebar.notice = Some(format!("Could not save: {error}"));
         }
     }
@@ -848,7 +846,7 @@ impl OxiApp {
 
     /// Show `tab`, one of its own, from anywhere: its chat comes with it.
     pub(super) fn show_assistant_tab(&mut self, tab: crate::settings::RightSidebarTab) {
-        if !self.assistant_shown() || self.conv.settings_page.open {
+        if !self.assistant_shown() {
             self.open_assistant();
         }
         self.show_right_sidebar_tab(tab);
@@ -1058,8 +1056,20 @@ impl OxiApp {
         });
     }
 
+    /// Try the server the assistant is on again, and its primary when that is another.
     fn reconnect_assistant_hub(&mut self) {
-        if let Some(host) = self.conv.settings.assistant_hub_host().map(str::to_string) {
+        let settings = &self.conv.settings;
+        let primary = settings.assistant_hosts.first().map(String::as_str);
+        let primary = primary
+            .map(hub::transport)
+            .or(settings.assistant_hub_host());
+        let mut hosts = vec![self.assistant_daemon_host().to_string()];
+        hosts.extend(primary.map(str::to_string));
+        hosts.dedup();
+        for host in hosts {
+            if host == LOCAL_MACHINE && !self.uses_local_daemon() {
+                continue;
+            }
             self.retry_remote_host(&host);
             self.remote_fetch_assistant(&host);
         }
@@ -1743,5 +1753,32 @@ mod tests {
         app.show_assistant_tab(RightSidebarTab::Scheduled);
         assert!(app.assistant_shown());
         assert!(app.right_sidebar_shows(RightSidebarTab::Scheduled));
+    }
+
+    /// Two servers can have different entries by the same id.
+    #[test]
+    fn a_draft_stays_with_the_server_it_was_written_for() {
+        let mut tab = tab_harness(RightSidebarTab::Memory, json!({}));
+        click(&mut tab, "Add a memory entry");
+        tab.get_by_label("New entry");
+        let app = tab.state_mut();
+        let pinned = |app: &mut OxiApp, host: Option<&str>| {
+            let settings = &mut app.conv.settings;
+            settings.set_primary_assistant_host(host.map(str::to_string));
+        };
+        let root = "ssh://mini/home/me/oxi-assistant";
+        app.conv.workspaces[0].root_path = root.into();
+        app.conv.active_workspace = 0;
+        pinned(app, Some("mini"));
+        tab.run_steps(3);
+        assert!(tab.query_by_label("New entry").is_none());
+        let add = tab.get_by_role_and_label(Role::Button, "Add a memory entry");
+        assert!(add.accesskit_node().is_disabled(), "mini is not connected");
+
+        let app = tab.state_mut();
+        app.conv.active_workspace = 1;
+        pinned(app, None);
+        tab.run_steps(3);
+        tab.get_by_label("New entry");
     }
 }
