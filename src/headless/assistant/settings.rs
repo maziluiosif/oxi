@@ -358,7 +358,10 @@ impl Server {
     }
 
     /// A chat's session file and its project's folder, from the id `list_chats` gives.
-    pub(super) fn chat_location(&mut self, id: &str) -> Result<(String, String), String> {
+    pub(in crate::headless) fn chat_location(
+        &mut self,
+        id: &str,
+    ) -> Result<(String, String), String> {
         let id = id.trim().trim_matches(['[', ']']);
         let file = session_store::all_session_files(None)
             .into_iter()
@@ -367,9 +370,11 @@ impl Server {
             .ok_or_else(|| format!("No chat with id `{id}`."))?;
         let folder = Path::new(&file).parent();
         // Session files are kept per project; the project's folder is needed to run there.
-        let root = match self.chats.get(&file) {
-            Some(chat) => chat.root.clone(),
-            None => self
+        let gone = session_store::removed_worktree_of(&file);
+        let root = match (self.chats.get(&file), gone) {
+            (_, Some(gone)) if gone.project.is_dir() => gone.project.to_string_lossy().to_string(),
+            (Some(chat), _) => chat.root.clone(),
+            (None, _) => self
                 .list_workspaces()
                 .as_array()
                 .into_iter()

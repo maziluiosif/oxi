@@ -195,6 +195,15 @@ impl HeadlessDelegatedTask {
         let _ = std::fs::remove_file(crate::delegation::status_path(&self.dir, &self.status.task));
     }
 
+    /// The folder its chat is listed under: its work tree, or its project once that is gone.
+    fn chat_root(&self) -> String {
+        let worktree = self.status.worktree.as_ref();
+        worktree
+            .filter(|path| Path::new(path).is_dir())
+            .unwrap_or(&self.work_root)
+            .clone()
+    }
+
     fn to_wire_json(&self, live: Option<&TaskLive>) -> Value {
         let live = live.filter(|_| !self.status.state.ended());
         let discardable = self
@@ -209,6 +218,7 @@ impl HeadlessDelegatedTask {
             "parent_chat": self.parent_chat,
             "parent_root": self.parent_root,
             "work_root": self.work_root,
+            "chat_root": self.chat_root(),
             "status": self.status,
             "delivered": self.delivered,
             "discardable": discardable,
@@ -2121,8 +2131,7 @@ impl Server {
                 if result.is_ok()
                     && let Some(wt) = root.as_deref()
                 {
-                    self.close_worktree_sessions(wt);
-                    self.notify("worktree_removed", json!({"path": wt}));
+                    self.worktree_removed(wt);
                 }
                 if !parent_deleted || result.is_err() {
                     let text = result.unwrap_or_else(|e| e);

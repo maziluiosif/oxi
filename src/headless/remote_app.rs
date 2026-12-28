@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Chat, Server, root_param, str_param, unix_secs};
+use super::{Chat, Server, chat_root_param, root_param, str_param, unix_secs};
 use crate::agent::AgentEvent;
 use crate::remote::protocol;
 use std::path::Path;
@@ -50,7 +50,7 @@ impl Server {
 
     /// `chat.get`: the chat as the server has it, from message `from` on (all by default).
     pub(super) fn get_chat(&mut self, params: &Value) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         self.load_chat(&root, &id)?;
         let config = self.ensure_config(&id);
@@ -91,7 +91,7 @@ impl Server {
 
     /// `chat.save`: replace an idle chat's transcript, title or config with the app's.
     pub(super) fn save_chat(&mut self, params: &Value) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         let chat = self.load_chat(&root, &id)?;
         if chat.run.is_some() {

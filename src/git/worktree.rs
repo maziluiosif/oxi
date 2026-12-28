@@ -184,10 +184,34 @@ pub fn create(cwd: &Path, new: &NewWorktree) -> Result<PathBuf, String> {
         })
         .unwrap_or_default();
     // `join("")` would add a trailing separator, and `/a/b/` is not the workspace `/a/b`.
-    if relative.as_os_str().is_empty() {
-        return Ok(folder);
+    let made = if relative.as_os_str().is_empty() {
+        folder
+    } else {
+        folder.join(relative)
+    };
+    crate::session_store::remember_worktree(&made, cwd);
+    Ok(made)
+}
+
+/// Whether the repository of project `root` remembers the work tree oxi made at `stamp`
+/// (`<date>-<time>[-<n>]`), which is gone: its branch, here or on a remote, or a snapshot taken
+/// as one of its chats, started at `chats` (unix seconds), began. Snapshots are kept in the
+/// repository all its work trees share.
+pub(crate) fn made_here(root: &Path, stamp: &str, chats: &[u64]) -> bool {
+    let Ok(repo) = open_repo(&root.to_string_lossy()) else {
+        return false;
+    };
+    let branch = format!("{BRANCH_PREFIX}{stamp}");
+    if repo.find_branch(&branch, BranchType::Local).is_ok()
+        || repo
+            .references_glob(&format!("refs/remotes/*/{branch}"))
+            .is_ok_and(|mut refs| refs.next().is_some())
+    {
+        return true;
     }
-    Ok(folder.join(relative))
+    super::checkpoint::taken_at(&repo)
+        .iter()
+        .any(|taken| chats.iter().any(|chat| taken.abs_diff(*chat) <= 2))
 }
 
 /// Git's name for the work tree in folder `name`.
@@ -574,6 +598,16 @@ pub fn remove(path: &Path, opts: RemoveOptions) -> Result<Removed, String> {
             .canonicalize()
             .is_ok_and(|p| p == folder_canon);
         if same {
+            // Its chats stay, and belong to the project from now on. `path` can be a folder in
+            // it, or another spelling of it.
+            let inside = path
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.strip_prefix(&folder_canon).ok().map(Path::to_path_buf))
+                .filter(|sub| !sub.as_os_str().is_empty());
+            let project = inside.map_or_else(|| main_root.clone(), |sub| main_root.join(sub));
+            crate::session_store::keep_chats_of(&folder, &main_root);
+            crate::session_store::keep_chats_of(path, &project);
             std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
             worktree
                 .prune(Some(

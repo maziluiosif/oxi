@@ -412,7 +412,8 @@ fn bounded_workspace_dir_name(parent: &Path, key: &str) -> String {
     format!("--{hash}--")
 }
 
-fn sanitize_path_component(raw: &str) -> String {
+/// `raw` as one folder name: separators and the characters Windows rejects become dashes.
+pub(crate) fn sanitize_path_component(raw: &str) -> String {
     let safe: String = raw
         .chars()
         .map(|ch| {

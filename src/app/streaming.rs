@@ -249,6 +249,9 @@ impl OxiApp {
         if self.active_waiting_response() || self.compaction_active_for(key) {
             return;
         }
+        if self.held_for_folder_consent(key) {
+            return;
+        }
         let Some(user_idx) = self.last_user_prompt_index(key) else {
             return;
         };
@@ -315,6 +318,9 @@ impl OxiApp {
     ) {
         let key = self.active_session_key();
         if self.active_waiting_response() || self.compaction_active_for(key) {
+            return;
+        }
+        if self.held_for_folder_consent(key) {
             return;
         }
         let failed = self.ensure_session_config(key).provider;
@@ -506,6 +512,11 @@ impl OxiApp {
             _ => {}
         }
 
+        if self.needs_folder_consent(key) {
+            self.ask_to_continue_in_project(key);
+            return;
+        }
+
         let session_config = self.ensure_session_config(key);
         // Don't send into a session whose history is mid-compaction.
         if self.compaction_active_for(key) {
@@ -584,7 +595,16 @@ impl OxiApp {
         let expanded = if daemon {
             text.clone()
         } else {
-            super::mentions::expand_at_mentions(&text, &cwd)
+            let expanded = super::mentions::expand_at_mentions(&text, &cwd);
+            let session = self.session_by_key(key);
+            match session
+                .session_file
+                .as_deref()
+                .and_then(session_store::removed_worktree_of)
+            {
+                Some(gone) => gone.tell_agent(expanded, &session.messages),
+                None => expanded,
+            }
         };
         if self.start_prompt(key, &text, &expanded, &user_attachments) {
             self.composer_mut(key).input.clear();
@@ -800,6 +820,10 @@ impl OxiApp {
         key: SessionKey,
         wire_candidate: Option<crate::model::WireCache>,
     ) -> Result<(), String> {
+        // Every way to send ends here.
+        if self.needs_folder_consent(key) {
+            return Err("This chat's work tree was removed".into());
+        }
         let mut session_config = self.ensure_session_config(key);
         if session_config.lead.is_some() {
             self.admit_worker_turn(key)?;

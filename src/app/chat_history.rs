@@ -498,7 +498,10 @@ impl OxiApp {
         let session = self.session_by_key(key);
         let title = sidebar_session_title_display(&session.title);
         let age = format_relative_time(session.modified);
-        let place = self.history_place_label(key.workspace_idx);
+        let mut place = self.history_place_label(key.workspace_idx);
+        if self.needs_folder_consent(key) {
+            place.push_str(" · removed work tree");
+        }
         let exportable = self.chat_exportable(key);
 
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());

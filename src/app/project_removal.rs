@@ -252,7 +252,14 @@ impl OxiApp {
             ));
             return;
         }
-        self.delete_workspace(wi);
+        let root = &self.conv.workspaces[wi].root_path;
+        if !crate::remote::is_remote(root)
+            && crate::session_store::project_of_removed(std::path::Path::new(root)).is_some()
+        {
+            self.drop_removed_worktree(wi);
+        } else {
+            self.delete_workspace(wi);
+        }
     }
 
     /// Stop what runs in workspace `wi`, then move its folder to the Trash. A server ends a

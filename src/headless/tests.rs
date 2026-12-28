@@ -1275,3 +1275,65 @@ fn assistant_routed_task_is_idempotent_and_returns_final_report() {
     assert!(result["report"].as_str().unwrap().contains("mode=default"));
     assert_eq!(server.delegations.len(), 1);
 }
+
+/// A chat whose work tree was merged or discarded is its project's: listed there, readable by
+/// the folder it was known by, and it goes on in the project's folder only once agreed.
+#[test]
+fn a_chat_of_a_removed_work_tree_opens_and_asks_before_it_runs_in_the_project() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
+    let (tx, rx) = mpsc::channel();
+    let name = format!("headless-gone-{:x}", rand::random::<u32>());
+    let (mut server, project) = fake_agent_server(tx, &name);
+    let worktree = crate::git::worktree::worktrees_dir().join(format!("{name}-20260102-030405"));
+    std::fs::create_dir_all(&worktree).unwrap();
+    session_store::remember_worktree(&worktree, Path::new(&project));
+    let old = worktree.to_string_lossy().to_string();
+    let sent = server
+        .send_prompt(&json!({"root": old, "text": "one"}))
+        .unwrap();
+    let chat = sent["chat"].as_str().unwrap().to_string();
+    serve_until(&mut server, &rx, |s| s.chats[&chat].run.is_none());
+    let ids = |list: &Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|c| c["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let listed = server.list_chats(&json!({"root": project})).unwrap();
+    assert!(!ids(&listed).contains(&chat), "listed in its work tree");
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    let listed = server.list_chats(&json!({"root": project})).unwrap();
+    assert_eq!(ids(&listed), std::slice::from_ref(&chat));
+    assert_eq!(listed[0]["continued"], false);
+    assert!(listed[0]["removed_worktree"].is_string());
+    let opened = server
+        .open_chat(&json!({"root": old, "chat": chat}))
+        .unwrap();
+    assert_eq!(opened["messages"].as_array().unwrap().len(), 2);
+    let short = Path::new(&chat).file_stem().unwrap().to_str().unwrap();
+    let place = server.chat_location(short).unwrap();
+    assert_eq!(place, (chat.clone(), project.clone()));
+
+    // A message, and its retransmission, are refused with the folder's name.
+    let message = json!({"root": old, "chat": chat, "text": "two", "requestId": "a"});
+    for _ in 0..2 {
+        let refused = server.send_prompt(&message).unwrap_err();
+        assert!(refused.contains(&name), "{refused}");
+    }
+    assert_eq!(server.chats[&chat].session.messages.len(), 2);
+    // Another folder than the one it would run in is no agreement.
+    let elsewhere = json!({"root": old, "chat": chat, "text": "three", "continue_in": old});
+    server.send_prompt(&elsewhere).unwrap_err();
+
+    let agreed = json!({"root": project, "chat": chat, "text": "two", "continue_in": project});
+    server.send_prompt(&agreed).unwrap();
+    assert_eq!(server.chats[&chat].root, project);
+    serve_until(&mut server, &rx, |s| s.chats[&chat].run.is_none());
+    let messages = &server.chats[&chat].session.messages;
+    assert!(session_store::moved_note(&messages[2].text).is_some());
+    // Asked once.
+    let next = json!({"root": project, "chat": chat, "text": "three"});
+    server.send_prompt(&next).unwrap();
+    serve_until(&mut server, &rx, |s| s.chats[&chat].run.is_none());
+    assert!(!worktree.exists(), "the old folder is not made again");
+}

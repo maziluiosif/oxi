@@ -233,6 +233,7 @@ impl OxiApp {
             self.acp.close(&acp_key);
         }
         self.drop_workspace(wi);
+        self.conv.sidebar.removing_worktrees.push(root.clone());
         // Deleting the folder can take seconds (build output, node_modules).
         self.spawn_chore("Could not remove the work tree", move || {
             crate::git::worktree::remove(&root, opts).map(drop)
@@ -491,7 +492,7 @@ impl OxiApp {
                 continue;
             }
             let root = self.conv.workspaces[wi].root_path.clone();
-            self.delete_workspace(wi);
+            self.drop_removed_worktree(wi);
             if self
                 .conv
                 .workspaces
@@ -502,6 +503,14 @@ impl OxiApp {
             }
         }
         self.conv.sidebar.vanished_worktrees = hidden;
+        let removing = std::mem::take(&mut self.conv.sidebar.removing_worktrees);
+        let (there, gone): (Vec<_>, Vec<_>) = removing.into_iter().partition(|root| root.exists());
+        self.conv.sidebar.removing_worktrees = there;
+        for root in gone {
+            if let Some(project) = crate::session_store::project_of_removed(&root) {
+                self.list_chats_again(&project);
+            }
+        }
     }
 
     /// Whether dropping workspace `wi` would lose something the user wrote or runs: a file with

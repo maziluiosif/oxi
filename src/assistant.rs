@@ -294,7 +294,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "Continue an existing chat in its own folder/worktree as the user, without re-reading the project here. If the user is busy in that chat, the message waits in its queue and runs right after. Its concise answer comes back to this chat like a start_work report.".into(),
             json!({
                 "chat": { "type": "string", "description": "Chat id, from list_chats or chat_search" },
-                "text": { "type": "string" }
+                "text": { "type": "string" },
+                "continue_in_project": { "type": "boolean", "description": "Only for a chat whose worktree was merged or removed: go on directly in the project's own folder. Tell the user where it works." }
             }),
             &["chat", "text"],
         ),

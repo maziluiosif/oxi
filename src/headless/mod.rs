@@ -472,6 +472,9 @@ struct Server {
     keep_awake: crate::keep_awake::KeepAwake,
     /// Recent `prompt.send` request ids and the chat each went to, newest last.
     receipts: VecDeque<(String, String)>,
+    /// Chats whose work tree is gone, with the text and `requestId` of the message refused last
+    /// (see [`Server::agree_on_folder`]).
+    refused_folder: HashMap<String, (String, Option<String>)>,
     /// In-flight helper-model chat title completions `(root, chat_id, auto_title, rx)`.
     title_gen: Vec<(
         String,
@@ -502,6 +505,15 @@ struct Server {
 
 /// `prompt.send` request ids remembered in memory.
 const MAX_RECEIPTS: usize = 256;
+
+/// Why a message to a chat whose work tree is gone was not sent, and what sending it does.
+fn folder_gone_message(gone: &session_store::RemovedWorktree) -> String {
+    format!(
+        "The work tree this chat worked in was removed. To go on in the project's own folder, {}, \
+         send the message again.",
+        crate::agent::acp::cli_manage::shorten_home_path(&gone.project)
+    )
+}
 
 impl Server {
     fn new(tx: Sender<Input>, executor: AgentExecutor, daemon: bool) -> Self {
@@ -538,6 +550,7 @@ impl Server {
             last_disk_check: Instant::now(),
             keep_awake: Default::default(),
             receipts: VecDeque::new(),
+            refused_folder: HashMap::new(),
             title_gen: Vec::new(),
             helper_titles: HashMap::new(),
             delegations: Vec::new(),
@@ -1030,6 +1043,7 @@ impl Server {
                 self.create_project(&json!({"path": root, "git_init": false}))?;
             }
         }
+        let own_dir = session_store::workspace_session_dir(&root);
         let chats: Vec<Value> = session_store::load_workspace_sessions(&root)
             .into_iter()
             .filter_map(|session| {
@@ -1041,8 +1055,16 @@ impl Server {
                     .or(session.config.as_ref());
                 let acp_key = acp_session_key_for(&id, config);
                 let bg_tools = crate::agent::acp::has_background_tools(&acp_key);
+                let elsewhere = Path::new(&id).parent() != Some(own_dir.as_path());
+                let gone = elsewhere
+                    .then(|| session_store::removed_worktree_of(&id))
+                    .flatten();
                 Some(json!({
                     "id": id,
+                    // The work tree it ran in no longer exists; until the user agrees to go on
+                    // in this folder (`continue_in` of `prompt.send`), a message is refused.
+                    "removed_worktree": gone.as_ref().map(|g| &g.worktree),
+                    "continued": gone.as_ref().is_some_and(|g| g.continued),
                     "title": title,
                     "modified": unix_secs(live.map_or(session.modified, |c| c.session.modified)),
                     "provider": config.map(|c| c.provider.slug()),
@@ -1069,7 +1091,12 @@ impl Server {
             recover_interrupted(&mut chat, id);
             self.chats.insert(id.to_string(), chat);
         }
-        Ok(self.chats.get_mut(id).expect("chat just inserted"))
+        let chat = self.chats.get_mut(id).expect("chat just inserted");
+        // Loaded while its work tree still existed: it belongs to the project now.
+        if chat.run.is_none() && chat.root != root && !Path::new(&chat.root).is_dir() {
+            chat.root = root.to_string();
+        }
+        Ok(chat)
     }
 
     /// Read an idle chat again when another process (the app) wrote its file, and tell the
@@ -1126,7 +1153,7 @@ impl Server {
     }
 
     fn open_chat(&mut self, params: &Value) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         self.load_chat(&root, &id)?;
         let config = self.ensure_config(&id);
@@ -1222,7 +1249,7 @@ impl Server {
     }
 
     fn set_config_scoped(&mut self, params: &Value, remember: bool) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let Some(id) = params["chat"].as_str().map(str::to_string) else {
             // A chat not sent yet: remember the pick for when it is.
             let base = self.default_config(&root);
@@ -1255,7 +1282,7 @@ impl Server {
     /// Set one of the agent's options (permission mode, fast mode…) as the composer does for a
     /// local chat: on the running agent, else kept for its launch.
     fn set_agent_option(&mut self, params: &Value, to: ReplyTo) -> Result<(), String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         let config_id = str_param(params, "configId")?;
         self.load_chat(&root, &id)?;
@@ -1313,7 +1340,7 @@ impl Server {
     }
 
     fn rename_chat(&mut self, params: &Value) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         let title = str_param(params, "title")?.trim().to_string();
         if title.is_empty() {
@@ -1330,7 +1357,7 @@ impl Server {
     }
 
     fn delete_chat(&mut self, params: &Value) -> Result<Value, String> {
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
         let id = str_param(params, "chat")?;
         let acp_key = self
             .chats
@@ -1353,7 +1380,11 @@ impl Server {
 
     fn send_prompt(&mut self, params: &Value) -> Result<Value, String> {
         self.refresh_settings();
-        let root = root_param(params)?;
+        let root = chat_root_param(params)?;
+        // Before anything is saved into that folder.
+        if let Some(id) = params["chat"].as_str() {
+            self.agree_on_folder(id, &root, params)?;
+        }
         let mut attachments = Vec::new();
         for item in params["attachments"].as_array().into_iter().flatten() {
             if item.get("file").is_some() {
@@ -1457,6 +1488,46 @@ impl Server {
         Ok(json!({"chat": id, "title": title, "queued": 0, "user_index": user, "user": stored}))
     }
 
+    /// Chat `id` ran in a work tree that is gone, so a message would now run in the project's own
+    /// folder: only once the user agreed to that. The app asks and says so (`continue_in`). Other
+    /// clients show the refusal, which names the folder, and the same message sent again is the
+    /// answer; one the client only retransmitted has the same `requestId`.
+    fn agree_on_folder(&mut self, id: &str, root: &str, params: &Value) -> Result<(), String> {
+        let Some(gone) = session_store::removed_worktree_of(id).filter(|gone| !gone.continued)
+        else {
+            self.refused_folder.remove(id);
+            return Ok(());
+        };
+        let asked = (
+            params["text"].as_str().unwrap_or_default().to_string(),
+            params["requestId"].as_str().map(str::to_string),
+        );
+        let folder = |path: &str| Path::new(path).canonicalize().unwrap_or(path.into());
+        let agreed = params["continue_in"]
+            .as_str()
+            .is_some_and(|path| folder(path) == folder(root))
+            || self.refused_folder.get(id).is_some_and(|(text, request)| {
+                *text == asked.0 && (request.is_none() || *request != asked.1)
+            });
+        if !agreed {
+            self.refused_folder.insert(id.to_string(), asked);
+            return Err(folder_gone_message(&gone));
+        }
+        session_store::continue_in_project(id)?;
+        self.refused_folder.remove(id);
+        Ok(())
+    }
+
+    /// The work tree at `path` was removed: its agents stop, and its chats are listed under its
+    /// project from now on.
+    fn worktree_removed(&mut self, path: &str) {
+        self.close_worktree_sessions(path);
+        self.notify("worktree_removed", json!({"path": path}));
+        if let Some(project) = session_store::project_of_removed(Path::new(path)) {
+            self.notify("chats_changed", json!({"root": project}));
+        }
+    }
+
     fn remember_request(&mut self, request: String, chat: String) {
         if self.receipts.len() == MAX_RECEIPTS {
             self.receipts.pop_front();
@@ -1505,6 +1576,12 @@ impl Server {
     /// Append the prompt and an empty reply, save, and start the agent. Takes the chat out of
     /// the map and puts it back under its session file path, which a new chat only gets here.
     fn start_turn(&mut self, mut chat: Chat, prompt: Prompt) -> Result<String, String> {
+        let gone = chat.id().and_then(session_store::removed_worktree_of);
+        if let Some(gone) = gone.as_ref().filter(|gone| !gone.continued) {
+            let id = chat.id().expect("a saved chat").to_string();
+            self.chats.insert(id, chat);
+            return Err(folder_gone_message(gone));
+        }
         let config = match chat.session.config.clone() {
             Some(config) => config,
             None => {
@@ -1552,6 +1629,9 @@ impl Server {
         let lead_chat = config.provider == LlmProviderKind::Orchestrator;
         if lead_chat && !self.delegation_enabled {
             expanded = format!("{}\n\n{expanded}", crate::orchestrator::SOLO_NOTICE);
+        }
+        if let Some(gone) = &gone {
+            expanded = gone.tell_agent(expanded, &chat.session.messages);
         }
         let wire_candidate = chat.session.wire_cache.take();
         let mut settings = self.settings.clone();

@@ -546,7 +546,7 @@ impl Server {
                 });
                 Box::new(move |server| {
                     let message = merged?;
-                    server.finish_worktree_merge(&plan.target.path);
+                    server.worktree_removed(&plan.target.path);
                     Ok(message)
                 })
             }),
@@ -721,7 +721,10 @@ impl Server {
                 }
                 Ok(answer)
             }
-            crate::assistant::MESSAGE_CHAT => self.message_chat(dir, &text("chat")?, text("text")?),
+            crate::assistant::MESSAGE_CHAT => {
+                let in_project = args["continue_in_project"].as_bool().unwrap_or(false);
+                self.message_chat(dir, &text("chat")?, text("text")?, in_project)
+            }
             crate::assistant::SCHEDULE_CREATE => {
                 let made = self
                     .assistant
@@ -976,8 +979,7 @@ impl Server {
             ));
         }
         let removed = crate::orchestrator::remove_worker_tree(Path::new(&target.path))?;
-        self.close_worktree_sessions(&target.path);
-        self.notify("worktree_removed", json!({"path": target.path}));
+        self.worktree_removed(&target.path);
         Ok(format!(
             "Discarded worktree \"{}\" in {} ({}) {}.",
             target.name,
@@ -1004,13 +1006,8 @@ impl Server {
     ) -> Result<String, String> {
         let plan = self.plan_worktree_merge(args, worktrees_root, home)?;
         let message = plan.run(check)?;
-        self.finish_worktree_merge(&plan.target.path);
+        self.worktree_removed(&plan.target.path);
         Ok(message)
-    }
-
-    fn finish_worktree_merge(&mut self, path: &str) {
-        self.close_worktree_sessions(path);
-        self.notify("worktree_removed", json!({"path": path}));
     }
 
     fn plan_worktree_merge(
@@ -1183,10 +1180,24 @@ impl Server {
         Ok(config)
     }
 
-    fn message_chat(&mut self, dir: &Path, id: &str, text: String) -> Result<String, String> {
+    fn message_chat(
+        &mut self,
+        dir: &Path,
+        id: &str,
+        text: String,
+        in_project: bool,
+    ) -> Result<String, String> {
         let (file, root) = self.chat_location(id)?;
         if crate::assistant::is_chats_dir(&root) {
             return Err("That is a chat with you, not a project's.".into());
+        }
+        let gone = session_store::removed_worktree_of(&file).filter(|gone| !gone.continued);
+        if gone.is_some() && !in_project {
+            return Err(format!(
+                "The worktree of that chat was removed, so it would go on directly in {root}, not \
+                 in a worktree of its own. If that is fine, pass continue_in_project: true and tell \
+                 the user where it works; else start_work with what it needs to know."
+            ));
         }
         if let Some(t) = self.delegations.iter().find(|t| {
             !t.status.state.ended()
@@ -1210,6 +1221,9 @@ impl Server {
             return Err("That chat belongs to an orchestrator; write to its lead instead.".into());
         }
         let title = chat.session.title.clone();
+        if gone.is_some() {
+            session_store::continue_in_project(&file)?;
+        }
         let config = self.ensure_config(&file).effective_config(&self.settings);
         let project = super::place_label(&root);
         let (task, note) = self.start_assistant_task(

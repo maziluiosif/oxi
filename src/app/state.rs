@@ -116,6 +116,12 @@ pub enum ConfirmAction {
     MergeWorktree {
         wi: usize,
     },
+    /// Send what chat `si`'s composer holds, in the project's folder: the work tree the chat ran
+    /// in is gone.
+    ContinueInProject {
+        wi: usize,
+        si: usize,
+    },
     /// Go back to before user message `index` of a chat (see [`super::rewind`]).
     Rewind {
         wi: usize,
@@ -171,6 +177,7 @@ impl ConfirmAction {
             | Self::DeleteWorkspace { wi, .. }
             | Self::RemoveWorktree { wi }
             | Self::MergeWorktree { wi }
+            | Self::ContinueInProject { wi, .. }
             | Self::Rewind { wi, .. }
             | Self::CloseTabs { wi, .. }
             | Self::RestartTerminal { wi, .. } => Some(wi),
@@ -778,6 +785,8 @@ pub struct SidebarState {
     /// When the sidebar last looked for work trees whose folder is gone
     /// (`OxiApp::prune_vanished_worktrees`); `None` checks on the next frame.
     pub vanished_check: Option<Instant>,
+    /// Work trees being deleted in the background: once gone, their chats are their project's.
+    pub removing_worktrees: Vec<std::path::PathBuf>,
     /// Roots of work trees whose folder is gone but that couldn't be removed yet (a chat in
     /// them still runs). The sidebar doesn't list them.
     pub vanished_worktrees: HashSet<String>,
@@ -1142,6 +1151,9 @@ pub struct ConversationState {
     /// What removing the work tree behind [`Self::confirm_prompt`] would lose, and the
     /// user's choices about it.
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
+    /// Listed chats that ran in a work tree that is gone, by session file, and whether the user
+    /// agreed to go on in the project's folder (see [`super::removed_worktree`]).
+    pub removed_worktree_chats: HashMap<String, bool>,
     /// What the merge behind [`Self::confirm_prompt`] would bring into the main checkout.
     pub merge_check: Option<super::worktrees::MergeCheck>,
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.

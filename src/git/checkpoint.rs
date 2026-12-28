@@ -70,6 +70,12 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// When each snapshot of `repo` was last taken (unix seconds).
+pub(super) fn taken_at(repo: &Repository) -> Vec<u64> {
+    let refs = checkpoint_refs(repo).unwrap_or_default();
+    refs.into_iter().map(|(_, secs, _)| secs).collect()
+}
+
 /// Snapshot refs of `repo`: (ref name, seconds it was taken, tree id).
 fn checkpoint_refs(repo: &Repository) -> Result<Vec<(String, u64, String)>, String> {
     let mut refs = Vec::new();

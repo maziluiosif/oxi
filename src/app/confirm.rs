@@ -590,6 +590,7 @@ impl OxiApp {
                 )
             }
             ConfirmAction::MergeWorktree { wi } => self.merge_texts(*wi),
+            ConfirmAction::ContinueInProject { wi, .. } => self.continue_in_project_texts(*wi),
             ConfirmAction::Rewind { wi, si, index, .. } => {
                 let later = self
                     .conv
@@ -752,6 +753,11 @@ impl OxiApp {
                 if let Some(agreed) = agreed.as_ref().and_then(|check| check.agreed()) {
                     self.merge_worktree(wi, Some(agreed.clone()));
                 }
+            }
+            ConfirmAction::ContinueInProject { wi, si } => {
+                let key = self.session_key(wi, si);
+                self.agree_to_project_folder(key);
+                self.send_message_for(key, false);
             }
             ConfirmAction::Rewind {
                 wi,

@@ -71,6 +71,7 @@ mod notify;
 mod queue;
 mod remote;
 mod remote_admin;
+mod removed_worktree;
 mod review;
 mod review_comments;
 mod rewind;
@@ -252,6 +253,7 @@ impl OxiApp {
                 }),
             );
         }
+        removed_worktree::list_chats_once(&mut workspaces);
         let no_workspace = workspaces.is_empty();
         if no_workspace {
             workspaces.push(Self::scratch_workspace());
@@ -347,6 +349,7 @@ impl OxiApp {
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
+                removed_worktree_chats: Default::default(),
                 merge_check: None,
                 project_removal: None,
                 trash_when_stopped: Vec::new(),

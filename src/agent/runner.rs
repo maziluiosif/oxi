@@ -592,6 +592,9 @@ async fn run_acp_turn(
             let mut raw = m.clone();
             raw.text = crate::app::mentions::strip_mention_context(&m.text).to_string();
             let resources = crate::app::mentions::mentioned_paths(&raw.text, &cwd);
+            if let Some(note) = crate::session_store::moved_note(&m.text) {
+                raw.text = format!("{}\n\n{note}", raw.text);
+            }
             (raw.user_prompt_text(), resources)
         })
         .unwrap_or_default();

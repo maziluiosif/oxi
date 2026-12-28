@@ -133,6 +133,9 @@ pub(crate) struct DaemonDelegationRow {
     pub cleaning_up: bool,
     /// Project it works in, as the daemon names it (its work tree, if any, is in `status`).
     pub work_root: String,
+    /// The folder its chat is listed under now, when the daemon says so: its work tree can be
+    /// gone.
+    pub chat_root: Option<String>,
     /// What a running task does now, and since when it runs (unix seconds). Workers say it in
     /// `status`.
     pub activity: Option<String>,
@@ -163,6 +166,9 @@ impl DaemonDelegationRow {
 
     /// The folder its chat runs in.
     pub(crate) fn chat_root(&self) -> Option<String> {
+        if let Some(root) = &self.chat_root {
+            return Some(daemon_location(&self.host, root));
+        }
         self.worktree_location().or_else(|| {
             (!self.work_root.is_empty()).then(|| daemon_location(&self.host, &self.work_root))
         })
@@ -188,6 +194,7 @@ impl DaemonDelegationRow {
             preparing: v["preparing"].as_bool().unwrap_or(false),
             cleaning_up: v["cleaning_up"].as_bool().unwrap_or(false),
             work_root: v["work_root"].as_str().unwrap_or_default().to_string(),
+            chat_root: v["chat_root"].as_str().map(str::to_string),
             activity: v["activity"].as_str().map(str::to_string),
             needs_approval: v["needs_approval"].as_bool().unwrap_or(false),
             started_at: v["started_at"].as_i64(),
@@ -2082,9 +2089,20 @@ impl OxiApp {
                 chats
                     .iter()
                     .map(|c| (daemon_location(&host, &str_of(c, "id")), c.clone()))
+                    // Of a removed work tree whose workspace stays for its unsaved work.
+                    .filter(|(file, _)| {
+                        self.key_for_file(file)
+                            .is_none_or(|key| key.workspace_idx == wi)
+                    })
                     .collect()
             })
             .unwrap_or_default();
+        for (file, chat) in &listed {
+            if chat["removed_worktree"].is_string() {
+                let agreed = self.conv.removed_worktree_chats.entry(file.clone());
+                *agreed.or_default() |= chat["continued"].as_bool().unwrap_or(false);
+            }
+        }
         listed.sort_by_key(|(_, c)| std::cmp::Reverse(c["modified"].as_u64().unwrap_or(0)));
         let session_from = |file: &str, chat: &Value| {
             let mut session = Self::blank_session(str_of(chat, "title"));
@@ -2384,6 +2402,11 @@ impl OxiApp {
             "history_hash": protocol::messages_hash(history),
             "agent_options": agent_options,
         });
+        if let Some(file) = &session.session_file
+            && self.conv.removed_worktree_chats.get(file) == Some(&true)
+        {
+            params["continue_in"] = json!(root_path);
+        }
         if chat.is_none() {
             params.as_object_mut().expect("object").remove("chat");
             // A new chat may start from a transcript (a fork); the server has none to compare.
@@ -2581,17 +2604,36 @@ impl OxiApp {
         }
         let gone =
             |root: &str| !crate::remote::is_remote(root) && !std::path::Path::new(root).is_dir();
-        let Some(root) = root.filter(|root| !gone(root)) else {
-            self.notify_composer("The folder that chat worked in is gone.");
+        // Its work tree was merged or removed: it is its project's chat now.
+        let project = || {
+            let project = crate::session_store::removed_worktree_of(file)?.project;
+            Some(project.to_string_lossy().into_owned())
+        };
+        let root = root
+            .filter(|root| !gone(root))
+            .map(str::to_string)
+            .or_else(project)
+            .filter(|root| !gone(root));
+        let Some(root) = root else {
+            self.notify_composer(
+                "The folder that chat worked in is gone, and so is its project's, or oxi can't \
+                 tell which project it was.",
+            );
             return;
         };
-        self.open_workspace_path(root.to_string());
+        self.open_workspace_path(root);
         self.remote.awaited_chat = Some((file.to_string(), std::time::Instant::now()));
         self.open_awaited_chat();
         let wi = self.conv.active_workspace;
         if self.remote.awaited_chat.is_some() && self.is_daemon_workspace(wi) {
             // The project was open already, but its list is older than the chat.
             self.remote_list_chats(wi);
+        } else if self.remote.awaited_chat.is_some()
+            && let Some(session) = crate::session_store::load_session_summary(file)
+        {
+            self.insert_session_row(wi, session);
+            self.layout_chats_changed(wi);
+            self.open_awaited_chat();
         }
     }
 
