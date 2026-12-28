@@ -26,7 +26,7 @@ pub(super) use hub::HubState;
 
 /// What the assistant's tabs of the right sidebar keep between frames.
 #[derive(Default)]
-pub(super) struct AssistantPanel {
+pub(crate) struct AssistantPanel {
     memory: memory::MemoryTab,
     schedules: schedules::SchedulesTab,
     /// Counts the forms' saves, to know which one an answer is for.
@@ -1116,8 +1116,8 @@ mod tests {
         .unwrap();
         assert_eq!(info.root, "ssh://box/home/me/oxi-assistant");
         assert!(crate::assistant::is_assistant_workspace(&info.root));
-        assert_eq!(info.schedules[0].state(), "Every day at 08:00 · paused");
-        assert_eq!(info.schedules[1].state(), "Once · done");
+        assert_eq!(info.schedules[0].state(None), "Every day at 08:00 · paused");
+        assert_eq!(info.schedules[1].state(Some("box")), "Once · done");
     }
 
     #[test]

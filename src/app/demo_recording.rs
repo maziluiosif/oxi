@@ -4228,6 +4228,15 @@ fn review_assistant(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(6);
         rec.still(name);
     }
+    rec.harness
+        .get_by_label("Watch the release build and say when it is done")
+        .click();
+    rec.harness
+        .get_by_label("Edit \u{201c}Morning report\u{201d}")
+        .click();
+    rec.harness.run_steps(6);
+    rec.still("assistant-schedule-form");
+    rec.harness.get_by_label("Cancel").click();
     rec.app().conv.right_sidebar = right;
     rec.harness.run_steps(2);
     // The list above the composer belongs to daemon chats; nothing here connects to one.
