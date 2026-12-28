@@ -437,8 +437,12 @@ impl OxiApp {
 
     /// The project's name as the sidebar shows it: the folder name alone, like the breadcrumb,
     /// with its parent folder added only when another open project has the same name. Remote
-    /// projects include their server's display name (e.g. `oxi · mac-mini`).
+    /// projects include their server's display name (e.g. `oxi · mac-mini`). A work tree listed
+    /// on its own, because its project is not open, is named after both.
     pub(crate) fn sidebar_project_label(&self, wi: usize) -> String {
+        if let Some(info) = &self.conv.workspaces[wi].worktree {
+            return info.label_in_project();
+        }
         let root = &self.conv.workspaces[wi].root_path;
         let host_label = |path: &str, base: String| match crate::remote::host_of(path) {
             Some(host) => {
@@ -1021,6 +1025,7 @@ mod tests {
                 branch: "oxi/task".into(),
                 main_root: main.into(),
                 main_branch: "dev".into(),
+                ..Default::default()
             }),
         }
     }

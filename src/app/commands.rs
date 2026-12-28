@@ -49,6 +49,8 @@ pub(crate) enum AppAction {
     AssistantTab(RightSidebarTab),
     ChatSplit,
     NewWorktreeChat,
+    /// The same, asking for a name first.
+    NewWorktree,
     FocusNextGroup,
     /// The group that touches the focused one on this side.
     FocusGroup(Side),
@@ -637,6 +639,7 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
                 c(run("New Work Tree Chat", NewWorktreeChat)),
+                c(run("New Work Tree…", NewWorktree)),
                 c(Command {
                     shortcut: Some((cmd(), Key::Backslash)),
                     ..run("Focus Next Group", FocusNextGroup)
@@ -917,6 +920,7 @@ impl OxiApp {
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_beside(),
             AppAction::NewWorktreeChat => self.new_worktree_chat(),
+            AppAction::NewWorktree => self.open_new_worktree_dialog(self.conv.active_workspace),
             AppAction::FocusNextGroup => self.focus_next_group(),
             AppAction::FocusGroup(side) => self.focus_group_on(side),
             AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {

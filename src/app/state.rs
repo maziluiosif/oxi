@@ -1123,6 +1123,8 @@ pub struct ConversationState {
     pub worktree_setups: Vec<super::worktree_setup::WorktreeSetup>,
     /// The work tree setup script being edited: (main checkout root, draft).
     pub setup_script_editor: Option<(String, String)>,
+    /// The open "New work tree" or "Rename work tree" dialog.
+    pub worktree_dialog: Option<super::worktree_dialog::WorktreeDialog>,
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,

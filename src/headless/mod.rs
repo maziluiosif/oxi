@@ -270,6 +270,26 @@ impl Chat {
     }
 }
 
+/// The work tree folder `root` is (in), if it is one.
+fn linked_worktree(root: &str) -> Option<crate::git::worktree::WorktreeInfo> {
+    let path = Path::new(root);
+    // A work tree's `.git` is a file. Checked first, since opening every folder's repository to
+    // find out is slower.
+    let candidate =
+        path.join(".git").is_file() || path.starts_with(crate::git::worktree::worktrees_dir());
+    candidate
+        .then(|| crate::git::worktree::info(path))
+        .flatten()
+}
+
+/// What to call the project folder `root` in a list: a work tree by its project and name.
+fn place_label(root: &str) -> String {
+    match linked_worktree(root) {
+        Some(info) => info.label_in_project(),
+        None => crate::theme::workspace_short_label(root),
+    }
+}
+
 fn file_mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -978,9 +998,12 @@ impl Server {
             if crate::workspace_removal::is_removed(settings, path) {
                 return;
             }
-            let name = Path::new(path)
-                .file_name()
-                .map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+            let name = match linked_worktree(path) {
+                Some(info) => info.label_in_project(),
+                None => Path::new(path)
+                    .file_name()
+                    .map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string()),
+            };
             out.push(json!({
                 "path": path,
                 "name": name,

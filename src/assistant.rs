@@ -240,7 +240,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         define(
             WORKTREE_LIST,
-            "List oxi-managed git worktrees currently on disk with their project, branch, path, uncommitted/commit status, and whether a chat is active in them.".into(),
+            "List oxi-managed git worktrees currently on disk with their project, name (as the user sees it), branch, path, uncommitted/commit status, and whether a chat is active in them.".into(),
             json!({
                 "project": { "type": "string", "description": "Optional project name or folder to filter by" }
             }),
@@ -248,20 +248,20 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         define(
             WORKTREE_DISCARD,
-            "Discard an oxi-managed git worktree and delete its oxi/... branch. Refuses non-oxi folders (such as main checkouts or .claude/worktrees) and worktrees with an active running chat.".into(),
+            "Discard an oxi-managed git worktree and delete the branch oxi made for it; a branch of the user's own that is checked out there is kept. Refuses non-oxi folders (such as main checkouts or .claude/worktrees) and worktrees with an active running chat.".into(),
             json!({
                 "path": { "type": "string", "description": "Worktree path from worktree_list" },
-                "branch": { "type": "string", "description": "Worktree branch name (e.g. oxi/...)" },
+                "branch": { "type": "string", "description": "Worktree branch name, from worktree_list" },
                 "project": { "type": "string", "description": "Optional project name or folder to disambiguate branch" }
             }),
             &[],
         ),
         define(
             WORKTREE_MERGE,
-            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and branch if clean or empty; keeps them intact and reports exact files on conflicts.".into(),
+            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and the branch oxi made for it if clean or empty (a branch of the user's own is kept); keeps them intact and reports exact files on conflicts.".into(),
             json!({
                 "path": { "type": "string", "description": "Worktree path from worktree_list" },
-                "branch": { "type": "string", "description": "Worktree branch name (e.g. oxi/...)" },
+                "branch": { "type": "string", "description": "Worktree branch name, from worktree_list" },
                 "project": { "type": "string", "description": "Optional project name or folder to disambiguate branch" }
             }),
             &[],

@@ -111,6 +111,7 @@ impl OxiApp {
             || self.remote.dialog.is_some()
             || self.conv.sidebar.renaming_server.is_some()
             || self.conv.setup_script_editor.is_some()
+            || self.conv.worktree_dialog.is_some()
             || self.pull_requests.dialog.is_some()
             || self.conv.import_sessions.is_some()
             || self.remote.admin.terminal_job.is_some()
@@ -342,10 +343,14 @@ impl OxiApp {
                     None => "Also move its folder to the Trash".to_string(),
                 });
             };
-            return Some(format!(
-                "Also delete the work tree folder and branch \u{201c}{}\u{201d}",
-                info.branch
-            ));
+            let (branch, deleted) = self.removed_branch(*wi, info);
+            return Some(if deleted {
+                format!("Also delete the work tree folder and branch \u{201c}{branch}\u{201d}")
+            } else {
+                format!(
+                    "Also delete the work tree folder (branch \u{201c}{branch}\u{201d} is kept)"
+                )
+            });
         }
         let ConfirmAction::DeleteSession { wi, si, .. } = action else {
             return None;
@@ -356,20 +361,46 @@ impl OxiApp {
         if (0..workspace.sessions.len()).any(|i| i != *si && self.session_row_is_running(*wi, i)) {
             return None;
         }
-        Some(match others {
-            0 => format!("Also remove the work tree \u{201c}{}\u{201d}", info.branch),
-            1 => format!(
-                "Also remove the work tree \u{201c}{}\u{201d} and its other chat",
-                info.branch
-            ),
-            n => format!(
-                "Also remove the work tree \u{201c}{}\u{201d} and its {n} other chats",
-                info.branch
-            ),
-        })
+        let name = self.worktree_name(*wi);
+        let chats = match others {
+            0 => String::new(),
+            1 => " and its other chat".into(),
+            n => format!(" and its {n} other chats"),
+        };
+        let (branch, deleted) = self.removed_branch(*wi, info);
+        let branch = match (branch == name, deleted) {
+            (true, true) => String::new(),
+            (false, true) => format!(" (branch {branch})"),
+            (_, false) => format!(" (branch {branch} is kept)"),
+        };
+        Some(format!(
+            "Also remove the work tree \u{201c}{name}\u{201d}{branch}{chats}"
+        ))
     }
 
-    fn confirm_texts(&self, action: &ConfirmAction) -> (String, String, Option<String>, String) {
+    /// The branch checked out in work tree `wi`, and whether removing the work tree deletes it:
+    /// from the check behind the dialog, once it is done.
+    fn removed_branch(
+        &self,
+        wi: usize,
+        info: &crate::git::worktree::WorktreeInfo,
+    ) -> (String, bool) {
+        let checked = self
+            .conv
+            .worktree_risk
+            .as_ref()
+            .filter(|check| check.root == self.conv.workspaces[wi].root_path)
+            .and_then(|check| Some((check.result.as_ref()?.as_ref().ok()?, check.keep_branch)));
+        match checked {
+            Some((risk, keep)) => (risk.branch.clone(), risk.owns_branch && !keep),
+            None => (info.branch.clone(), info.owns_branch()),
+        }
+    }
+
+    pub(super) fn confirm_texts(
+        &self,
+        action: &ConfirmAction,
+    ) -> (String, String, Option<String>, String) {
         match action {
             ConfirmAction::DeleteSession {
                 wi,
@@ -401,7 +432,7 @@ impl OxiApp {
             ConfirmAction::DeleteWorkspace { wi, remove_folder } => {
                 let workspace = self.conv.workspaces.get(*wi);
                 let name = workspace
-                    .map(|w| crate::theme::workspace_sidebar_label(&w.root_path))
+                    .map(|_| self.workspace_name(*wi))
                     .unwrap_or_else(|| "this project".to_string());
                 let project = workspace.is_some_and(|w| w.worktree.is_none());
                 let host = workspace.and_then(|w| crate::remote::host_of(&w.root_path));
@@ -452,16 +483,31 @@ impl OxiApp {
                 )
             }
             ConfirmAction::RemoveWorktree { wi } => {
-                let branch = self
+                let info = self
                     .conv
                     .workspaces
                     .get(*wi)
-                    .and_then(|w| w.worktree.as_ref())
-                    .map(|w| w.branch.clone())
-                    .unwrap_or_default();
+                    .and_then(|w| w.worktree.as_ref());
+                let body = match info {
+                    Some(info) => {
+                        let name = self.worktree_name(*wi);
+                        let (branch, deleted) = self.removed_branch(*wi, info);
+                        format!(
+                            "The work tree \u{201c}{name}\u{201d} will be deleted{} \
+                             \u{201c}{branch}\u{201d}{}.",
+                            if deleted {
+                                ", with its branch"
+                            } else {
+                                ". Its branch"
+                            },
+                            if deleted { "" } else { " is kept" },
+                        )
+                    }
+                    None => "The work tree will be deleted.".to_string(),
+                };
                 (
                     "Remove work tree?".to_string(),
-                    format!("The work tree of \u{201c}{branch}\u{201d} will be deleted."),
+                    body,
                     Some("This action cannot be undone.".to_string()),
                     "Remove".to_string(),
                 )

@@ -45,8 +45,8 @@ impl OxiApp {
             .then(|| self.sidebar_branch_label(wi))
             .filter(|label| label != "Checkout");
         let root_label = match &self.conv.workspaces[wi].worktree {
-            Some(_) if parent.is_some() => self.sidebar_branch_label(wi),
-            Some(info) => crate::app::worktrees::worktree_label(info),
+            Some(_) if parent.is_some() => self.worktree_name(wi),
+            Some(_) => self.sidebar_project_label(wi),
             None if checkout_row => checkout_branch
                 .clone()
                 .unwrap_or_else(|| self.sidebar_project_label(wi)),
@@ -68,6 +68,10 @@ impl OxiApp {
         let active_checkout = !project_header && wi == self.conv.active_workspace;
         let pinned = project_header && self.project_is_pinned(wi);
         let main_badge = checkout_branch.is_some();
+        let shows_branch = self.conv.workspaces[wi]
+            .worktree
+            .as_ref()
+            .is_none_or(|info| !info.record.is_named());
         // A folded row summarizes the chats it hides: (need you, running).
         let (needs_you, running_hidden) = if folded {
             let hidden = &self.conv.sidebar.hidden_activity;
@@ -239,13 +243,17 @@ impl OxiApp {
                     append(strong_rich(name, FS_TINY, c_text_strong()));
                 } else {
                     // Branches read as code: small monospace, quieter than the project.
-                    append(RichText::new(name).font(FontId::monospace(FS_TINY)).color(
-                        if active_checkout {
-                            c_text_strong()
-                        } else {
-                            c_text_muted()
-                        },
-                    ));
+                    // A work tree's name is text like any other.
+                    let font = if shows_branch {
+                        FontId::monospace(FS_TINY)
+                    } else {
+                        FontId::proportional(FS_TINY)
+                    };
+                    append(RichText::new(name).font(font).color(if active_checkout {
+                        c_text_strong()
+                    } else {
+                        c_text_muted()
+                    }));
                 }
                 if main_badge {
                     append(RichText::new("  main").size(FS_TINY).color(c_text_faint()));
@@ -425,8 +433,9 @@ impl OxiApp {
         let worktree = self.conv.workspaces[wi].worktree.clone();
         let mut tip: Vec<String> = match &worktree {
             Some(info) => vec![format!(
-                "Work tree · {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click for merge and removal",
-                info.branch,
+                "Work tree · {}\nBranch: {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click to rename, merge or remove",
+                self.worktree_name(wi),
+                self.sidebar_branch_label(wi),
                 info.main_root.display(),
                 info.main_branch,
                 root_path,
@@ -479,6 +488,14 @@ impl OxiApp {
                         self.start_worktree_chat(wi);
                         ui.close();
                     }
+                    if ui
+                        .button("New work tree…")
+                        .on_hover_text("The same, with a name you choose")
+                        .clicked()
+                    {
+                        self.open_new_worktree_dialog(wi);
+                        ui.close();
+                    }
                     let has_setup = self
                         .conv
                         .settings
@@ -500,6 +517,14 @@ impl OxiApp {
                     }
                 }
                 Some(info) => {
+                    if ui
+                        .button("Rename…")
+                        .on_hover_text("Changes the name oxi shows; the branch keeps its name")
+                        .clicked()
+                    {
+                        self.open_rename_worktree_dialog(wi);
+                        ui.close();
+                    }
                     let merge = ui
                         .add_enabled(
                             !ws_running,

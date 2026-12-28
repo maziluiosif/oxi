@@ -10,6 +10,7 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::state::Workspace;
+use crate::git::worktree::NewWorktree;
 
 /// The check behind a confirmation that would delete a work tree: what would be lost
 /// (see [`crate::git::worktree::removal_risk`]) and how the user chose to handle it.
@@ -59,7 +60,7 @@ impl OxiApp {
             Some(info) => info.main_root.clone(),
             None => PathBuf::from(&workspace.root_path),
         };
-        self.start_worktree_chat_at(root);
+        self.start_worktree_chat_at(root, NewWorktree::default());
     }
 
     /// Create a work tree off workspace `wi`'s repository in the background, then open a chat
@@ -67,19 +68,19 @@ impl OxiApp {
     pub(crate) fn start_worktree_chat(&mut self, wi: usize) {
         self.conv.workspaces[wi].sidebar_folded = false;
         let root = PathBuf::from(&self.conv.workspaces[wi].root_path);
-        if self.start_worktree_chat_at(root) {
+        if self.start_worktree_chat_at(root, NewWorktree::default()) {
             self.sync_workspaces_to_settings();
         }
     }
 
     /// Create a work tree off the repository at `root`; false when another operation runs.
-    pub(crate) fn start_worktree_chat_at(&mut self, root: PathBuf) -> bool {
+    pub(crate) fn start_worktree_chat_at(&mut self, root: PathBuf, new: NewWorktree) -> bool {
         if !self.conv.worktree_ops.is_empty() {
             self.notify_composer("A work tree operation is already in progress…");
             return false;
         }
         self.spawn_worktree_op(move || {
-            WorktreeResult::Created(crate::git::worktree::create(&root))
+            WorktreeResult::Created(crate::git::worktree::create(&root, &new))
         });
         self.notify_composer("Creating a work tree…");
         true
@@ -171,7 +172,7 @@ impl OxiApp {
         self.drop_workspace(wi);
         // Deleting the folder can take seconds (build output, node_modules).
         self.spawn_chore("Could not remove the work tree", move || {
-            crate::git::worktree::remove(&root, opts)
+            crate::git::worktree::remove(&root, opts).map(drop)
         });
     }
 
@@ -256,6 +257,122 @@ impl OxiApp {
     }
 }
 
+impl OxiApp {
+    /// The name of work tree workspace `wi`, wherever it is listed: the one the user gave it,
+    /// its task's or chat's title, or its branch. "Checkout" for a checkout with no branch.
+    pub(crate) fn worktree_name(&self, wi: usize) -> String {
+        match &self.conv.workspaces[wi].worktree {
+            Some(info) if info.record.is_named() => info.label(),
+            _ => self.sidebar_branch_label(wi),
+        }
+    }
+
+    /// The name of workspace `wi`: a work tree's own, else the project's folder.
+    pub(crate) fn workspace_name(&self, wi: usize) -> String {
+        if self.conv.workspaces[wi].worktree.is_some() {
+            self.worktree_name(wi)
+        } else {
+            crate::theme::workspace_sidebar_label(&self.conv.workspaces[wi].root_path)
+        }
+    }
+
+    /// Where a chat of workspace `wi` lives: `project` (the name of its project `top`), and the
+    /// work tree's name.
+    pub(crate) fn place_in_project(&self, wi: usize, top: usize, project: String) -> String {
+        if top != wi && self.conv.workspaces[wi].worktree.is_some() {
+            format!("{project} · {}", self.worktree_name(wi))
+        } else {
+            project
+        }
+    }
+
+    /// Name each work tree made without a name after its first chat, once that has a title, and
+    /// again when the title changes. Saved with the work tree, for the server and other windows.
+    /// Called each frame; it writes only when a title changed.
+    pub(crate) fn follow_chat_titles(&mut self) {
+        for ws in &mut self.conv.workspaces {
+            let Some(info) = ws.worktree.as_mut().filter(|i| i.record.follows_chat) else {
+                continue;
+            };
+            let Some((file, title)) = naming_chat(&ws.sessions, &info.record) else {
+                continue;
+            };
+            if info.record.title.as_ref() == Some(&title) {
+                continue;
+            }
+            info.record.title = Some(title.clone());
+            info.record.title_chat = Some(file.clone());
+            let saved = crate::git::worktree::update_record(Path::new(&ws.root_path), |record| {
+                record.title = Some(title);
+                record.title_chat = Some(file);
+            });
+            if let Err(e) = saved {
+                log::warn!("Could not save the name of {}: {e}", ws.root_path);
+            }
+        }
+    }
+
+    /// Call work tree `root` `name`; an empty one goes back to its default.
+    pub(crate) fn rename_worktree(&mut self, root: &str, name: &str) -> Result<(), String> {
+        let Some(ws) = self
+            .conv
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.root_path == root)
+        else {
+            return Err("It is no longer in the sidebar".into());
+        };
+        let Some(info) = ws.worktree.as_mut() else {
+            return Err("Not a work tree".into());
+        };
+        // Saved as it was: it keeps following the default.
+        let name = crate::git::worktree::clean_label(name)
+            .filter(|name| *name != default_worktree_name(info));
+        info.record = crate::git::worktree::update_record(Path::new(root), |record| {
+            record.name = name;
+        })?;
+        Ok(())
+    }
+}
+
+/// What work tree `info` is called unless the user names it.
+pub(crate) fn default_worktree_name(info: &crate::git::worktree::WorktreeInfo) -> String {
+    let unnamed = crate::git::worktree::Record {
+        name: None,
+        ..info.record.clone()
+    };
+    unnamed.label(&info.branch)
+}
+
+/// The chat a work tree is named after, as its transcript and title: the one it was named after
+/// before, else its first one with a title.
+fn naming_chat(
+    sessions: &[crate::model::Session],
+    record: &crate::git::worktree::Record,
+) -> Option<(String, String)> {
+    let titled = |s: &crate::model::Session| {
+        let title = crate::git::worktree::clean_label(&s.title)?;
+        (title != UNTITLED_CHAT).then_some((s.session_file.clone()?, title))
+    };
+    if let Some(chat) = &record.title_chat {
+        // Deleted: the work is still what it was about.
+        let session = sessions
+            .iter()
+            .find(|s| s.session_file.as_ref() == Some(chat))?;
+        return titled(session);
+    }
+    sessions
+        .iter()
+        // A worker's chat is about its part of the work.
+        .filter(|s| s.config.as_ref().is_none_or(|c| c.lead.is_none()))
+        .filter_map(titled)
+        // Transcripts are named by the time they were started.
+        .min_by(|a, b| a.0.cmp(&b.0))
+}
+
+/// The title of a chat nothing was sent in yet.
+const UNTITLED_CHAT: &str = "New chat";
+
 /// How often the sidebar looks for work trees whose folder was removed.
 const VANISHED_WORKTREE_CHECK_EVERY: Duration = Duration::from_secs(2);
 
@@ -336,15 +453,8 @@ impl OxiApp {
     }
 }
 
-/// Sidebar label of a work tree workspace: the main checkout's folder and the branch.
-pub(crate) fn worktree_label(info: &crate::git::worktree::WorktreeInfo) -> String {
-    let repo = info
-        .main_root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    format!("{repo} · {}", info.branch)
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod vanished_tests {
@@ -403,6 +513,7 @@ mod vanished_tests {
                 branch: "oxi/task".into(),
                 main_root: PathBuf::from(main),
                 main_branch: "main".into(),
+                ..Default::default()
             }),
         }
     }

@@ -4433,6 +4433,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
                 branch: branch.into(),
                 main_root: root.clone().into(),
                 main_branch: "dev".into(),
+                ..Default::default()
             }),
         });
     }

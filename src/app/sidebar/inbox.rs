@@ -138,10 +138,7 @@ impl OxiApp {
             project = format!("{project} · local");
         }
         let tag_color = self.sidebar_project_color(top);
-        let place = match &self.conv.workspaces[wi].worktree {
-            Some(info) if top != wi => format!("{project} · {}", info.branch),
-            _ => project.clone(),
-        };
+        let place = self.place_in_project(wi, top, project.clone());
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), SIDEBAR_ROW_H),
             Sense::click(),

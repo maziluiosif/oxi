@@ -353,7 +353,7 @@ impl Server {
                 json!({
                     "chat": id,
                     "root": c.root,
-                    "project": crate::theme::workspace_short_label(&c.root),
+                    "project": super::place_label(&c.root),
                     "title": c.session.title,
                     "approval": c.pending_approval.is_some(),
                     // Handed over by the assistant, not started by the user elsewhere.
@@ -535,8 +535,8 @@ impl Server {
         let worktrees = crate::git::worktree::worktrees_dir();
         let plan = self.plan_worktree_merge(args, &worktrees, dirs::home_dir().as_deref())?;
         let what = format!(
-            "Merging {} into {}",
-            plan.target.branch, plan.target.project
+            "Merging \"{}\" into {}",
+            plan.target.name, plan.target.project
         );
         Ok((
             what,
@@ -945,8 +945,9 @@ impl Server {
                 Err(e) => format!("status unavailable: {e}"),
             };
             out.push_str(&format!(
-                "- {} [{}] at {} ({state}{})\n",
+                "- {}: \"{}\" [branch {}] at {} ({state}{})\n",
                 wt.project,
+                wt.name,
                 wt.branch,
                 wt.path,
                 if active { ", active chat" } else { "" }
@@ -974,12 +975,15 @@ impl Server {
                 target.branch, target.path
             ));
         }
-        crate::orchestrator::remove_worker_tree(Path::new(&target.path))?;
+        let removed = crate::orchestrator::remove_worker_tree(Path::new(&target.path))?;
         self.close_worktree_sessions(&target.path);
         self.notify("worktree_removed", json!({"path": target.path}));
         Ok(format!(
-            "Discarded worktree `{}` in {} ({}) and deleted its branch.",
-            target.branch, target.project, target.path
+            "Discarded worktree \"{}\" in {} ({}) {}.",
+            target.name,
+            target.project,
+            target.path,
+            removed.branch_note()
         ))
     }
 
@@ -1188,7 +1192,7 @@ impl Server {
         }
         let title = chat.session.title.clone();
         let config = self.ensure_config(&file).effective_config(&self.settings);
-        let project = crate::theme::workspace_short_label(&root);
+        let project = super::place_label(&root);
         let (task, note) = self.start_assistant_task(
             dir,
             AssistantWork {
@@ -2203,6 +2207,8 @@ fn run_git_init(dir: &Path) -> Result<(), String> {
 struct OxiWorktree {
     project: String,
     main_root: String,
+    /// What the app shows it as.
+    name: String,
     branch: String,
     path: String,
 }
@@ -2232,6 +2238,8 @@ fn project_matches_filter(main_root: &str, project_name: &str, filter: &str) -> 
     !wanted.is_empty() && plain_name(project_name).contains(&wanted)
 }
 
+/// The work trees in oxi's own folder, whatever branch they are on: that, not the branch's
+/// name, is what makes them oxi's.
 fn oxi_worktrees_in(
     worktrees_root: &Path,
     project_filter: Option<&str>,
@@ -2256,9 +2264,6 @@ fn oxi_worktrees_in(
         let Some(info) = crate::git::worktree::info(&resolved) else {
             continue;
         };
-        if !info.branch.starts_with("oxi/") {
-            continue;
-        }
         let main_canon = info
             .main_root
             .canonicalize()
@@ -2274,6 +2279,7 @@ fn oxi_worktrees_in(
         items.push(OxiWorktree {
             project,
             main_root,
+            name: info.label(),
             branch: info.branch,
             path,
         });
@@ -2310,13 +2316,6 @@ fn resolve_oxi_worktree(
         }
         let info = crate::git::worktree::info(&resolved)
             .ok_or_else(|| format!("`{}` is not a linked git worktree.", resolved.display()))?;
-        if !info.branch.starts_with("oxi/") {
-            return Err(format!(
-                "Refusing `{}`: branch `{}` is not an oxi-managed branch (`oxi/...`).",
-                resolved.display(),
-                info.branch
-            ));
-        }
         let main_canon = info
             .main_root
             .canonicalize()
@@ -2334,6 +2333,7 @@ fn resolve_oxi_worktree(
         return Ok(OxiWorktree {
             project,
             main_root,
+            name: info.label(),
             branch: info.branch,
             path: session_store::normalize_root(&resolved.to_string_lossy()),
         });
@@ -2701,6 +2701,7 @@ mod tests {
 
     fn git_run(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "Test")
@@ -2746,6 +2747,8 @@ mod tests {
         let worktrees =
             crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_root", "d");
         let wt = create_linked_wt(&repo, &worktrees, "oxi/test-one");
+        let made = Some("oxi/test-one".to_string());
+        crate::git::worktree::update_record(&wt, |r| r.created_branch = made).unwrap();
         std::fs::write(wt.join("extra.txt"), "dirty\n").unwrap();
 
         let mut server = test_server();
@@ -2776,10 +2779,101 @@ mod tests {
             .worktree_discard_in(&json!({"branch": "oxi/test-one"}), &worktrees, None)
             .unwrap();
         assert!(
-            discarded.contains("Discarded worktree `oxi/test-one`"),
+            discarded.contains("Discarded worktree \"oxi/test-one\"")
+                && discarded.ends_with("and its branch."),
             "{discarded}"
         );
+        assert!(
+            git2::Repository::open(&repo)
+                .unwrap()
+                .find_branch("oxi/test-one", git2::BranchType::Local)
+                .is_err()
+        );
         assert!(!wt.exists());
+    }
+
+    /// A branch of the user's checked out in an oxi work tree: the tools see the work tree by
+    /// its folder, and leave the branch alone.
+    #[test]
+    fn worktree_tools_keep_a_branch_oxi_did_not_make() {
+        let repo = init_wt_repo("wt_tool_user");
+        let worktrees =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_uroot", "d");
+        let branches = || {
+            let out = std::process::Command::new("git")
+                .args(["branch", "--format=%(refname:short)"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let mut server = test_server();
+
+        let wt = create_linked_wt(&repo, &worktrees, "feature/one");
+        crate::git::worktree::update_record(&wt, |r| r.name = Some("Login work".into())).unwrap();
+        let listed = server.worktree_list_in(&json!({}), &worktrees).unwrap();
+        assert!(
+            listed.contains("\"Login work\" [branch feature/one]"),
+            "{listed}"
+        );
+        let discarded = server
+            .worktree_discard_in(&json!({"branch": "feature/one"}), &worktrees, None)
+            .unwrap();
+        assert!(
+            discarded.contains("`feature/one` was kept") && discarded.contains("Login work"),
+            "{discarded}"
+        );
+        assert!(!wt.exists() && branches().contains("feature/one"));
+
+        let wt = create_linked_wt(&repo, &worktrees, "feature/two");
+        std::fs::write(wt.join("file.txt"), "base\nmore\n").unwrap();
+        let merged = server
+            .worktree_merge_in(
+                &json!({"path": wt.to_string_lossy()}),
+                &worktrees,
+                None,
+                |_| super::super::delegation::PostMergeCheck::NotApplicable,
+            )
+            .unwrap();
+        assert!(merged.contains("`feature/two` was kept"), "{merged}");
+        assert!(!wt.exists() && branches().contains("feature/two"));
+    }
+
+    #[test]
+    fn work_trees_are_listed_by_project_and_name() {
+        let repo = init_wt_repo("wt_place");
+        let wt = crate::git::worktree::create(
+            &repo,
+            &crate::git::worktree::NewWorktree::for_task("Fix login", None),
+        )
+        .unwrap();
+        let project = repo.file_name().unwrap().to_string_lossy().into_owned();
+        let place = format!("{project} · Fix login");
+        assert_eq!(super::super::place_label(&wt.to_string_lossy()), place);
+        assert_eq!(super::super::place_label(&repo.to_string_lossy()), project);
+
+        // What phones and other computers list.
+        let mut server = test_server();
+        let entry = |path: &Path| crate::settings::WorkspaceEntry {
+            root_path: path.to_string_lossy().into_owned(),
+            folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: Vec::new(),
+            added_at: None,
+        };
+        server.settings.workspaces = vec![entry(&repo), entry(&wt)];
+        let rows = server.list_workspaces();
+        let name_of = |path: &Path| {
+            let row = rows.as_array().unwrap().iter();
+            row.clone()
+                .find(|row| row["path"] == path.to_string_lossy().as_ref())
+                .unwrap()["name"]
+                .clone()
+        };
+        assert_eq!(name_of(&wt), json!(place));
+        assert_eq!(name_of(&repo), json!(project));
+        crate::orchestrator::remove_worker_tree(&wt).unwrap();
     }
 
     #[test]

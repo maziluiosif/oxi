@@ -199,6 +199,7 @@ impl OxiApp {
                 self.start_delegated_chat(&mut task, parent_key.workspace_idx, &config);
             } else {
                 let root = PathBuf::from(root);
+                let title = task.status.title.clone();
                 task.prep_rx = Some(self.prepare_in_background(move || {
                     // Not a git repository: the worker still runs, without a change summary.
                     let base = crate::git::handoff::snapshot(&root).ok();
@@ -206,7 +207,10 @@ impl OxiApp {
                         let base = base.as_deref().ok_or(
                             "The workspace is not a git repository with commits, so workers cannot get work trees",
                         )?;
-                        Some(crate::git::worktree::create_at(&root, Some(base))?)
+                        Some(crate::git::worktree::create(
+                            &root,
+                            &crate::git::worktree::NewWorktree::for_task(&title, Some(base)),
+                        )?)
                     } else {
                         None
                     };

@@ -96,6 +96,7 @@ mod transcripts;
 mod turn_changes;
 mod update_check;
 mod workspace_removal;
+mod worktree_dialog;
 pub(crate) mod worktree_setup;
 mod worktrees;
 
@@ -338,6 +339,7 @@ impl OxiApp {
                 worker_owners: Default::default(),
                 comment_draft: None,
                 setup_script_editor: None,
+                worktree_dialog: None,
                 chores: Vec::new(),
                 right_sidebar,
                 assistant_panels: Default::default(),

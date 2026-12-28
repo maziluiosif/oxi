@@ -117,7 +117,7 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 
 /// A work tree workspace for a fresh work tree of the demo project.
 fn add_worktree(rec: &mut Recorder<'_>) -> (usize, std::path::PathBuf) {
-    let folder = crate::git::worktree::create(&rec.project).unwrap();
+    let folder = crate::git::worktree::create(&rec.project, &Default::default()).unwrap();
     let app = rec.app();
     app.conv.workspaces.push(Workspace {
         root_path: folder.to_string_lossy().into_owned(),
@@ -387,7 +387,7 @@ fn worktree_setup(rec: &mut Recorder<'_>) {
     );
     let before = rec.app().conv.workspaces.len();
     let root = rec.project.clone();
-    rec.app().start_worktree_chat_at(root);
+    rec.app().start_worktree_chat_at(root, Default::default());
     wait_until(rec, |app| {
         app.conv.workspaces.len() > before && !app.conv.worktree_setups.is_empty()
     });

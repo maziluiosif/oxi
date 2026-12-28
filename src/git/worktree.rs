@@ -10,13 +10,24 @@ use git2::{
 
 use super::{current_branch, err, open_repo, repo_root};
 
+#[path = "worktree/naming.rs"]
+mod naming;
+#[path = "worktree/record.rs"]
+mod record;
+
+pub(crate) use record::clean_label;
+pub use record::{Record, update as update_record};
+
+/// What the branches oxi makes for its work trees start with.
+const BRANCH_PREFIX: &str = "oxi/";
+
 /// Where oxi keeps the work trees it creates.
 pub(crate) fn worktrees_dir() -> PathBuf {
     crate::app_dirs::data_dir().join("worktrees")
 }
 
 /// A linked work tree and the checkout it branches from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeInfo {
     /// The work tree's branch.
     pub branch: String,
@@ -24,20 +35,61 @@ pub struct WorktreeInfo {
     pub main_root: PathBuf,
     /// The branch checked out in the main checkout (what "Merge" merges into).
     pub main_branch: String,
+    /// Its name and the branch oxi made for it.
+    pub record: Record,
 }
 
-/// Create a work tree with a new branch `oxi/<name>` off the current `HEAD` of the repository
-/// containing `cwd`. Returns the work tree folder; when `cwd` is a subfolder of the repository,
-/// the same subfolder inside the new work tree.
-pub fn create(cwd: &Path) -> Result<PathBuf, String> {
-    create_at(cwd, None)
+impl WorktreeInfo {
+    /// The name to show for it wherever it is listed (see [`Record::label`]).
+    pub fn label(&self) -> String {
+        self.record.label(&self.branch)
+    }
+
+    /// [`Self::label`] after the project's folder, for a list without its project above it.
+    pub fn label_in_project(&self) -> String {
+        let repo = self
+            .main_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!("{repo} · {}", self.label())
+    }
+
+    /// Whether oxi made its branch, so that removing the work tree deletes the branch too.
+    pub fn owns_branch(&self) -> bool {
+        self.record.created_branch.as_ref() == Some(&self.branch)
+    }
 }
 
-/// [`create`], with the branch starting at commit `base` (e.g. a [`super::handoff::snapshot`])
-/// instead of `HEAD`.
-pub fn create_at(cwd: &Path, base: Option<&str>) -> Result<PathBuf, String> {
-    // Names come from the time: work trees made at once (orchestrator workers) take turns, so
-    // each sees the others' branches and picks the next free name.
+/// What a new work tree starts from and is called.
+#[derive(Debug, Clone, Default)]
+pub struct NewWorktree {
+    /// Commit its branch starts at (e.g. a [`super::handoff::snapshot`]) instead of `HEAD`.
+    pub base: Option<String>,
+    /// What the user called it.
+    pub name: Option<String>,
+    /// The title of the task it is for. Without this and a name it gets two random words, and
+    /// then the title of its first chat.
+    pub title: Option<String>,
+}
+
+impl NewWorktree {
+    /// For a task called `title`, starting at commit `base` or `HEAD`.
+    pub fn for_task(title: &str, base: Option<&str>) -> Self {
+        Self {
+            base: base.map(str::to_string),
+            title: Some(title.to_string()),
+            ..Default::default()
+        }
+    }
+}
+
+/// Create a work tree with a new branch `oxi/<name>` in the repository containing `cwd`.
+/// Returns the work tree folder; when `cwd` is a subfolder of the repository, the same subfolder
+/// inside the new work tree.
+pub fn create(cwd: &Path, new: &NewWorktree) -> Result<PathBuf, String> {
+    // Work trees made at once (orchestrator workers) take turns, so each sees the others'
+    // folders and branches and picks the next free name.
     static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = CREATING.lock().unwrap_or_else(|e| e.into_inner());
     let repo = open_repo(&cwd.to_string_lossy())?;
@@ -45,7 +97,7 @@ pub fn create_at(cwd: &Path, base: Option<&str>) -> Result<PathBuf, String> {
         return Err("This folder is already a work tree; create it from the main checkout".into());
     }
     let root = repo_root(&repo)?.to_path_buf();
-    let head = match base {
+    let head = match &new.base {
         Some(base) => git2::Oid::from_str(base)
             .and_then(|id| repo.find_commit(id))
             .map_err(|e| format!("Base commit {base}: {e}"))?,
@@ -58,35 +110,46 @@ pub fn create_at(cwd: &Path, base: Option<&str>) -> Result<PathBuf, String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into());
+    // The folder is the work tree's identity (chats and settings go by it), so it is named by
+    // the time: unlike the branch, it never repeats one of a work tree that is gone.
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let (name, folder) = (1..100)
+    let (id, folder) = (1..100)
         .map(|n| {
             let name = if n == 1 {
-                stamp.clone()
+                format!("{repo_name}-{stamp}")
             } else {
-                format!("{stamp}-{n}")
+                format!("{repo_name}-{stamp}-{n}")
             };
-            let folder = worktrees_dir().join(format!("{repo_name}-{name}"));
-            (name, folder)
+            (worktree_id(&name), worktrees_dir().join(name))
         })
-        .find(|(name, folder)| {
-            !folder.exists()
-                && repo
-                    .find_branch(&format!("oxi/{name}"), BranchType::Local)
-                    .is_err()
-                && repo
-                    .find_worktree(&worktree_name(&repo_name, name))
-                    .is_err()
-        })
+        .find(|(id, folder)| !folder.exists() && repo.find_worktree(id).is_err())
         .ok_or("Could not pick a free work tree name")?;
+    let name = new.name.as_deref().and_then(clean_label);
+    let title = new.title.as_deref().and_then(clean_label);
+    let branch_name = naming::free_branch(&repo, name.as_deref().or(title.as_deref()))
+        .ok_or("Could not pick a free branch name")?;
     std::fs::create_dir_all(worktrees_dir()).map_err(|e| e.to_string())?;
-    let branch = repo
-        .branch(&format!("oxi/{name}"), &head, false)
-        .map_err(err)?;
+    let mut branch = repo.branch(&branch_name, &head, false).map_err(err)?;
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
-    repo.worktree(&worktree_name(&repo_name, &name), &folder, Some(&opts))
-        .map_err(err)?;
+    if let Err(e) = repo.worktree(&id, &folder, Some(&opts)) {
+        let _ = branch.delete();
+        return Err(err(e));
+    }
+    let record = Record {
+        name,
+        follows_chat: title.is_none(),
+        title,
+        title_chat: None,
+        created_branch: Some(branch_name),
+    };
+    // Without it the work tree still works: it shows its branch, which removing it then keeps.
+    if let Err(e) = Repository::open(&folder)
+        .map_err(err)
+        .and_then(|wt| record::write(&wt, &record))
+    {
+        log::warn!("Could not save the name of {}: {e}", folder.display());
+    }
     let relative = cwd
         .canonicalize()
         .ok()
@@ -103,8 +166,9 @@ pub fn create_at(cwd: &Path, base: Option<&str>) -> Result<PathBuf, String> {
     Ok(folder.join(relative))
 }
 
-fn worktree_name(repo_name: &str, name: &str) -> String {
-    format!("oxi-{repo_name}-{name}")
+/// Git's name for the work tree in folder `name`.
+fn worktree_id(name: &str) -> String {
+    format!("oxi-{name}")
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {
@@ -128,6 +192,7 @@ pub fn info(path: &Path) -> Option<WorktreeInfo> {
         branch: current_branch(&repo),
         main_root,
         main_branch: current_branch(&main),
+        record: record::read(&repo),
     })
 }
 
@@ -235,6 +300,9 @@ fn commit_all(repo: &Repository, message: &str) -> Result<bool, String> {
 pub struct RemovalRisk {
     /// The work tree's branch (`HEAD` when it is detached).
     pub branch: String,
+    /// oxi made the branch for this work tree, so removing it deletes the branch. Any other
+    /// branch checked out there is the user's and stays, with its commits.
+    pub owns_branch: bool,
     /// Tracked files with uncommitted changes, staged or not.
     pub modified: Vec<String>,
     /// Untracked files (folders as one entry); ignored files are not counted.
@@ -259,7 +327,7 @@ impl RemovalRisk {
 
     /// Deleting the branch (or a detached `HEAD`) loses commits.
     pub fn loses_commits(&self) -> bool {
-        !self.unmerged.is_empty()
+        !self.unmerged.is_empty() && (self.owns_branch || self.detached)
     }
 
     /// Whether removing with `opts` (without `force`) would lose anything.
@@ -288,6 +356,8 @@ pub fn removal_risk(path: &Path) -> Result<RemovalRisk, String> {
         detached: wt.head_detached().unwrap_or(false),
         ..Default::default()
     };
+    risk.owns_branch =
+        !risk.detached && record::read(&wt).created_branch.as_ref() == Some(&risk.branch);
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
@@ -349,10 +419,32 @@ pub fn removal_risk(path: &Path) -> Result<RemovalRisk, String> {
     Ok(risk)
 }
 
+/// What [`remove`] did with the branch that was checked out in the work tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub branch: String,
+    pub branch_deleted: bool,
+}
+
+impl Removed {
+    /// How a report goes on after "removed the work tree".
+    pub fn branch_note(&self) -> String {
+        if self.branch_deleted {
+            "and its branch".into()
+        } else if self.branch == "HEAD" {
+            "(it had no branch checked out)".into()
+        } else {
+            format!("(its branch `{}` was kept)", self.branch)
+        }
+    }
+}
+
 /// Delete the work tree at `path` (its folder and git's record of it) and, unless
-/// `opts.keep_branch`, its branch. Without `opts.force` it refuses, checking again at this
-/// moment, when that would lose uncommitted files or commits no other branch contains.
-pub fn remove(path: &Path, opts: RemoveOptions) -> Result<(), String> {
+/// `opts.keep_branch`, the branch oxi made for it. A branch oxi did not make is never deleted,
+/// whatever the options: every way of removing a work tree ends here. Without `opts.force` it
+/// refuses, checking again at this moment, when that would lose uncommitted files or commits no
+/// other branch contains.
+pub fn remove(path: &Path, opts: RemoveOptions) -> Result<Removed, String> {
     if !opts.force {
         let risk = removal_risk(path)?;
         if risk.blocks(opts) {
@@ -376,6 +468,7 @@ pub fn remove(path: &Path, opts: RemoveOptions) -> Result<(), String> {
     }
     let folder = repo_root(&wt)?.to_path_buf();
     let branch = current_branch(&wt);
+    let created = record::read(&wt).created_branch;
     let main_root = wt
         .commondir()
         .parent()
@@ -405,12 +498,41 @@ pub fn remove(path: &Path, opts: RemoveOptions) -> Result<(), String> {
             break;
         }
     }
+    let mut branch_deleted = false;
     if !opts.keep_branch
-        && let Ok(mut b) = main.find_branch(&branch, BranchType::Local)
+        && let Some(created) = created
+        && let Ok(mut made) = main.find_branch(&created, BranchType::Local)
     {
-        let _ = b.delete();
+        let checked_out = created == branch;
+        // Another branch was checked out over it: nobody was told about commits only it has.
+        if checked_out || is_contained_elsewhere(&main, &made) {
+            // Git refuses when it is open in another work tree.
+            match made.delete() {
+                Ok(()) => branch_deleted = checked_out,
+                Err(e) => log::warn!("Could not delete branch {created}: {e}"),
+            }
+        }
     }
-    Ok(())
+    Ok(Removed {
+        branch,
+        branch_deleted,
+    })
+}
+
+/// Whether another branch, remote branch or tag has every commit of `branch`.
+fn is_contained_elsewhere(repo: &Repository, branch: &git2::Branch<'_>) -> bool {
+    let Ok(tip) = branch.get().peel_to_commit() else {
+        return false;
+    };
+    let own = branch.get().name_bytes();
+    repo.references().is_ok_and(|refs| {
+        refs.flatten()
+            .filter(|r| r.name_bytes() != own && (r.is_branch() || r.is_remote() || r.is_tag()))
+            .filter_map(|r| r.peel_to_commit().ok())
+            .any(|c| {
+                c.id() == tip.id() || repo.graph_descendant_of(c.id(), tip.id()).unwrap_or(false)
+            })
+    })
 }
 
 #[cfg(test)]
@@ -456,7 +578,7 @@ mod tests {
     #[test]
     fn create_merge_and_remove_a_work_tree() {
         let (_guard, root) = init();
-        let folder = create(&root).unwrap();
+        let folder = create(&root, &NewWorktree::default()).unwrap();
         let _cleanup = TempRepo(folder.clone());
         // The sidebar tells workspaces apart by this string: `/x/` would list `/x` twice.
         assert!(
@@ -498,13 +620,14 @@ mod tests {
     #[test]
     fn removal_lists_what_would_be_lost_and_refuses_without_force() {
         let (_guard, root) = init();
-        let folder = create(&root).unwrap();
+        let folder = create(&root, &NewWorktree::default()).unwrap();
         let _cleanup = TempRepo(folder.clone());
         let branch = info(&folder).unwrap().branch;
         assert_eq!(
             removal_risk(&folder).unwrap(),
             RemovalRisk {
                 branch: branch.clone(),
+                owns_branch: true,
                 ..Default::default()
             },
             "a fresh work tree loses nothing"
@@ -558,7 +681,7 @@ mod tests {
     #[test]
     fn forced_removal_deletes_a_dirty_work_tree_and_its_branch() {
         let (_guard, root) = init();
-        let folder = create(&root).unwrap();
+        let folder = create(&root, &NewWorktree::default()).unwrap();
         let _cleanup = TempRepo(folder.clone());
         let branch = info(&folder).unwrap().branch;
         std::fs::write(folder.join("scratch.txt"), "unsaved\n").unwrap();
@@ -578,7 +701,7 @@ mod tests {
     #[test]
     fn merge_refuses_a_dirty_main_checkout() {
         let (_guard, root) = init();
-        let folder = create(&root).unwrap();
+        let folder = create(&root, &NewWorktree::default()).unwrap();
         let _cleanup = TempRepo(folder.clone());
         std::fs::write(folder.join("a.txt"), "agent\n").unwrap();
         std::fs::write(root.join("a.txt"), "local edit\n").unwrap();
@@ -588,5 +711,264 @@ mod tests {
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "local edit\n"
         );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn has_branch(root: &Path, name: &str) -> bool {
+        Repository::open(root)
+            .unwrap()
+            .find_branch(name, BranchType::Local)
+            .is_ok()
+    }
+
+    fn named(name: &str) -> NewWorktree {
+        NewWorktree {
+            name: Some(name.into()),
+            ..Default::default()
+        }
+    }
+
+    const FORCE: RemoveOptions = RemoveOptions {
+        keep_branch: false,
+        force: true,
+    };
+
+    /// A work tree as oxi made them before it kept records.
+    fn create_old(root: &Path, stamp: &str) -> TempRepo {
+        let folder = worktrees_dir().join(format!("old-{}-{stamp}", rand::random::<u64>()));
+        std::fs::create_dir_all(worktrees_dir()).unwrap();
+        let repo = Repository::open(root).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let branch = repo.branch(&format!("oxi/{stamp}"), &head, false).unwrap();
+        let mut opts = WorktreeAddOptions::new();
+        opts.reference(Some(branch.get()));
+        repo.worktree(&format!("oxi-old-{stamp}"), &folder, Some(&opts))
+            .unwrap();
+        TempRepo(folder)
+    }
+
+    #[test]
+    fn a_name_makes_the_branch_and_stays_the_label() {
+        let (_guard, root) = init();
+        let first = TempRepo(create(&root, &named("Fix login")).unwrap());
+        let info = super::info(&first.0).unwrap();
+        assert_eq!(info.branch, "oxi/fix-login");
+        assert_eq!(info.label(), "Fix login");
+        assert!(info.owns_branch());
+
+        // The same name again: another branch, the same label.
+        let second = TempRepo(create(&root, &named("Fix  login!")).unwrap());
+        let info = super::info(&second.0).unwrap();
+        assert_eq!(info.branch, "oxi/fix-login-2");
+        assert_eq!(info.label(), "Fix login!");
+
+        // A task's title, one a branch can't sit next to, and one a colleague pushed.
+        git(&root, &["branch", "oxi/api/v2"]);
+        git(
+            &root,
+            &["update-ref", "refs/remotes/origin/oxi/css", "HEAD"],
+        );
+        for (title, branch) in [("API", "oxi/api-2"), ("CSS", "oxi/css-2")] {
+            let task = TempRepo(create(&root, &NewWorktree::for_task(title, None)).unwrap());
+            let info = super::info(&task.0).unwrap();
+            assert_eq!(
+                (info.branch.as_str(), info.label().as_str()),
+                (branch, title)
+            );
+            assert!(!info.record.follows_chat);
+        }
+    }
+
+    #[test]
+    fn no_usable_name_gives_readable_words() {
+        let (_guard, root) = init();
+        for (new, label) in [
+            (NewWorktree::default(), None),
+            (named("  "), None),
+            (named("修复登录 🎉"), Some("修复登录 🎉")),
+        ] {
+            let tree = TempRepo(create(&root, &new).unwrap());
+            let info = super::info(&tree.0).unwrap();
+            let words = info.branch.strip_prefix("oxi/").unwrap();
+            let parts: Vec<&str> = words.split('-').collect();
+            assert!(
+                parts.len() == 2
+                    && parts
+                        .iter()
+                        .all(|p| p.bytes().all(|b| b.is_ascii_lowercase())),
+                "{words}"
+            );
+            assert_eq!(info.label(), label.unwrap_or(words));
+            assert!(info.record.follows_chat);
+        }
+    }
+
+    #[test]
+    fn renaming_changes_only_the_label() {
+        let (_guard, root) = init();
+        let tree = TempRepo(create(&root, &NewWorktree::for_task("Fix login", None)).unwrap());
+        update_record(&tree.0, |r| r.name = Some("Login".into())).unwrap();
+        let info = super::info(&tree.0).unwrap();
+        assert_eq!(
+            (info.label(), info.branch),
+            ("Login".into(), "oxi/fix-login".into())
+        );
+        assert!(tree.0.is_dir());
+        update_record(&tree.0, |r| r.name = None).unwrap();
+        assert_eq!(super::info(&tree.0).unwrap().label(), "Fix login");
+        assert!(
+            update_record(&root, |_| ()).is_err(),
+            "a main checkout has none"
+        );
+    }
+
+    /// The record lives in git's own folder for the work tree: git has to leave it alone.
+    #[test]
+    fn git_keeps_the_record() {
+        let (_guard, root) = init();
+        let tree = TempRepo(create(&root, &named("Fix login")).unwrap());
+        let label = |path: &Path| super::info(path).unwrap().label();
+        git(&root, &["worktree", "prune", "--expire", "now"]);
+        git(&root, &["gc", "--prune=now", "--quiet"]);
+        git(&root, &["worktree", "repair"]);
+        git(&root, &["worktree", "lock", &tree.0.to_string_lossy()]);
+        git(&root, &["worktree", "unlock", &tree.0.to_string_lossy()]);
+        assert_eq!(label(&tree.0), "Fix login");
+
+        let moved = TempRepo(tree.0.with_extension("moved"));
+        let (from, to) = (tree.0.to_string_lossy(), moved.0.to_string_lossy());
+        git(&root, &["worktree", "move", &from, &to]);
+        assert_eq!(label(&moved.0), "Fix login");
+
+        // Moved behind git's back, then repaired.
+        let again = TempRepo(tree.0.with_extension("again"));
+        std::fs::rename(&moved.0, &again.0).unwrap();
+        git(&root, &["worktree", "repair", &again.0.to_string_lossy()]);
+        assert_eq!(label(&again.0), "Fix login");
+        git(&root, &["worktree", "prune", "--expire", "now"]);
+        assert_eq!(label(&again.0), "Fix login");
+
+        // And it goes with the work tree.
+        let record = Repository::open(&again.0).unwrap().path().to_path_buf();
+        assert!(record.join("oxi.json").is_file());
+        git(&root, &["worktree", "remove", &again.0.to_string_lossy()]);
+        assert!(!record.exists());
+    }
+
+    #[test]
+    fn a_users_branch_checked_out_in_the_work_tree_is_never_deleted() {
+        for force in [false, true] {
+            let (_guard, root) = init();
+            let tree = TempRepo(create(&root, &named("Work")).unwrap());
+            // An agent goes on on the user's own branch, which has commits nothing else has.
+            git(&root, &["branch", "feature"]);
+            git(
+                &root,
+                &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+            );
+            git(&root, &["config", "branch.feature.remote", "origin"]);
+            git(
+                &root,
+                &["config", "branch.feature.merge", "refs/heads/feature"],
+            );
+            git(&tree.0, &["checkout", "-q", "feature"]);
+            std::fs::write(tree.0.join("a.txt"), "mine\n").unwrap();
+            commit_all(&Repository::open(&tree.0).unwrap(), "mine").unwrap();
+            assert!(!super::info(&tree.0).unwrap().owns_branch());
+
+            let risk = removal_risk(&tree.0).unwrap();
+            assert!(!risk.owns_branch);
+            assert_eq!(risk.unmerged.len(), 1);
+            assert!(!risk.loses_commits(), "its branch stays, and so do they");
+            let removed = remove(
+                &tree.0,
+                RemoveOptions {
+                    keep_branch: false,
+                    force,
+                },
+            )
+            .unwrap();
+            assert_eq!(removed.branch, "feature");
+            assert!(!removed.branch_deleted);
+            assert!(!tree.0.exists() && has_branch(&root, "feature"));
+            assert!(
+                !has_branch(&root, "oxi/work"),
+                "oxi's own, with nothing on it"
+            );
+        }
+    }
+
+    #[test]
+    fn oxis_branch_left_behind_with_commits_is_kept() {
+        let (_guard, root) = init();
+        let tree = TempRepo(create(&root, &named("Work")).unwrap());
+        std::fs::write(tree.0.join("a.txt"), "work\n").unwrap();
+        commit_all(&Repository::open(&tree.0).unwrap(), "work").unwrap();
+        git(&tree.0, &["checkout", "-q", "-b", "elsewhere", "HEAD~1"]);
+        // The removal prompt speaks of what is checked out, so nobody agreed to lose these.
+        remove(&tree.0, FORCE).unwrap();
+        assert!(has_branch(&root, "oxi/work") && has_branch(&root, "elsewhere"));
+    }
+
+    #[test]
+    fn a_branch_the_user_renamed_is_theirs() {
+        let (_guard, root) = init();
+        let tree = TempRepo(create(&root, &named("Work")).unwrap());
+        git(&tree.0, &["branch", "-m", "feat/work"]);
+        assert!(!remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(has_branch(&root, "feat/work"));
+    }
+
+    #[test]
+    fn work_trees_from_before_records_clean_up_only_their_timestamp_branch() {
+        let (_guard, root) = init();
+        let own = "oxi/20261127-001041";
+        let tree = create_old(&root, "20261127-001041");
+        let info = super::info(&tree.0).unwrap();
+        assert_eq!(info.label(), own, "shown by its branch, as before");
+        assert!(info.owns_branch() && !info.record.is_named());
+        // A name keeps what is known about the branch.
+        update_record(&tree.0, |r| r.name = Some("Old work".into())).unwrap();
+        assert_eq!(super::info(&tree.0).unwrap().label(), "Old work");
+        assert!(remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(!has_branch(&root, own));
+
+        // One whose agent moved to another branch, even one that looks like oxi's.
+        for other in ["feature", "oxi/mine", "oxi/20250101-000000"] {
+            let tree = create_old(&root, "20261127-001042-2");
+            git(&tree.0, &["checkout", "-q", "-b", other]);
+            assert!(!remove(&tree.0, FORCE).unwrap().branch_deleted);
+            assert!(has_branch(&root, other), "{other}");
+            assert!(!has_branch(&root, "oxi/20261127-001042-2"));
+        }
+
+        // An unreadable record: nothing is known, so nothing is deleted.
+        let tree = create_old(&root, "20261127-001043");
+        let file = Repository::open(&tree.0).unwrap().path().join("oxi.json");
+        std::fs::write(file, "{ not json").unwrap();
+        assert!(!remove(&tree.0, FORCE).unwrap().branch_deleted);
+        assert!(has_branch(&root, "oxi/20261127-001043"));
+    }
+
+    #[test]
+    fn a_failed_creation_leaves_no_branch_behind() {
+        let (_guard, root) = init();
+        // Git can't make its record of the work tree: a file is where its folder goes.
+        std::fs::write(root.join(".git/worktrees"), "").unwrap();
+        assert!(create(&root, &named("Fix login")).is_err());
+        assert!(!has_branch(&root, "oxi/fix-login"));
     }
 }

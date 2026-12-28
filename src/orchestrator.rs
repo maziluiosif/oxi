@@ -1048,7 +1048,10 @@ pub fn merge_worktree(id: &str, w: &WorkerInfo) -> Result<String, String> {
     Ok(text)
 }
 
-pub(crate) fn remove_applied_tree(wt: &Path, tree: &str) -> Result<(), String> {
+pub(crate) fn remove_applied_tree(
+    wt: &Path,
+    tree: &str,
+) -> Result<crate::git::worktree::Removed, String> {
     if crate::git::handoff::tree_of(wt).as_deref() != Ok(tree) {
         return Err(format!(
             "The patch was applied, but the worker tree changed or could not be verified. Its work tree was kept at {}.",
@@ -1063,8 +1066,9 @@ pub(crate) fn remove_applied_tree(wt: &Path, tree: &str) -> Result<(), String> {
     })
 }
 
-pub fn remove_worker_tree(wt: &Path) -> Result<(), String> {
-    crate::git::worktree::remove(
+/// Remove the work tree at `wt` with whatever is in it, and the branch oxi made for it.
+pub fn remove_worker_tree(wt: &Path) -> Result<crate::git::worktree::Removed, String> {
+    let removed = crate::git::worktree::remove(
         wt,
         crate::git::worktree::RemoveOptions {
             keep_branch: false,
@@ -1074,7 +1078,7 @@ pub fn remove_worker_tree(wt: &Path) -> Result<(), String> {
     if wt.try_exists().map_err(|e| e.to_string())? {
         return Err(format!("{} still exists after removal", wt.display()));
     }
-    Ok(())
+    Ok(removed)
 }
 
 fn stop(dir: &Path, args: &Value) -> Result<String, String> {
@@ -1143,7 +1147,11 @@ mod tests {
             .unwrap();
         repo.branch("main-fixture", &commit, false).unwrap();
         repo.set_head("refs/heads/main-fixture").unwrap();
-        let wt = crate::git::worktree::create_at(&main, Some(&base)).unwrap();
+        let wt = crate::git::worktree::create(
+            &main,
+            &crate::git::worktree::NewWorktree::for_task("Fix it", Some(&base)),
+        )
+        .unwrap();
         crate::fsutil::write_atomic(&wt.join("draft"), b"first").unwrap();
         let applied = crate::git::handoff::apply_onto(&main, &wt, &base).unwrap();
         crate::fsutil::write_atomic(&wt.join("draft"), b"later").unwrap();

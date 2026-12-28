@@ -245,7 +245,7 @@ impl OxiApp {
     /// about unsaved work in it here: with any, it stays until the user removes it.
     pub(super) fn delete_workspace_removed_elsewhere(&mut self, wi: usize) {
         if self.has_unsaved_work(wi) {
-            let name = crate::theme::workspace_sidebar_label(&self.conv.workspaces[wi].root_path);
+            let name = self.workspace_name(wi);
             self.conv.sidebar.notice = Some(format!(
                 "\u{201c}{name}\u{201d} was removed elsewhere. It stays open here because it has \
                  unsaved files, an unsent message or a running program."

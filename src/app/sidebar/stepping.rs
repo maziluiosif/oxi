@@ -718,6 +718,7 @@ mod tests {
             branch: "oxi/task".into(),
             main_root: main_root.into(),
             main_branch: "dev".into(),
+            ..Default::default()
         });
         tree
     }

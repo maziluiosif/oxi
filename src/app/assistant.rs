@@ -1089,6 +1089,8 @@ mod tests {
         let mut app = OxiApp::new();
         app.conv.no_workspace = false;
         app.active_workspace_mut().root_path = roots[0].into();
+        // The tests may themselves run in a work tree.
+        app.active_workspace_mut().worktree = None;
         for root in &roots[1..] {
             app.conv.workspaces.push(crate::app::state::Workspace {
                 root_path: (*root).into(),

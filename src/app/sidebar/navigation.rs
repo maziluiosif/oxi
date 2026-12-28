@@ -344,7 +344,8 @@ impl OxiApp {
         cache.watcher = watcher;
     }
 
-    pub(super) fn sidebar_branch_label(&self, wi: usize) -> String {
+    /// The branch checked out in workspace `wi` right now, as far as the sidebar knows.
+    pub(in crate::app) fn sidebar_branch_label(&self, wi: usize) -> String {
         self.conv
             .sidebar
             .branches

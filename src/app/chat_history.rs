@@ -605,13 +605,10 @@ impl OxiApp {
         pick
     }
 
-    /// Where a chat of workspace `wi` lives: its project, and the work tree's branch.
+    /// Where a chat of workspace `wi` lives: its project, and the work tree's name.
     fn history_place_label(&self, wi: usize) -> String {
-        let project = self.sidebar_project_label(self.sidebar_top_project(wi));
-        match &self.conv.workspaces[wi].worktree {
-            Some(info) => format!("{project} · {}", info.branch),
-            None => project,
-        }
+        let top = self.sidebar_top_project(wi);
+        self.place_in_project(wi, top, self.sidebar_project_label(top))
     }
 }
 
