@@ -4174,7 +4174,8 @@ fn review_assistant(rec: &mut Recorder<'_>) {
             {"id": "m3", "section": "project", "key": "Release day",
              "content": "Releases go out on Tuesdays, after the preview build is green.",
              "source": "user"},
-        ]}),
+        ], "context": {"estimated_tokens": 90_400, "turns": 9, "compact_at_turns": 24,
+                       "compactions": 1, "chapters_rotated": 1, "compacting": false}}),
     );
     rec.app()
         .remote
@@ -4214,16 +4215,20 @@ fn review_assistant(rec: &mut Recorder<'_>) {
             serde_json::json!({"resumable": true}),
         ),
     ];
-    let menu = "Assistant schedules and options";
-    rec.harness.get_by_label(menu).click();
-    rec.harness.run_steps(6);
-    rec.still("assistant-schedules");
-    rec.harness.key_press(egui::Key::Escape);
-    rec.harness.run_steps(3);
-    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, true);
-    rec.harness.run_steps(4);
-    rec.still("assistant-memory");
-    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, false);
+    let right = rec.app().conv.right_sidebar;
+    for (tab, name) in [
+        (crate::settings::RightSidebarTab::Home, "assistant-home"),
+        (crate::settings::RightSidebarTab::Memory, "assistant-memory"),
+        (
+            crate::settings::RightSidebarTab::Scheduled,
+            "assistant-schedules",
+        ),
+    ] {
+        rec.app().show_right_sidebar_tab(tab);
+        rec.harness.run_steps(6);
+        rec.still(name);
+    }
+    rec.app().conv.right_sidebar = right;
     rec.harness.run_steps(2);
     // The list above the composer belongs to daemon chats; nothing here connects to one.
     rec.app().conn.local_daemon = true;

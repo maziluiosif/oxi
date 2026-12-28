@@ -177,9 +177,12 @@ pub struct AppSettings {
     /// Persisted width of the right sidebar.
     #[serde(default = "default_right_sidebar_width")]
     pub right_sidebar_width: f32,
-    /// The right sidebar's selected tab.
+    /// The right sidebar's selected tab in the projects.
     #[serde(default)]
     pub right_sidebar_tab: RightSidebarTab,
+    /// The right sidebar's selected tab in the assistant's chat.
+    #[serde(default = "default_right_sidebar_assistant_tab")]
+    pub right_sidebar_assistant_tab: RightSidebarTab,
     /// The global settings migration of the tabbed layout has run: the git panel's state moved
     /// into the right sidebar keys. A file without this key predates it (see
     /// `AppSettings::from_current_value`); a fresh install starts migrated.
@@ -424,6 +427,10 @@ fn default_right_sidebar_width() -> f32 {
     360.0
 }
 
+fn default_right_sidebar_assistant_tab() -> RightSidebarTab {
+    RightSidebarTab::Home
+}
+
 /// Clamp bounds for the right sidebar width.
 pub const RIGHT_SIDEBAR_W_MIN: f32 = 240.0;
 pub const RIGHT_SIDEBAR_W_MAX: f32 = 640.0;
@@ -499,6 +506,7 @@ impl Default for AppSettings {
             right_sidebar_open: false,
             right_sidebar_width: default_right_sidebar_width(),
             right_sidebar_tab: RightSidebarTab::default(),
+            right_sidebar_assistant_tab: default_right_sidebar_assistant_tab(),
             layout_v1_migrated: true,
             git_width: None,
             browser_backend: BrowserBackend::default(),

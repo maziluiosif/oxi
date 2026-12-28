@@ -32,7 +32,7 @@ order. For example, use the following settings on the laptop.
   conversation. **Use fallback now** selects an available standby. **Sync now**
   retries reconciliation and releases a manual selection. An active reply,
   draft or sync error can delay returning to primary.
-- In the assistant menu on fallback, **Run fallback tasks on** directs new
+- In the assistant's **Home** tab on fallback, **Run fallback tasks on** directs new
   `start_work` requests to a connected server. Use a project name known on
   that machine. Keep the desktop connected to relay the request and its
   report. If the desktop closes, reselect the task host to resume polling.

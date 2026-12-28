@@ -1,8 +1,10 @@
 //! The right sidebar: a tab bar over the panels that sit beside the work. Explorer (the file
 //! tree), Search (Find in Files and Find References), Source Control (Changes, Branches, Git
-//! History, Compare) and History (every chat, `chat_history.rs`) are its tabs.
+//! History, Compare) and History (every chat, `chat_history.rs`) are its tabs. The assistant's
+//! chat adds its own: Home, Memory and Scheduled (`assistant/`).
 //!
-//! Its open state, width and selected tab are global and remembered in settings; its content
+//! Its open state and width are global and remembered in settings, as are its selected tabs: one
+//! for the projects, one for the assistant; its content
 //! follows the active worktree (the git worker re-roots on every worktree switch, see
 //! `refresh_git_cwd`). Distraction Free mode hides it without touching the saved state.
 
@@ -32,7 +34,10 @@ pub(super) const BUTTON_GAP: f32 = 2.0;
 pub(crate) struct RightSidebarState {
     pub open: bool,
     pub width: f32,
+    /// The tab picked in the projects. [`OxiApp::right_sidebar_tab`] is the one that shows.
     pub tab: RightSidebarTab,
+    /// The tab picked in the assistant's chat.
+    pub assistant_tab: RightSidebarTab,
 }
 
 impl RightSidebarState {
@@ -41,6 +46,7 @@ impl RightSidebarState {
             open: settings.right_sidebar_open,
             width: settings.right_sidebar_width,
             tab: settings.right_sidebar_tab,
+            assistant_tab: settings.right_sidebar_assistant_tab,
         }
     }
 
@@ -52,6 +58,9 @@ impl RightSidebarState {
 
 fn tab_icon(tab: RightSidebarTab) -> &'static str {
     match tab {
+        RightSidebarTab::Home => ICON_MAGIC,
+        RightSidebarTab::Memory => ICON_BRAIN,
+        RightSidebarTab::Scheduled => ICON_CLOCK,
         RightSidebarTab::Explorer => ICON_EXPLORER,
         RightSidebarTab::Search => ICON_SEARCH,
         RightSidebarTab::SourceControl => ICON_GIT,
@@ -60,8 +69,11 @@ fn tab_icon(tab: RightSidebarTab) -> &'static str {
 }
 
 /// The keys that show `tab`, for its hover text.
-fn tab_shortcut(tab: RightSidebarTab) -> String {
-    match tab {
+fn tab_shortcut(tab: RightSidebarTab) -> Option<String> {
+    Some(match tab {
+        RightSidebarTab::Home | RightSidebarTab::Memory | RightSidebarTab::Scheduled => {
+            return None;
+        }
         RightSidebarTab::Explorer => {
             super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E)
         }
@@ -77,13 +89,13 @@ fn tab_shortcut(tab: RightSidebarTab) -> String {
             egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             egui::Key::H,
         ),
-    }
+    })
 }
 
 impl OxiApp {
     /// Whether `tab` is on screen.
     pub(crate) fn right_sidebar_shows(&self, tab: RightSidebarTab) -> bool {
-        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == tab
+        self.conv.right_sidebar.open && self.right_sidebar_tab() == tab
     }
 
     /// Whether Source Control is on screen: the git refresh cadence and the editor's Compare
@@ -105,13 +117,40 @@ impl OxiApp {
     /// ⌥⌘B (Ctrl+Alt+B) and the window's top-right corner.
     pub(crate) fn toggle_right_sidebar(&mut self) {
         let open = !self.conv.right_sidebar.open;
-        self.set_right_sidebar(open, self.conv.right_sidebar.tab);
+        self.set_right_sidebar(open, self.picked_right_sidebar_tab());
         self.focus_active_view_next_frame();
     }
 
-    /// Open the right sidebar on `tab`; already showing, it stays. ⌘⇧B shows Source Control.
+    /// Open the right sidebar on `tab`; already showing, it stays. ⌘⇧B shows Source Control. A
+    /// tab that has nothing to show here leaves the sidebar as it is.
     pub(crate) fn show_right_sidebar_tab(&mut self, tab: RightSidebarTab) {
-        self.set_right_sidebar(true, tab);
+        if self.right_sidebar_tab_available(tab) {
+            self.set_right_sidebar(true, tab);
+        } else if tab == RightSidebarTab::SourceControl {
+            crate::ui::chrome::show_toast(&self.conv.git_ctx, "Not a git repository");
+        }
+    }
+
+    /// The tab picked where the user is: the assistant's chat has a choice of its own.
+    fn picked_right_sidebar_tab(&self) -> RightSidebarTab {
+        if self.assistant_shown() {
+            self.conv.right_sidebar.assistant_tab
+        } else {
+            self.conv.right_sidebar.tab
+        }
+    }
+
+    /// The tab the open sidebar is on. It stands in for a picked one that has nothing to show
+    /// here, which comes back where it has.
+    pub(crate) fn right_sidebar_tab(&self) -> RightSidebarTab {
+        let picked = self.picked_right_sidebar_tab();
+        if self.right_sidebar_tab_available(picked) {
+            picked
+        } else if self.assistant_shown() {
+            RightSidebarTab::Home
+        } else {
+            RightSidebarTab::Explorer
+        }
     }
 
     /// The status bar's branch: Source Control on `tab`, hidden again when that is what shows.
@@ -127,14 +166,21 @@ impl OxiApp {
 
     /// Show or hide the right sidebar on `tab`, and remember it.
     fn set_right_sidebar(&mut self, open: bool, tab: RightSidebarTab) {
+        let assistant = self.assistant_shown();
         let shown = &mut self.conv.right_sidebar;
-        let changed = shown.open != open || shown.tab != tab;
-        shown.open = open;
-        shown.tab = tab;
         let saved = &mut self.conv.settings;
-        let unsaved = saved.right_sidebar_open != open || saved.right_sidebar_tab != tab;
+        let (shown_tab, saved_tab) = if assistant {
+            let saved_tab = &mut saved.right_sidebar_assistant_tab;
+            (&mut shown.assistant_tab, saved_tab)
+        } else {
+            (&mut shown.tab, &mut saved.right_sidebar_tab)
+        };
+        let changed = shown.open != open || *shown_tab != tab;
+        let unsaved = saved.right_sidebar_open != open || *saved_tab != tab;
+        *shown_tab = tab;
+        *saved_tab = tab;
+        shown.open = open;
         saved.right_sidebar_open = open;
-        saved.right_sidebar_tab = tab;
         if changed && self.source_control_shown() {
             self.ensure_git_channels();
             let _ = self
@@ -149,18 +195,26 @@ impl OxiApp {
         }
     }
 
-    /// Whether `tab` can be picked: Source Control needs a git repository.
-    fn right_sidebar_tab_enabled(&self, tab: RightSidebarTab) -> bool {
+    /// Whether `tab` has anything to show; its button is hidden otherwise. The assistant's tabs
+    /// belong to its chat, Source Control to a git repository.
+    fn right_sidebar_tab_available(&self, tab: RightSidebarTab) -> bool {
         match tab {
+            RightSidebarTab::Home | RightSidebarTab::Memory | RightSidebarTab::Scheduled => {
+                self.assistant_shown()
+            }
             RightSidebarTab::Explorer | RightSidebarTab::Search | RightSidebarTab::History => true,
-            RightSidebarTab::SourceControl => self.conv.git.repo || self.conv.git.busy,
+            // A busy snapshot keeps the last answer. Before the first one it is not known yet.
+            RightSidebarTab::SourceControl => {
+                self.conv.git.repo || (self.conv.git.busy && self.conv.git_ui.epoch == 0)
+            }
         }
     }
 
     /// The right column: the tab bar, then the selected tab.
     pub(crate) fn render_right_sidebar(&mut self, ui: &mut Ui) {
-        let tab = self.conv.right_sidebar.tab;
-        if tab == RightSidebarTab::SourceControl && self.conv.git_ui.rx.is_none() {
+        if self.picked_right_sidebar_tab() == RightSidebarTab::SourceControl
+            && self.conv.git_ui.rx.is_none()
+        {
             // The sidebar can come up open straight from settings, so make sure the worker
             // exists and we don't sit on a stale "Not a git repository" default state.
             self.ensure_git_channels();
@@ -171,6 +225,7 @@ impl OxiApp {
                 .as_ref()
                 .map(|t| t.send(crate::git::GitOp::Refresh));
         }
+        let tab = self.right_sidebar_tab();
         ui.set_min_width(ui.max_rect().width());
         ui.set_min_height(ui.max_rect().height());
         egui::Frame::new()
@@ -181,6 +236,9 @@ impl OxiApp {
                 ui.set_min_height(ui.max_rect().height());
                 self.render_right_sidebar_tab_bar(ui);
                 match tab {
+                    RightSidebarTab::Home => self.render_assistant_home(ui),
+                    RightSidebarTab::Memory => self.render_assistant_memory(ui),
+                    RightSidebarTab::Scheduled => self.render_assistant_schedules(ui),
                     RightSidebarTab::Explorer => self.render_file_explorer(ui),
                     RightSidebarTab::Search => self.render_project_search(ui),
                     RightSidebarTab::SourceControl => self.render_source_control(ui),
@@ -190,16 +248,20 @@ impl OxiApp {
         ui.expand_to_include_rect(ui.max_rect());
     }
 
-    /// One button per tab, the selected tab's title and its actions. The top-right corner's
+    /// One button per tab that has something to show, the selected tab's title and its actions. The top-right corner's
     /// toggle floats over the end of this row.
     fn render_right_sidebar_tab_bar(&mut self, ui: &mut Ui) {
-        let selected = self.conv.right_sidebar.tab;
+        let selected = self.right_sidebar_tab();
+        let mut tabs = RightSidebarTab::ALL.to_vec();
+        tabs.retain(|&tab| self.right_sidebar_tab_available(tab));
+        let task_waits = self.assistant_needs_answer();
         ui.horizontal(|ui| {
             ui.set_height(SIDEBAR_HEADER_H);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for tab in RightSidebarTab::ALL {
-                let enabled = self.right_sidebar_tab_enabled(tab);
-                if tab_button(ui, tab, tab == selected, enabled).clicked() {
+            // All of them, in an assistant folder under git, only fit closer together.
+            ui.spacing_mut().item_spacing.x = if tabs.len() > 6 { BUTTON_GAP } else { 6.0 };
+            for tab in tabs {
+                let waits = tab == RightSidebarTab::Home && task_waits;
+                if tab_button(ui, tab, tab == selected, waits).clicked() {
                     self.show_right_sidebar_tab(tab);
                     if tab == RightSidebarTab::Search {
                         self.conv.project_search.focus();
@@ -252,50 +314,41 @@ fn tab_title(ui: &mut Ui, title: &str, progress: Option<&str>) {
     }
 }
 
-/// A tab of the right sidebar's tab bar: its icon, filled while selected, dimmed and inert
-/// while the tab has nothing to show.
-fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) -> egui::Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(BUTTON), sense);
+/// A tab of the right sidebar's tab bar: its icon, filled while selected, with a dot while
+/// something in it `waits` for the user.
+fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, waits: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(BUTTON), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, tab.label())
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, tab.label())
     });
-    let hovered = enabled && (response.hovered() || response.has_focus());
+    let hovered = response.hovered() || response.has_focus();
     let radius = CornerRadius::same(RADIUS_CHIP);
-    if selected && enabled {
+    if selected {
         ui.painter().rect_filled(rect, radius, c_row_active());
     } else if hovered {
         ui.painter().rect_filled(rect, radius, c_row_hover());
     }
-    let ink = if !enabled {
-        c_text_faint()
-    } else if selected || hovered {
+    let ink = if selected || hovered {
         c_accent()
     } else {
         c_sidebar_section()
     };
     crate::ui::chrome::paint_icon_glyph(ui.painter(), rect.center(), tab_icon(tab), FS_SMALL, ink);
-    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
-    let hover = if enabled {
-        format!("{} ({})", tab.label(), tab_shortcut(tab))
-    } else {
-        match tab {
-            RightSidebarTab::Explorer | RightSidebarTab::Search | RightSidebarTab::History => {
-                tab.label().to_owned()
-            }
-            RightSidebarTab::SourceControl => "Source Control: not a git repository".to_owned(),
-        }
-    };
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
+    if waits {
+        let dot = rect.right_top() + egui::vec2(-4.0, 4.0);
+        ui.painter().circle_filled(dot, 3.0, c_accent());
     }
-    .on_hover_text(hover)
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
+    let mut hover = tab.label().to_owned();
+    if let Some(keys) = tab_shortcut(tab) {
+        hover = format!("{hover} ({keys})");
+    }
+    if waits {
+        hover.push_str(": a task waits for your answer");
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
 }
 
 #[cfg(test)]
@@ -333,15 +386,122 @@ mod tests {
     }
 
     #[test]
-    fn source_control_is_disabled_with_a_notice_outside_a_git_repository() {
+    fn source_control_hides_outside_a_git_repository_and_comes_back_in_one() {
         let mut app = app();
-        app.conv.right_sidebar.tab = RightSidebarTab::SourceControl;
+        app.show_right_sidebar_tab(RightSidebarTab::Search);
+        app.conv.git.repo = true;
+        app.show_right_sidebar_tab(RightSidebarTab::SourceControl);
         app.conv.git = crate::git::GitState::default();
-        let harness = sidebar_harness(app);
+        let mut harness = sidebar_harness(app);
 
-        let tab = harness.get_by_role_and_label(Role::Button, "Source Control");
-        assert!(tab.accesskit_node().is_disabled());
-        harness.get_by_label("Not a git repository");
+        assert!(harness.query_by_label("Source Control").is_none());
+        assert!(harness.query_by_label("New folder").is_some(), "Explorer");
+        assert!(harness.state().explorer_shown());
+
+        harness.state_mut().conv.git.repo = true;
+        harness.run_steps(3);
+        assert!(harness.state().source_control_shown(), "still the choice");
+        harness.get_by_role_and_label(Role::Button, "Source Control");
+    }
+
+    /// Every operation of the git worker starts with a busy snapshot.
+    #[test]
+    fn git_at_work_leaves_the_source_control_button_as_it_was() {
+        let mut app = app();
+        app.conv.git = crate::git::GitState::default();
+        app.conv.git_ui.epoch = 1;
+        app.conv.git.busy = true;
+        let mut harness = sidebar_harness(app);
+        assert!(harness.query_by_label("Source Control").is_none());
+
+        harness.state_mut().conv.git.repo = true;
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Source Control").is_some());
+    }
+
+    #[test]
+    fn asking_for_source_control_outside_a_git_repository_only_says_so() {
+        let folder = Folder::new();
+        let mut window = sidebar_window(&folder);
+        let ctx = window.ctx.clone();
+        let conv = &mut window.state_mut().conv;
+        conv.git_ui.rx = Some(std::sync::mpsc::channel().1);
+        conv.git = crate::git::GitState::default();
+        conv.git_ctx = ctx;
+        window
+            .state_mut()
+            .show_right_sidebar_tab(RightSidebarTab::SourceControl);
+        window.run_steps(3);
+        window.get_by_label("Not a git repository");
+        assert!(window.state().explorer_shown());
+    }
+
+    /// The assistant's chat beside a project's, the project in front.
+    fn app_with_the_assistant() -> OxiApp {
+        let mut app = app();
+        app.conv.no_workspace = false;
+        app.conv.git = crate::git::GitState::default();
+        let root = crate::assistant::chats_dir();
+        let root = root.to_string_lossy();
+        app.conv.workspaces.truncate(1);
+        let chats = vec![OxiApp::blank_session("New chat")];
+        let assistant = crate::app::chat_tabs::tests::workspace(&root, chats);
+        app.conv.workspaces.push(assistant);
+        app.conv.active_workspace = 0;
+        app
+    }
+
+    #[test]
+    fn the_assistants_tabs_show_with_its_chat_only() {
+        let mut harness = sidebar_harness(app_with_the_assistant());
+        let own = ["Home", "Memory", "Scheduled"];
+        for tab in own {
+            assert!(harness.query_by_label(tab).is_none(), "{tab} in a project");
+        }
+
+        harness.state_mut().conv.active_workspace = 1;
+        harness.run_steps(3);
+        let mut left = 0.0;
+        for tab in own.iter().chain(&["Explorer", "Search", "History"]) {
+            let button = harness.get_by_role_and_label(Role::Button, tab).rect();
+            assert!(button.left() > left, "{tab} in order");
+            left = button.right();
+        }
+        assert!(harness.query_by_label("Source Control").is_none());
+    }
+
+    #[test]
+    fn the_assistant_and_the_projects_each_remember_their_tab() {
+        let mut app = app_with_the_assistant();
+        app.show_right_sidebar_tab(RightSidebarTab::Search);
+
+        app.conv.active_workspace = 1;
+        assert!(app.right_sidebar_shows(RightSidebarTab::Home));
+        app.show_right_sidebar_tab(RightSidebarTab::Memory);
+        app.conv.active_workspace = 0;
+        assert!(app.search_shown());
+        app.conv.active_workspace = 1;
+        assert!(app.right_sidebar_shows(RightSidebarTab::Memory));
+
+        let saved = RightSidebarState::from_settings(&app.conv.settings);
+        assert_eq!(saved, app.conv.right_sidebar);
+        app.toggle_right_sidebar();
+        assert!(!app.conv.right_sidebar.open);
+        app.conv.active_workspace = 0;
+        assert!(!app.search_shown(), "open or closed is for both");
+        app.toggle_right_sidebar();
+        assert!(app.search_shown());
+    }
+
+    #[test]
+    fn a_hidden_tab_of_the_assistants_gives_way_to_home() {
+        let mut app = app_with_the_assistant();
+        app.conv.active_workspace = 1;
+        app.conv.git.repo = true;
+        app.show_right_sidebar_tab(RightSidebarTab::SourceControl);
+        assert!(app.source_control_shown());
+        app.conv.git = crate::git::GitState::default();
+        assert!(app.right_sidebar_shows(RightSidebarTab::Home));
     }
 
     #[test]
@@ -394,7 +554,9 @@ mod tests {
     #[test]
     fn explorer_search_source_control_and_history_are_tabs_side_by_side() {
         let folder = Folder::new();
-        let mut window = sidebar_window(&folder);
+        let mut window = source_control_window(&folder);
+        window.state_mut().show_explorer();
+        window.run_steps(3);
         let with_selected = |selected: &str| {
             ["Explorer", "Search", "Source Control", "History"]
                 .map(|tab| (tab.to_owned(), tab == selected))
@@ -639,6 +801,7 @@ mod tests {
     #[test]
     fn showing_source_control_opens_it_and_keeps_it_open() {
         let mut app = app();
+        app.conv.git.repo = true;
         if app.conv.right_sidebar.open {
             app.toggle_right_sidebar();
         }
@@ -659,6 +822,7 @@ mod tests {
     #[test]
     fn the_branch_button_shows_branches_and_hides_them_again() {
         let mut app = app();
+        app.conv.git.repo = true;
         if app.conv.right_sidebar.open {
             app.toggle_right_sidebar();
         }

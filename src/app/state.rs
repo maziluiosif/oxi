@@ -1124,6 +1124,7 @@ pub struct ConversationState {
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,
+    pub assistant_panel: super::assistant::AssistantPanel,
     pub git_ui: GitUiState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /

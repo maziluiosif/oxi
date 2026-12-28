@@ -14,9 +14,7 @@ mod refs;
 
 pub use compare::CompareView;
 
-use eframe::egui::{self, RichText, Ui};
-
-use crate::theme::*;
+use eframe::egui::{self, Ui};
 
 use super::OxiApp;
 
@@ -50,39 +48,9 @@ impl OxiApp {
         ctx.request_repaint();
     }
 
-    /// The Source Control tab of the right sidebar, below its tab bar. A root outside any git
-    /// repository gets a notice instead.
+    /// The Source Control tab of the right sidebar, below its tab bar. It is hidden outside a git
+    /// repository.
     pub(crate) fn render_source_control(&mut self, ui: &mut Ui) {
-        if !self.conv.git.repo && !self.conv.git.busy {
-            ui.add_space(super::right_sidebar::CONTENT_GAP);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(crate::ui::chrome::icon_glyph_rich(
-                    ICON_GIT,
-                    FS_SMALL,
-                    c_text_faint(),
-                ));
-                ui.label(
-                    RichText::new("Not a git repository")
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                );
-            });
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "Source Control needs a git worktree. This root isn't inside one:\n{}",
-                        self.active_workspace().root_path
-                    ))
-                    .size(FS_TINY)
-                    .color(c_text_faint()),
-                )
-                .wrap(),
-            );
-            return;
-        }
-
         ui.add_space(super::right_sidebar::CONTENT_GAP);
         self.render_git_header(ui);
         ui.add_space(8.0);

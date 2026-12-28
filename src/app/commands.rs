@@ -14,6 +14,7 @@ use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
 use super::layout::Side;
 use super::state::SettingsTab;
+use crate::settings::RightSidebarTab;
 
 const WEBSITE: &str = "https://maziluiosif.github.io/oxi/";
 const RELEASE_NOTES: &str = "https://github.com/maziluiosif/oxi/releases/latest";
@@ -44,6 +45,8 @@ pub(crate) enum AppAction {
     NewFile,
     OpenAssistant,
     FreshAssistant,
+    /// One of the assistant's own tabs in the right sidebar, with its chat.
+    AssistantTab(RightSidebarTab),
     ChatSplit,
     NewWorktreeChat,
     FocusNextGroup,
@@ -83,6 +86,8 @@ pub(crate) enum Scope {
     /// Acts on whatever text field has focus (clipboard, undo): menu only, since the palette
     /// itself holds focus while it is open.
     Menu,
+    /// Listed in the palette, not in the menu bar.
+    Palette,
 }
 
 /// Panels whose menu item shows a check mark while they are open.
@@ -168,6 +173,12 @@ fn run(label: &'static str, action: AppAction) -> Command {
         scope: Scope::App,
         panel: None,
     }
+}
+
+/// An [`AppAction`] only the palette lists, under `title`.
+fn palette_only(title: &'static str, action: AppAction) -> Entry {
+    let command = run(title, action).palette(title);
+    Entry::Command(command.scope(Scope::Palette))
 }
 
 /// An [`AppAction`] that also has keys (shown in menus and the shortcuts sheet).
@@ -346,6 +357,15 @@ fn build_menus() -> Vec<MenuSpec> {
                 )),
                 c(run("New Assistant Conversation", FreshAssistant)
                     .palette("Assistant: Start Fresh")),
+                palette_only("Assistant: Show Home", AssistantTab(RightSidebarTab::Home)),
+                palette_only(
+                    "Assistant: Show Memory",
+                    AssistantTab(RightSidebarTab::Memory),
+                ),
+                palette_only(
+                    "Assistant: Show Scheduled",
+                    AssistantTab(RightSidebarTab::Scheduled),
+                ),
                 Separator,
                 c(run("Open Folder…", OpenFolder).palette("File: Open Folder as Workspace")),
                 c(run("Connect to Remote Host…", ConnectRemote)
@@ -893,6 +913,7 @@ impl OxiApp {
             AppAction::NewFile => self.new_untitled_file(),
             AppAction::OpenAssistant => self.open_assistant(),
             AppAction::FreshAssistant => self.start_fresh_assistant(),
+            AppAction::AssistantTab(tab) => self.show_assistant_tab(tab),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_beside(),
             AppAction::NewWorktreeChat => self.new_worktree_chat(),

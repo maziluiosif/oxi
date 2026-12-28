@@ -27,6 +27,8 @@ use crate::remote::protocol;
 
 /// What an answer is for.
 pub(super) enum Asked {
+    /// A form of the assistant's tabs, by the number of its save.
+    AssistantForm(u64),
     List {
         root: String,
     },
@@ -1852,6 +1854,7 @@ impl OxiApp {
                 Ok(_) => self.on_project_trashed(&root, agreed),
                 Err(e) => self.conv.sidebar.notice = Some(format!("Could not remove project: {e}")),
             },
+            Asked::AssistantForm(id) => self.on_assistant_form_saved(id, result),
             Asked::Action(what) => {
                 if let Err(e) = result {
                     self.conv.sidebar.notice = Some(format!("{what}: {e}"));
@@ -2492,6 +2495,23 @@ impl OxiApp {
             }
             None => self.conv.sidebar.notice = Some(format!("{failed}: not connected")),
         }
+    }
+
+    /// Save `id` of a form in the assistant's tabs, which gets the answer. False when `host` is
+    /// not connected.
+    pub(super) fn remote_save_assistant_form(
+        &mut self,
+        host: &str,
+        method: &str,
+        params: Value,
+        id: u64,
+    ) -> bool {
+        let Some(client) = self.remote.connected(host) else {
+            return false;
+        };
+        let pending = client.request(method, params);
+        self.remote.asked.push((Asked::AssistantForm(id), pending));
+        true
     }
 
     pub(crate) fn remote_cancel_delegation(&mut self, host: &str, parent: &str, task: &str) {

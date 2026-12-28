@@ -34,6 +34,21 @@ pub(in crate::app) struct HubState {
     task_hosts: Vec<String>,
 }
 impl HubState {
+    /// The standbys that could take over now.
+    pub(super) fn fallback_choices(&self) -> Vec<String> {
+        let standbys = self.hosts.iter().skip(1);
+        standbys
+            .filter(|h| self.last.online.contains(h) && self.fallback.as_ref() != Some(h))
+            .cloned()
+            .collect()
+    }
+
+    /// Move the assistant to `host` at the next check.
+    pub(super) fn use_fallback(&mut self, host: String) {
+        self.manual = Some(host);
+        self.force = true;
+    }
+
     fn needs_sync(&self, now: Instant) -> bool {
         self.force
             || self.fallback.is_some()
@@ -404,16 +419,9 @@ impl OxiApp {
                     state.manual_hold = false;
                     state.force = true;
                 }
-                for host in hosts
-                    .iter()
-                    .skip(1)
-                    .filter(|h| state.last.online.contains(h))
-                {
-                    if state.fallback.as_ref() != Some(host)
-                        && crate::ui::chrome::mini_button(ui, &format!("Use {host} now")).clicked()
-                    {
-                        state.manual = Some(host.clone());
-                        state.force = true;
+                for host in state.fallback_choices() {
+                    if crate::ui::chrome::mini_button(ui, &format!("Use {host} now")).clicked() {
+                        state.use_fallback(host);
                     }
                 }
             });

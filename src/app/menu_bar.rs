@@ -17,7 +17,7 @@ use muda::{
 };
 
 use super::OxiApp;
-use super::commands::{Action, AppAction, Command, Entry, Panel, menus};
+use super::commands::{Action, AppAction, Command, Entry, Panel, Scope, menus};
 
 pub(crate) struct MenuBar {
     /// AppKit holds the items only weakly through muda; dropping this tears the menu down.
@@ -164,6 +164,7 @@ impl MenuBar {
             for entry in &spec.entries {
                 match entry {
                     Entry::Separator => b.add(&submenu, &PredefinedMenuItem::separator()),
+                    Entry::Command(command) if command.scope == Scope::Palette => {}
                     Entry::Command(command) => {
                         if command.action == Action::Run(AppAction::Quit) {
                             for item in [
