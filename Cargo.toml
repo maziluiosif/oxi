@@ -91,7 +91,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSDragging", "NSEvent", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "block2", "objc2-quartz-core"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGPath"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKSnapshotConfiguration", "WKWebView", "block2", "objc2-app-kit"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKSnapshotConfiguration", "WKWebView", "WKWebsiteDataStore", "block2", "objc2-app-kit"] }
 
 # Native menu bar (macOS global menu, Windows window menu) and native WebView
 # (WKWebView on macOS, WebView2 on Windows). Linux uses the Chromium CDP backend.
@@ -124,6 +124,11 @@ winresource = "0.1"
 egui = { version = "0.35", features = ["default_fonts"] }
 egui_kittest = { version = "0.35", features = ["eframe", "wgpu"] }
 wiremock = "0.6"
+
+# WebKit needs the main thread, which the test harness keeps for itself.
+[[test]]
+name = "macos_browser_storage"
+harness = false
 
 # Full debug info for every dependency made target/debug grow past 25 GB. Line tables keep
 # file:line in backtraces and panics for oxi itself; dependencies get none.

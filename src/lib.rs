@@ -64,6 +64,9 @@ mod voice_stream;
 mod workspace_removal;
 
 use app::OxiApp;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use app::notify::claim_notification_identity;
 use eframe::egui::IconData;
 
 /// The window icon. 256 px is the largest size taskbars use; on macOS eframe hands it to the Dock

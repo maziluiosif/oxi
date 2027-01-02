@@ -67,7 +67,7 @@ mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]
 mod menu_bar;
-mod notify;
+pub(crate) mod notify;
 mod queue;
 mod remote;
 mod remote_admin;
