@@ -1288,11 +1288,19 @@ fn a_chat_of_a_removed_work_tree_opens_and_asks_before_it_runs_in_the_project() 
     std::fs::create_dir_all(&worktree).unwrap();
     session_store::remember_worktree(&worktree, Path::new(&project));
     let old = worktree.to_string_lossy().to_string();
-    let sent = server
-        .send_prompt(&json!({"root": old, "text": "one"}))
+    // Its first turn is written, not run: an agent stays in its folder after the turn, and
+    // Windows deletes no folder a process is in.
+    let root = chat_root_param(&json!({"root": old})).unwrap();
+    let mut session = empty_session("one".into(), server.default_config(&root));
+    let mut answer = ChatMessage::streaming_assistant(None);
+    answer.append_answer("Done.");
+    session.messages = vec![ChatMessage::user("one", &[]), answer];
+    session_store::save_session_messages(&root, &mut session).unwrap();
+    let chat = session.session_file.unwrap();
+    server
+        .open_chat(&json!({"root": old, "chat": chat}))
         .unwrap();
-    let chat = sent["chat"].as_str().unwrap().to_string();
-    serve_until(&mut server, &rx, |s| s.chats[&chat].run.is_none());
+    assert_eq!(server.chats[&chat].root, root);
     let ids = |list: &Value| -> Vec<String> {
         let list = list.as_array().unwrap().iter();
         list.map(|c| c["id"].as_str().unwrap().to_string())
