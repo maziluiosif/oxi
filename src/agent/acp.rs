@@ -225,6 +225,24 @@ impl ManagedConn {
         }
     }
 
+    /// The folder it was started in, which it can't leave.
+    fn cwd(&self) -> &std::path::Path {
+        match self {
+            Self::Acp(c) => &c.cwd,
+            Self::Codex(c) => &c.cwd,
+            Self::Claude(c) => &c.cwd,
+        }
+    }
+
+    /// Held for as long as a turn runs.
+    fn turn_lock(&self) -> Arc<AsyncMutex<()>> {
+        match self {
+            Self::Acp(c) => c.handles.turn_lock.clone(),
+            Self::Codex(c) => c.handles.turn_lock.clone(),
+            Self::Claude(c) => c.handles.turn_lock.clone(),
+        }
+    }
+
     fn handles(&self) -> ManagedHandles {
         match self {
             Self::Acp(c) => ManagedHandles::Acp(c.handles.clone()),
@@ -677,7 +695,10 @@ impl AcpManager {
                                     effort: &req.effort,
                                     mcp_servers: &req.mcp_servers,
                                 };
-                                let ensured = ensure_conn(&agents, &spec).await;
+                                let ensured = match leave_other_folder(&agents, &spec).await {
+                                    Ok(()) => ensure_conn(&agents, &spec).await,
+                                    Err(e) => Err(e),
+                                };
                                 match ensured {
                                     Ok(ManagedHandles::Acp(handles)) => {
                                         run_prompt(handles, *req, reply).await
@@ -1176,9 +1197,50 @@ impl PromptCtx {
     }
 }
 
+/// Before a prompt: stop the session's agent when it was started in another folder than the chat
+/// is in now (its work tree was removed and it goes on in the project), so that one is launched
+/// there. That one starts a fresh session, as saved ones are looked up by folder, and is sent the
+/// conversation so far. A turn still running ends first.
+async fn leave_other_folder(agents: &Agents, spec: &LaunchSpec<'_>) -> Result<(), String> {
+    let launch = agents.launch_lock(spec.session_key);
+    let _launching = launch.lock().await;
+    let (old, turn) = match agents.conns.lock().await.get(spec.session_key) {
+        Some(conn) if conn.alive() && !same_folder(conn.cwd(), spec.cwd) => {
+            (conn.cwd().to_path_buf(), conn.turn_lock())
+        }
+        _ => return Ok(()),
+    };
+    let _turn = turn.lock_owned().await;
+    // A turn the agent started itself is shown, and runs to its end, once this prompt is over.
+    if autonomous::pending().iter().any(|k| k == spec.session_key) {
+        return Err(format!(
+            "The agent is still finishing work it started in {}. Send your message again when it \
+             is done.",
+            old.display()
+        ));
+    }
+    log::info!(
+        "stopping the agent of {} in {}: the chat is in {} now",
+        spec.session_key,
+        old.display(),
+        spec.cwd.display()
+    );
+    agents.stop(spec.session_key).await;
+    Ok(())
+}
+
+/// Whether two paths are the same folder, however they are written. One that no longer exists is
+/// compared as written.
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    a == b || real(a) == real(b)
+}
+
 /// Return handles for the session's agent, launching + initializing it if there isn't already a
 /// healthy subprocess (or if the launch command / MCP servers changed). Native Codex and Claude
-/// connections update model/effort in place without restarting the subprocess.
+/// connections update model/effort in place without restarting the subprocess. The folder the
+/// agent is in is not compared here: only a prompt moves it (see [`leave_other_folder`]), listing
+/// the models does not.
 async fn ensure_conn(agents: &Agents, spec: &LaunchSpec<'_>) -> Result<ManagedHandles, String> {
     let mcp_servers = mcp_servers::usable(spec.mcp_servers);
     let launch = agents.launch_lock(spec.session_key);
@@ -2579,6 +2641,9 @@ fn build_prompt_blocks(text: &str, images: &[(String, Vec<u8>)], resources: &[Va
     Value::Array(blocks)
 }
 
+#[cfg(test)]
+#[path = "acp/folder_tests.rs"]
+mod folder_tests;
 #[cfg(test)]
 #[path = "acp/native_tests.rs"]
 mod native_tests;

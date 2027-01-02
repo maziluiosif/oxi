@@ -315,6 +315,7 @@ struct CodexToolState {
 /// Live native Codex app-server connection for one oxi session.
 pub(super) struct CodexConn {
     pub(super) command_line: String,
+    pub(super) cwd: PathBuf,
     pub(super) mcp_servers: Vec<McpServerConfig>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) handles: CodexHandles,
@@ -333,7 +334,7 @@ pub(super) struct CodexHandles {
     state: Arc<Mutex<CodexState>>,
     needs_history: Arc<AtomicBool>,
     needs_rules: Arc<AtomicBool>,
-    turn_lock: Arc<AsyncMutex<()>>,
+    pub(super) turn_lock: Arc<AsyncMutex<()>>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) activity: Arc<reaper::Activity>,
     evidence_dir: PathBuf,
@@ -647,6 +648,7 @@ pub(super) async fn spawn_conn(
     };
     Ok(CodexConn {
         command_line: spec.command_line.to_owned(),
+        cwd: spec.cwd.to_path_buf(),
         mcp_servers,
         alive,
         handles,

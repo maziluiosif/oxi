@@ -1333,11 +1333,40 @@ fn a_chat_of_a_removed_work_tree_opens_and_asks_before_it_runs_in_the_project() 
     let elsewhere = json!({"root": old, "chat": chat, "text": "three", "continue_in": old});
     server.send_prompt(&elsewhere).unwrap_err();
 
+    // Its agent still runs in another folder (standing in for the removed one, which it would
+    // keep from being deleted on Windows), and answers with the folder it was started for.
+    let script = Path::new(&project).join("agent.py");
+    let says_folder = FAKE_AGENT.replace("'mode=' + mode", "folder").replace(
+        "'session/new':",
+        "'session/new':\n        folder = m['params']['cwd']",
+    );
+    std::fs::write(script, says_folder).unwrap();
+    let other = crate::app_dirs::test_root().join(format!("{name}-other"));
+    std::fs::create_dir_all(&other).unwrap();
+    let config = server.chats[&chat].session.config.as_ref();
+    let cfg = server.settings.provider(LlmProviderKind::ClaudeCodeAcp);
+    let warm = crate::agent::acp::AcpWarm {
+        session_key: acp_session_key_for(&chat, config),
+        cwd: other,
+        command_line: cfg.effective_acp_command(),
+        env: cfg.acp_env(),
+        model: cfg.model_id.clone(),
+        effort: cfg.effort.clone(),
+        mcp_servers: server.settings.effective_mcp_servers(),
+    };
+    let rt = crate::runtime::runtime().unwrap();
+    rt.block_on(server.acp.warm(warm)).unwrap();
+
     let agreed = json!({"root": project, "chat": chat, "text": "two", "continue_in": project});
     server.send_prompt(&agreed).unwrap();
     assert_eq!(server.chats[&chat].root, project);
     serve_until(&mut server, &rx, |s| s.chats[&chat].run.is_none());
     let messages = &server.chats[&chat].session.messages;
+    let answer = crate::agent::flatten_assistant(&messages[3]);
+    assert!(
+        answer.contains(&name) && !answer.contains("-other"),
+        "{answer}"
+    );
     assert!(session_store::moved_note(&messages[2].text).is_some());
     // Asked once.
     let next = json!({"root": project, "chat": chat, "text": "three"});
