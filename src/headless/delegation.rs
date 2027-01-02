@@ -17,6 +17,7 @@ use crate::app::delegation::team::{
     task_prompt, worker_prompt, workers_report,
 };
 use crate::delegation::{Request, Status, TaskState};
+use crate::git::worktree::NewWorktree;
 use crate::model::{AssistantBlock, MsgRole, SessionConfig};
 use crate::orchestrator::{Access, WorkerInfo, WorkerRequest};
 use crate::settings::ProviderConfig;
@@ -194,6 +195,15 @@ impl HeadlessDelegatedTask {
         let _ = std::fs::remove_file(crate::delegation::status_path(&self.dir, &self.status.task));
     }
 
+    /// The folder its chat is listed under: its work tree, or its project once that is gone.
+    fn chat_root(&self) -> String {
+        let worktree = self.status.worktree.as_ref();
+        worktree
+            .filter(|path| Path::new(path).is_dir())
+            .unwrap_or(&self.work_root)
+            .clone()
+    }
+
     fn to_wire_json(&self, live: Option<&TaskLive>) -> Value {
         let live = live.filter(|_| !self.status.state.ended());
         let discardable = self
@@ -208,6 +218,7 @@ impl HeadlessDelegatedTask {
             "parent_chat": self.parent_chat,
             "parent_root": self.parent_root,
             "work_root": self.work_root,
+            "chat_root": self.chat_root(),
             "status": self.status,
             "delivered": self.delivered,
             "discardable": discardable,
@@ -987,9 +998,10 @@ impl Server {
                 let plan_mode = self.chats.get(&parent_chat).is_some_and(|c| c.plan_mode);
                 let prep_rx = worktree.then(|| {
                     let root = PathBuf::from(&parent_root);
+                    let new = NewWorktree::for_task(&status.title, None);
                     prepare_in_background(move || {
                         Ok(Prepared {
-                            worktree: Some(crate::git::worktree::create(&root)?),
+                            worktree: Some(crate::git::worktree::create(&root, &new)?),
                             base: None,
                         })
                     })
@@ -1142,13 +1154,17 @@ impl Server {
             let plan_mode = w.access == Access::ReadOnly
                 || self.chats.get(&parent_chat).is_some_and(|c| c.plan_mode);
             let root_path = PathBuf::from(&root);
+            let title = status.title.clone();
             let prep_rx = prepare_in_background(move || {
                 let base = crate::git::handoff::snapshot(&root_path).ok();
                 let worktree = if own_tree {
                     let base = base.as_deref().ok_or(
                         "The workspace is not a git repository with commits, so workers cannot get work trees",
                     )?;
-                    Some(crate::git::worktree::create_at(&root_path, Some(base))?)
+                    Some(crate::git::worktree::create(
+                        &root_path,
+                        &NewWorktree::for_task(&title, Some(base)),
+                    )?)
                 } else {
                     None
                 };
@@ -1296,9 +1312,13 @@ impl Server {
                 }
                 if own_tree {
                     delegated.auto_merge = true;
+                    let title = delegated.status.title.clone();
                     delegated.prep_rx = Some(prepare_in_background(move || {
                         let base = crate::git::handoff::snapshot(&root)?;
-                        let worktree = crate::git::worktree::create_at(&root, Some(&base))?;
+                        let worktree = crate::git::worktree::create(
+                            &root,
+                            &NewWorktree::for_task(&title, Some(&base)),
+                        )?;
                         Ok(Prepared {
                             worktree: Some(worktree),
                             base: Some(base),
@@ -2111,8 +2131,7 @@ impl Server {
                 if result.is_ok()
                     && let Some(wt) = root.as_deref()
                 {
-                    self.close_worktree_sessions(wt);
-                    self.notify("worktree_removed", json!({"path": wt}));
+                    self.worktree_removed(wt);
                 }
                 if !parent_deleted || result.is_err() {
                     let text = result.unwrap_or_else(|e| e);
@@ -2464,6 +2483,11 @@ pub(super) fn auto_merge_assistant_worktree_with_check(
 ) -> Result<String, String> {
     let applied = crate::git::handoff::apply_onto(Path::new(root), Path::new(wt), base)
         .map_err(|e| format!("Auto-merge skipped for task {id}; worktree kept at {wt}: {e}"))?;
+    // Read before the work tree goes, and its name with it.
+    let shown = match crate::git::worktree::info(Path::new(wt)) {
+        Some(info) => format!("\"{}\" ({wt})", info.label()),
+        None => wt.to_string(),
+    };
     if !applied.conflicts.is_empty() || !applied.unresolved.is_empty() {
         let mut parts = Vec::new();
         if !applied.conflicts.is_empty() {
@@ -2479,38 +2503,42 @@ pub(super) fn auto_merge_assistant_worktree_with_check(
             ));
         }
         return Err(format!(
-            "Auto-merge stopped with conflicts ({}). Worktree kept intact at {wt}.",
+            "Auto-merge stopped with conflicts ({}). Worktree {shown} kept intact.",
             parts.join("; ")
         ));
     }
     if applied.files.is_empty() {
-        crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+        let removed = crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
         return Ok(format!(
-            "No file changes were made; worktree {wt} and its branch were removed."
+            "No file changes were made; removed worktree {shown} {}.",
+            removed.branch_note()
         ));
     }
     let files = applied.files.join(", ");
     let count = applied.files.len();
     match check(Path::new(root)) {
         PostMergeCheck::Passed => {
-            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            let removed = crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
             Ok(format!(
-                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}), `cargo check --lib` passed, and removed worktree {wt} and its branch."
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}), `cargo check --lib` passed, and removed worktree {shown} {}.",
+                removed.branch_note()
             ))
         }
         PostMergeCheck::Failed(err) => Err(format!(
-            "Merged {count} file(s) cleanly into the main checkout ({files}), but `cargo check --lib` failed. Worktree kept at {wt} for inspection.\n{err}"
+            "Merged {count} file(s) cleanly into the main checkout ({files}), but `cargo check --lib` failed. Worktree {shown} kept for inspection.\n{err}"
         )),
         PostMergeCheck::NotApplicable => {
-            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            let removed = crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
             Ok(format!(
-                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest. Removed worktree {wt} and its branch."
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest. Removed worktree {shown} {}.",
+                removed.branch_note()
             ))
         }
         PostMergeCheck::Unavailable(reason) => {
-            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            let removed = crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
             Ok(format!(
-                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest ({reason}). Removed worktree {wt} and its branch."
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest ({reason}). Removed worktree {shown} {}.",
+                removed.branch_note()
             ))
         }
     }
@@ -2618,7 +2646,8 @@ mod tests {
         repo: &Path,
     ) -> (HeadlessDelegatedTask, PathBuf, String) {
         let base = crate::git::handoff::snapshot(repo).unwrap();
-        let wt = crate::git::worktree::create_at(repo, Some(&base)).unwrap();
+        let wt = crate::git::worktree::create(repo, &NewWorktree::for_task("Do it", Some(&base)))
+            .unwrap();
         let wt_norm = crate::session_store::normalize_root(&wt.to_string_lossy());
         let branch = current_branch(&wt);
         let parent_acp = acp_session_key_for(
@@ -2747,6 +2776,31 @@ mod tests {
     }
 
     #[test]
+    fn auto_merge_cleanup_keeps_a_branch_the_agent_switched_to() {
+        let repo = init_repo("asst_wt_user_branch");
+        git(&repo, &["branch", "feature"]);
+        let base = crate::git::handoff::snapshot(&repo).unwrap();
+        let new = NewWorktree::for_task("Fix login", Some(&base));
+        let wt = crate::git::worktree::create(&repo, &new).unwrap();
+        assert_eq!(current_branch(&wt), "oxi/fix-login");
+        git(&wt, &["checkout", "-q", "feature"]);
+        std::fs::write(wt.join("added.txt"), "new\n").unwrap();
+        let report = auto_merge_assistant_worktree_with_check(
+            "t1",
+            &repo.to_string_lossy(),
+            &wt.to_string_lossy(),
+            &base,
+            |_| PostMergeCheck::NotApplicable,
+        )
+        .unwrap();
+        assert!(
+            report.contains("\"Fix login\"") && report.contains("`feature` was kept"),
+            "{report}"
+        );
+        assert!(!wt.exists() && branch_exists(&repo, "feature"));
+    }
+
+    #[test]
     fn assistant_auto_merge_clean_merges_and_removes_worktree() {
         let repo = init_repo("asst_wt_clean");
         let (mut server, chat_id, asst_root, mailbox) = test_server_with_assistant("asst_wt_clean");
@@ -2853,7 +2907,8 @@ mod tests {
     fn post_merge_check_passed_removes_worktree() {
         let repo = init_repo("asst_wt_chk_ok");
         let base = crate::git::handoff::snapshot(&repo).unwrap();
-        let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+        let wt = crate::git::worktree::create(&repo, &NewWorktree::for_task("Do it", Some(&base)))
+            .unwrap();
         let branch = current_branch(&wt);
         std::fs::write(wt.join("a.txt"), "line1\nok\n").unwrap();
 
@@ -2874,7 +2929,8 @@ mod tests {
     fn post_merge_check_failed_keeps_worktree_and_summarizes_error() {
         let repo = init_repo("asst_wt_chk_fail");
         let base = crate::git::handoff::snapshot(&repo).unwrap();
-        let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+        let wt = crate::git::worktree::create(&repo, &NewWorktree::for_task("Do it", Some(&base)))
+            .unwrap();
         let branch = current_branch(&wt);
         std::fs::write(wt.join("a.txt"), "line1\nbroken\n").unwrap();
 
@@ -2904,7 +2960,9 @@ mod tests {
         ] {
             let repo = init_repo(tag);
             let base = crate::git::handoff::snapshot(&repo).unwrap();
-            let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+            let wt =
+                crate::git::worktree::create(&repo, &NewWorktree::for_task("Do it", Some(&base)))
+                    .unwrap();
             let branch = current_branch(&wt);
             std::fs::write(wt.join("a.txt"), "line1\nupdated\n").unwrap();
 

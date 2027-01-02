@@ -112,6 +112,16 @@ pub enum ConfirmAction {
     RemoveWorktree {
         wi: usize,
     },
+    /// Merge a work tree that was started from a branch the user picked into the main checkout.
+    MergeWorktree {
+        wi: usize,
+    },
+    /// Send what chat `si`'s composer holds, in the project's folder: the work tree the chat ran
+    /// in is gone.
+    ContinueInProject {
+        wi: usize,
+        si: usize,
+    },
     /// Go back to before user message `index` of a chat (see [`super::rewind`]).
     Rewind {
         wi: usize,
@@ -166,6 +176,8 @@ impl ConfirmAction {
             Self::DeleteSession { wi, .. }
             | Self::DeleteWorkspace { wi, .. }
             | Self::RemoveWorktree { wi }
+            | Self::MergeWorktree { wi }
+            | Self::ContinueInProject { wi, .. }
             | Self::Rewind { wi, .. }
             | Self::CloseTabs { wi, .. }
             | Self::RestartTerminal { wi, .. } => Some(wi),
@@ -773,6 +785,8 @@ pub struct SidebarState {
     /// When the sidebar last looked for work trees whose folder is gone
     /// (`OxiApp::prune_vanished_worktrees`); `None` checks on the next frame.
     pub vanished_check: Option<Instant>,
+    /// Work trees being deleted in the background: once gone, their chats are their project's.
+    pub removing_worktrees: Vec<std::path::PathBuf>,
     /// Roots of work trees whose folder is gone but that couldn't be removed yet (a chat in
     /// them still runs). The sidebar doesn't list them.
     pub vanished_worktrees: HashSet<String>,
@@ -1051,6 +1065,8 @@ pub struct GitUiState {
     pub auto_refresh_pending: bool,
     /// Counts finished Git snapshots: diff tabs re-read their base when it changes.
     pub epoch: u64,
+    /// What the last snapshot that could tell said about being in a repository.
+    pub in_repo: Option<bool>,
 }
 
 /// Update check against GitHub releases.
@@ -1121,9 +1137,12 @@ pub struct ConversationState {
     pub worktree_setups: Vec<super::worktree_setup::WorktreeSetup>,
     /// The work tree setup script being edited: (main checkout root, draft).
     pub setup_script_editor: Option<(String, String)>,
+    /// The open "New work tree" or "Rename work tree" dialog.
+    pub worktree_dialog: Option<super::worktree_dialog::WorktreeDialog>,
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,
+    pub assistant_panels: super::assistant::AssistantPanels,
     pub git_ui: GitUiState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /
@@ -1132,6 +1151,11 @@ pub struct ConversationState {
     /// What removing the work tree behind [`Self::confirm_prompt`] would lose, and the
     /// user's choices about it.
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
+    /// Listed chats that ran in a work tree that is gone, by session file, and whether the user
+    /// agreed to go on in the project's folder (see [`super::removed_worktree`]).
+    pub removed_worktree_chats: HashMap<String, bool>,
+    /// What the merge behind [`Self::confirm_prompt`] would bring into the main checkout.
+    pub merge_check: Option<super::worktrees::MergeCheck>,
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
     pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
     /// A confirmed move to the Trash that waits for the project's chats to stop.

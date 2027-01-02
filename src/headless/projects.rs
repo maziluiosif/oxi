@@ -77,7 +77,7 @@ impl Server {
     ) -> Result<Removal, String> {
         self.refresh_settings();
         let root = normalize_root(root);
-        let name = crate::theme::workspace_short_label(&root);
+        let name = super::place_label(&root);
         if crate::assistant::is_assistant_workspace(&root)
             || crate::app_dirs::is_general_chats_dir(&root)
         {

@@ -295,10 +295,16 @@ impl SidebarSort {
     }
 }
 
-/// The tab the right sidebar shows. The choice is global, not per worktree.
+/// A tab of the right sidebar. The projects share one choice; the assistant's chat has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RightSidebarTab {
+    /// What the assistant works on and how full its conversation is.
+    Home,
+    /// What the assistant remembers between chats.
+    Memory,
+    /// What the assistant does on its own, and when.
+    Scheduled,
     /// The active worktree's files.
     #[default]
     Explorer,
@@ -312,18 +318,29 @@ pub enum RightSidebarTab {
 
 impl RightSidebarTab {
     /// The tabs in tab-bar order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
+        Self::Home,
+        Self::Memory,
+        Self::Scheduled,
         Self::Explorer,
         Self::Search,
         Self::SourceControl,
         Self::History,
     ];
 
+    /// Whether the tab belongs to the assistant's chat.
+    pub fn is_assistants(self) -> bool {
+        matches!(self, Self::Home | Self::Memory | Self::Scheduled)
+    }
+
     /// The tab the first launch after the upgrade opens on.
     pub const FIRST_LAUNCH: Self = Self::Explorer;
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
+            Self::Memory => "Memory",
+            Self::Scheduled => "Scheduled",
             Self::Explorer => "Explorer",
             Self::Search => "Search",
             Self::SourceControl => "Source Control",

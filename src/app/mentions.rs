@@ -77,6 +77,16 @@ pub fn expand_at_mentions(text: &str, cwd: &Path) -> String {
     out
 }
 
+/// `text`, mentions expanded or not, with `note` added to its context.
+pub(crate) fn add_context(text: &str, note: &str) -> String {
+    let text = text.trim_end();
+    if text.contains(MENTION_CONTEXT_MARKER) {
+        format!("{text}\n{note}\n")
+    } else {
+        format!("{text}{MENTION_CONTEXT_MARKER}{note}\n")
+    }
+}
+
 /// The user's text without the context [`expand_at_mentions`] appended to it.
 pub fn strip_mention_context(text: &str) -> &str {
     text.split(MENTION_CONTEXT_MARKER).next().unwrap_or(text)

@@ -406,7 +406,7 @@ fun ChatsScreen(vm: OxiViewModel, state: UiState) {
         containerColor = Oxi.bg,
         topBar = {
             TopBar(
-                title = root.substringAfterLast('/'),
+                title = state.workspaces.firstOrNull { it.path == root }?.name ?: root.substringAfterLast('/'),
                 subtitle = listOfNotNull(state.active?.name, root.let { r ->
                     state.home?.let { if (r.startsWith(it)) "~" + r.removePrefix(it) else r } ?: r
                 }).joinToString(" · "),

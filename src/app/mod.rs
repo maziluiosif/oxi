@@ -67,10 +67,11 @@ mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]
 mod menu_bar;
-mod notify;
+pub(crate) mod notify;
 mod queue;
 mod remote;
 mod remote_admin;
+mod removed_worktree;
 mod review;
 mod review_comments;
 mod rewind;
@@ -96,6 +97,7 @@ mod transcripts;
 mod turn_changes;
 mod update_check;
 mod workspace_removal;
+mod worktree_dialog;
 pub(crate) mod worktree_setup;
 mod worktrees;
 
@@ -251,6 +253,7 @@ impl OxiApp {
                 }),
             );
         }
+        removed_worktree::list_chats_once(&mut workspaces);
         let no_workspace = workspaces.is_empty();
         if no_workspace {
             workspaces.push(Self::scratch_workspace());
@@ -338,12 +341,16 @@ impl OxiApp {
                 worker_owners: Default::default(),
                 comment_draft: None,
                 setup_script_editor: None,
+                worktree_dialog: None,
                 chores: Vec::new(),
                 right_sidebar,
+                assistant_panels: Default::default(),
                 git_ui: state::GitUiState::default(),
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
+                removed_worktree_chats: Default::default(),
+                merge_check: None,
                 project_removal: None,
                 trash_when_stopped: Vec::new(),
                 rewind_check: None,

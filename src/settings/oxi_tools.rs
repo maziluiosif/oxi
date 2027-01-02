@@ -112,7 +112,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
         Assistant,
         true,
         false,
-        "Deletes an inactive oxi-managed git worktree and its branch.",
+        "Deletes an inactive oxi-managed git worktree and the branch oxi made for it.",
     ),
     tool(
         "worktree_merge",

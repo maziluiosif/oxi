@@ -69,6 +69,9 @@ impl OxiApp {
         message: QueuedSend,
         skip_autocompact: bool,
     ) -> Option<QueuedSend> {
+        if self.held_for_folder_consent(key) {
+            return Some(message);
+        }
         // By chat: a `/new` in the message moves the rows.
         let chat = self.session_by_key(key).chat_id;
         let draft = self.conv.composers.chat_mut(chat).take_draft();
@@ -512,6 +515,7 @@ impl OxiApp {
         });
         ui.add_space(4.0);
         match action {
+            Some(true) if self.held_for_folder_consent(key) => {}
             Some(true) => {
                 self.run_state_mut(key).interrupted = None;
                 let draft = std::mem::replace(

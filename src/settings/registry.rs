@@ -124,6 +124,7 @@ pub const HIDDEN: &[(&str, &str)] = &[
     ("right_sidebar_open", "window layout"),
     ("right_sidebar_width", "window layout"),
     ("right_sidebar_tab", "window layout"),
+    ("right_sidebar_assistant_tab", "window layout"),
     ("layout_v1_migrated", "window layout"),
     ("assistant_cron_retiring", "assistant hub internals"),
     ("assistant_primary_probe", "assistant hub internals"),

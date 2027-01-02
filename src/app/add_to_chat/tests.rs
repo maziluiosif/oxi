@@ -386,6 +386,7 @@ fn chats_of_workers_and_other_worktrees_are_never_listed() {
         parent: "lead".to_owned(),
         parent_root: String::new(),
         work_root: String::new(),
+        chat_root: None,
         activity: None,
         needs_approval: false,
         started_at: None,

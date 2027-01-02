@@ -622,7 +622,12 @@ impl OxiApp {
             } else if general {
                 "Files created in this chat go to ~/oxi-general.".to_string()
             } else {
-                let workspace = workspace_short_label(&root);
+                let workspace = match &self.conv.workspaces[key.workspace_idx].worktree {
+                    Some(info) if info.record.is_named() => info.label_in_project(),
+                    // Its name is the branch, which follows.
+                    Some(info) => workspace_short_label(&info.main_root.to_string_lossy()),
+                    None => workspace_short_label(&root),
+                };
                 if self.conv.git.repo && !self.conv.git.branch.is_empty() {
                     format!("Working in {workspace} on {}", self.conv.git.branch)
                 } else {

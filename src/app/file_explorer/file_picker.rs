@@ -884,11 +884,8 @@ impl OxiApp {
                 let workspace = &self.conv.workspaces[wi];
                 let session = &workspace.sessions[si];
                 let project = &projects[wi];
-                let mut secondary = project.clone();
-                if let Some(info) = &workspace.worktree {
-                    secondary.push_str(" · ");
-                    secondary.push_str(&info.branch);
-                }
+                let secondary =
+                    self.place_in_project(wi, self.sidebar_top_project(wi), project.clone());
                 let run = self.run_state(self.session_key(wi, si));
                 let badge = if run.is_some_and(|run| run.pending_approval.is_some()) {
                     Some(("Approval", c_warning_fg()))

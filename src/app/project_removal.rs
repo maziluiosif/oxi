@@ -245,14 +245,21 @@ impl OxiApp {
     /// about unsaved work in it here: with any, it stays until the user removes it.
     pub(super) fn delete_workspace_removed_elsewhere(&mut self, wi: usize) {
         if self.has_unsaved_work(wi) {
-            let name = crate::theme::workspace_sidebar_label(&self.conv.workspaces[wi].root_path);
+            let name = self.workspace_name(wi);
             self.conv.sidebar.notice = Some(format!(
                 "\u{201c}{name}\u{201d} was removed elsewhere. It stays open here because it has \
                  unsaved files, an unsent message or a running program."
             ));
             return;
         }
-        self.delete_workspace(wi);
+        let root = &self.conv.workspaces[wi].root_path;
+        if !crate::remote::is_remote(root)
+            && crate::session_store::project_of_removed(std::path::Path::new(root)).is_some()
+        {
+            self.drop_removed_worktree(wi);
+        } else {
+            self.delete_workspace(wi);
+        }
     }
 
     /// Stop what runs in workspace `wi`, then move its folder to the Trash. A server ends a

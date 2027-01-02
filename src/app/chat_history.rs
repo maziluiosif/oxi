@@ -498,7 +498,10 @@ impl OxiApp {
         let session = self.session_by_key(key);
         let title = sidebar_session_title_display(&session.title);
         let age = format_relative_time(session.modified);
-        let place = self.history_place_label(key.workspace_idx);
+        let mut place = self.history_place_label(key.workspace_idx);
+        if self.needs_folder_consent(key) {
+            place.push_str(" · removed work tree");
+        }
         let exportable = self.chat_exportable(key);
 
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -605,13 +608,10 @@ impl OxiApp {
         pick
     }
 
-    /// Where a chat of workspace `wi` lives: its project, and the work tree's branch.
+    /// Where a chat of workspace `wi` lives: its project, and the work tree's name.
     fn history_place_label(&self, wi: usize) -> String {
-        let project = self.sidebar_project_label(self.sidebar_top_project(wi));
-        match &self.conv.workspaces[wi].worktree {
-            Some(info) => format!("{project} · {}", info.branch),
-            None => project,
-        }
+        let top = self.sidebar_top_project(wi);
+        self.place_in_project(wi, top, self.sidebar_project_label(top))
     }
 }
 

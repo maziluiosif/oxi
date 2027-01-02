@@ -40,6 +40,18 @@ pub(super) fn root_param(params: &Value) -> Result<String, String> {
         .to_string())
 }
 
+/// The folder of the chat in `params`: its workspace, or its project once the work tree it ran in
+/// is gone. Clients still ask for such a chat in the folder they knew it by.
+pub(super) fn chat_root_param(params: &Value) -> Result<String, String> {
+    root_param(params).or_else(|e| {
+        let gone = params["chat"]
+            .as_str()
+            .and_then(session_store::removed_worktree_of)
+            .ok_or(e)?;
+        root_param(&json!({"root": gone.project}))
+    })
+}
+
 pub(super) fn provider_from_slug(slug: &str) -> Result<LlmProviderKind, String> {
     LlmProviderKind::ALL
         .into_iter()

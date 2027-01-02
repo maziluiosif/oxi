@@ -96,6 +96,7 @@ impl eframe::App for OxiApp {
         self.drain_worktree_setups(ctx);
         self.poll_delegations(ctx);
         self.prune_vanished_worktrees();
+        self.follow_chat_titles();
         self.poll_trash_when_stopped(ctx);
         self.drain_turn_changes();
         self.drain_rewind_jobs();
@@ -240,6 +241,7 @@ impl eframe::App for OxiApp {
         // Shared destructive-action confirmation modal, on top of everything.
         self.render_confirm_prompt(ui.ctx());
         self.render_setup_script_editor(ui.ctx());
+        self.render_worktree_dialog(ui.ctx());
         self.render_comment_draft(ui.ctx());
         self.render_pr_dialog(ui.ctx());
         self.render_remote_dialog(ui.ctx());

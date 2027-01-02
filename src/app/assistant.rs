@@ -1,5 +1,6 @@
 //! The assistant's place in the app (see [`crate::assistant`]): a fixed row above the projects
-//! that opens its chat on the active server, and the list of what it does on a schedule.
+//! that opens its chat on the active server, and the tabs that chat adds to the right sidebar:
+//! Home ([`home`]), Memory ([`memory`]) and Scheduled ([`schedules`]).
 //!
 //! The chat itself is an ordinary one in a workspace of its own, which the project list leaves
 //! out. The server knows the rest (`assistant.get`).
@@ -14,9 +15,31 @@ use crate::model::SessionConfig;
 use crate::remote::client::ConnState;
 use crate::theme::*;
 use crate::ui::chrome;
+use memory::{MemoryRow, memory_from_wire};
+use schedules::{ScheduleRow, schedules_from_wire};
+use widgets::SaveState;
 
+mod home;
 mod hub;
+mod memory;
+mod schedules;
+mod widgets;
 pub(super) use hub::HubState;
+
+/// What the assistant's tabs of the right sidebar keep between frames, for each server: an entry
+/// being edited is one of its own, and another server can have a different one by the same id.
+#[derive(Default)]
+pub(crate) struct AssistantPanels {
+    by_host: std::collections::HashMap<String, AssistantPanel>,
+    /// Counts the forms' saves, to know which one an answer is for.
+    saves: u64,
+}
+
+#[derive(Default)]
+struct AssistantPanel {
+    memory: memory::MemoryTab,
+    schedules: schedules::SchedulesTab,
+}
 
 /// Status of the configured primary assistant host (hub).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,38 +85,6 @@ pub(crate) struct AssistantInfo {
     pending_chapter_known: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct MemoryRow {
-    id: String,
-    section: String,
-    key: String,
-    content: String,
-    source: String,
-}
-
-impl MemoryRow {
-    fn from_wire(v: &Value) -> Self {
-        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
-        Self {
-            id: text("id"),
-            section: text("section"),
-            key: text("key"),
-            content: text("content"),
-            source: text("source"),
-        }
-    }
-
-    fn section_label(&self) -> &str {
-        match self.section.as_str() {
-            "profile" => "Profile",
-            "open_loop" => "Open loop",
-            "project" => "Project",
-            "note" => "Note",
-            other => other,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AssistantContextInfo {
     estimated_tokens: usize,
@@ -116,157 +107,6 @@ impl AssistantContextInfo {
             compacting: v["compacting"].as_bool().unwrap_or(false),
         })
     }
-
-    fn summary_line(&self) -> String {
-        if self.compacting {
-            return "Compacting context\u{2026}".to_string();
-        }
-        let tokens = if self.estimated_tokens >= 1_000 {
-            format!("{:.1}k tok", self.estimated_tokens as f32 / 1_000.0)
-        } else {
-            format!("{} tok", self.estimated_tokens)
-        };
-        let mut parts = vec![format!("{} turns", self.turns), tokens];
-        if self.compactions > 0 {
-            parts.push(format!("{}x compact", self.compactions));
-        }
-        if self.chapters_rotated > 0 {
-            parts.push(format!("{} ch.", self.chapters_rotated));
-        }
-        parts.join(" \u{00b7} ")
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct MemoryEditorState {
-    open: bool,
-    search: String,
-    editing_id: Option<String>,
-    section: String,
-    key: String,
-    content: String,
-    /// Entry whose delete button was pressed once and waits for the second press.
-    confirm_delete: Option<String>,
-}
-
-impl Default for MemoryEditorState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            search: String::new(),
-            editing_id: None,
-            section: "profile".to_string(),
-            key: String::new(),
-            content: String::new(),
-            confirm_delete: None,
-        }
-    }
-}
-
-impl MemoryEditorState {
-    #[cfg(test)]
-    pub(super) fn open_for_review(ctx: &egui::Context, open: bool) {
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                Self::id(),
-                Self {
-                    open,
-                    ..Default::default()
-                },
-            )
-        });
-    }
-
-    fn id() -> egui::Id {
-        egui::Id::new("oxi_assistant_memory_editor")
-    }
-
-    fn reset_form(&mut self) {
-        self.editing_id = None;
-        self.section = "profile".to_string();
-        self.key.clear();
-        self.content.clear();
-    }
-}
-
-fn memory_from_wire(list: &Value) -> Vec<MemoryRow> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .map(MemoryRow::from_wire)
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ScheduleRow {
-    id: String,
-    title: String,
-    prompt: String,
-    /// "Every day at 08:00".
-    when: String,
-    enabled: bool,
-    /// Ran once and has nothing left to do.
-    done: bool,
-    next_run: Option<i64>,
-    /// Its last run failed and is tried again then.
-    retry_at: Option<i64>,
-}
-
-impl ScheduleRow {
-    fn from_wire(v: &Value) -> Self {
-        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
-        let next_run = v["next_run"].as_i64();
-        Self {
-            id: text("id"),
-            title: text("title"),
-            prompt: text("prompt"),
-            when: text("when"),
-            enabled: v["enabled"].as_bool().unwrap_or(false),
-            done: v["cron"].is_null() && next_run.is_none() && !v["last_run"].is_null(),
-            next_run,
-            retry_at: v["retry_at"].as_i64(),
-        }
-    }
-
-    fn state(&self) -> String {
-        if let Some(at) = self.retry_at {
-            return format!("Failed, tries again at {}", clock_time(at));
-        }
-        match self.next_run {
-            _ if self.done => format!("{} · done", self.when),
-            Some(at) if self.enabled => {
-                format!("{} · next {}", self.when, short_time(at))
-            }
-            _ => format!("{} · paused", self.when),
-        }
-    }
-}
-
-/// "Wed 23 Dec 08:00", in local time.
-fn short_time(secs: i64) -> String {
-    format_time(secs, "%a %-d %b %H:%M")
-}
-
-/// "08:12": enough for something minutes away.
-fn clock_time(secs: i64) -> String {
-    format_time(secs, "%H:%M")
-}
-
-fn format_time(secs: i64, format: &str) -> String {
-    use chrono::TimeZone as _;
-    chrono::Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .map(|t| t.format(format).to_string())
-        .unwrap_or_default()
-}
-
-fn schedules_from_wire(list: &Value) -> Vec<ScheduleRow> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .map(ScheduleRow::from_wire)
-        .collect()
 }
 
 impl AssistantInfo {
@@ -405,8 +245,31 @@ impl OxiApp {
         }
     }
 
+    /// Why nothing can be asked of the assistant's server now: its hub is unavailable, or the
+    /// server it follows without one is not connected.
+    fn assistant_unavailable_message(&self) -> Option<String> {
+        self.assistant_hub_unavailable_message().or_else(|| {
+            let host = self.assistant_daemon_host();
+            if self.remote.connected(host).is_some() {
+                None
+            } else if host != LOCAL_MACHINE {
+                let name = self.conv.servers.display_name(host);
+                Some(format!("Not connected to {name}"))
+            } else {
+                self.uses_local_daemon()
+                    .then(|| "The oxi server in the background is not connected".into())
+            }
+        })
+    }
+
+    /// What its tabs keep for the server it is on.
+    fn assistant_panel(&mut self) -> &mut AssistantPanel {
+        let host = self.assistant_daemon_host().to_string();
+        self.conv.assistant_panels.by_host.entry(host).or_default()
+    }
+
     /// Work the assistant handed to project chats that is still going, or was interrupted and
-    /// waits for the user: what the sidebar row and its menu show from anywhere in the app.
+    /// waits for the user: what Home lists, and the sidebar row counts from anywhere in the app.
     fn assistant_tasks(&self) -> Vec<&super::remote::DaemonDelegationRow> {
         let host = self.assistant_daemon_host();
         self.remote
@@ -936,27 +799,61 @@ impl OxiApp {
         self.remote_action(&host, method, params, failed);
     }
 
-    fn schedule_action(&mut self, method: &str, params: Value) {
-        self.route_assistant_action(method, params, "Could not change the schedule");
+    /// Send what a form holds to the assistant's server. The form keeps the result: the save that
+    /// is on its way, or why it could not be sent.
+    fn send_assistant_form(&mut self, method: &str, params: Value) -> SaveState {
+        let failed = |error: String| SaveState {
+            asked: None,
+            error: Some(error),
+        };
+        if let Some(message) = self.assistant_hub_unavailable_message() {
+            return failed(message);
+        }
+        let host = self.assistant_daemon_host().to_string();
+        self.conv.assistant_panels.saves += 1;
+        let id = self.conv.assistant_panels.saves;
+        if !self.remote_save_assistant_form(&host, method, params, id) {
+            return failed("Not connected to the assistant's server".into());
+        }
+        SaveState {
+            asked: Some(id),
+            error: None,
+        }
     }
 
-    fn memory_action(&mut self, method: &str, params: Value) {
-        self.route_assistant_action(method, params, "Could not update assistant memory");
-    }
-
-    fn context_action(&mut self, method: &str) {
-        self.route_assistant_action(method, json!({}), "Could not update assistant context");
+    /// The server answered save `id`: its form closes, or shows what is wrong. The form may be
+    /// gone by then.
+    pub(super) fn on_assistant_form_saved(&mut self, id: u64, result: Result<Value, String>) {
+        let mut panels = self.conv.assistant_panels.by_host.values_mut();
+        let taken = panels
+            .any(|panel| panel.memory.settle(id, &result) || panel.schedules.settle(id, &result));
+        if let (false, Err(error)) = (taken, result) {
+            self.conv.sidebar.notice = Some(format!("Could not save: {error}"));
+        }
     }
 
     // ---- sidebar -----------------------------------------------------------------------------
 
     /// Its conversation is what the user looks at.
-    fn assistant_shown(&self) -> bool {
+    pub(super) fn assistant_shown(&self) -> bool {
         self.assistant_workspace() == Some(self.conv.active_workspace)
     }
 
+    /// Work it handed to a project waits for the user.
+    pub(super) fn assistant_needs_answer(&self) -> bool {
+        self.assistant_tasks().iter().any(|t| t.needs_approval)
+    }
+
+    /// Show `tab`, one of its own, from anywhere: its chat comes with it.
+    pub(super) fn show_assistant_tab(&mut self, tab: crate::settings::RightSidebarTab) {
+        if !self.assistant_shown() {
+            self.open_assistant();
+        }
+        self.show_right_sidebar_tab(tab);
+    }
+
     fn assistant_row_state(&self) -> RowState {
-        if self.assistant_tasks().iter().any(|t| t.needs_approval) {
+        if self.assistant_needs_answer() {
             return RowState::NeedsYou;
         }
         let Some(wi) = self.assistant_workspace() else {
@@ -992,7 +889,6 @@ impl OxiApp {
             return;
         }
         self.hub_banner(ui, false);
-        const MENU_W: f32 = 24.0;
         let active = self.assistant_shown();
         if active {
             let host = self.assistant_daemon_host().to_string();
@@ -1076,7 +972,7 @@ impl OxiApp {
             },
         };
         if let Some((text, color)) = status {
-            let right = rect.right() - MENU_W - 6.0;
+            let right = rect.right() - 8.0;
             let galley = ui
                 .painter()
                 .layout_no_wrap(text, FontId::proportional(FS_TINY), color);
@@ -1104,642 +1000,78 @@ impl OxiApp {
             _ => "One chat that knows all your projects, starts work in them and does things on a schedule".to_string(),
         };
         let response = response.on_hover_text(hover);
-        let menu_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.right() - MENU_W, rect.top()),
-            rect.right_bottom(),
-        );
-        let mut menu_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("assistant_menu")
-                .max_rect(menu_rect)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let more = super::sidebar::menu_toggle(
-            &mut menu_ui,
-            menu_rect.size(),
-            ICON_ANGLE_DOWN,
-            "Assistant schedules and options",
-        );
-        chrome::button_menu(&more)
-            .frame(chrome::popup_frame().inner_margin(egui::Margin::same(10)))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.render_assistant_menu(ui));
-        crate::ui::chrome::context_menu(&response, |ui| self.render_assistant_menu(ui));
+        // Its chat cannot open without the hub: the click offers what gets it back instead.
+        if self.assistant_hub_unavailable_message().is_some() {
+            let toggle = response.clicked() || response.secondary_clicked();
+            chrome::button_menu(&response)
+                .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
+                .show(|ui| self.render_assistant_menu(ui));
+            return;
+        }
+        chrome::context_menu(&response, |ui| self.render_assistant_menu(ui));
         if response.clicked() {
             self.close_subagent(ui.ctx(), self.active_session_key());
             self.open_assistant();
         }
-        self.render_assistant_memory_window(ui.ctx());
     }
 
     fn render_assistant_menu(&mut self, ui: &mut Ui) {
-        ui.set_width(360.0);
-        self.hub_banner(ui, true);
-        let hub_status = self.assistant_hub_status();
-        let hub_name = self.assistant_hub_display_name();
-        let hub_ready = matches!(
-            hub_status,
-            AssistantHubStatus::Local | AssistantHubStatus::Ready
-        );
-        if let Some(name) = &hub_name {
-            let (status_label, status_color) = match &hub_status {
-                AssistantHubStatus::Ready => ("Connected", c_success()),
-                AssistantHubStatus::Connecting | AssistantHubStatus::Loading => {
-                    ("Connecting\u{2026}", c_text_muted())
-                }
-                AssistantHubStatus::Unsupported(_) => ("Update required", c_warning_fg()),
-                AssistantHubStatus::Offline(_) => ("Offline", c_warning_fg()),
-                AssistantHubStatus::Local => ("Local", c_text_muted()),
-            };
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Hub: {name}"))
-                        .font(FontId::new(FS_TINY, strong_font()))
-                        .color(c_text_strong()),
-                );
-                ui.label(
-                    RichText::new(format!("\u{00b7} {status_label}"))
-                        .size(FS_TINY)
-                        .color(status_color),
-                );
-                if !hub_ready
-                    && let Some(host) = self.conv.settings.assistant_hub_host().map(str::to_string)
+        ui.set_width(240.0);
+        let unavailable = self.assistant_hub_unavailable_message();
+        if let Some(message) = &unavailable {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    let text = RichText::new(message).size(FS_TINY).color(c_warning_fg());
+                    ui.add(egui::Label::new(text).wrap());
+                });
+            if chrome::menu_item_row(ui, Some(ICON_REFRESH), "Reconnect", None, false, false)
+                .clicked()
+            {
+                self.reconnect_assistant_hub();
+                ui.close();
+            }
+            for host in self.remote.hub.fallback_choices() {
+                let label = format!("Use {host} now");
+                if chrome::menu_item_row(ui, Some(ICON_SERVER), &label, None, false, false)
+                    .clicked()
                 {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if chrome::mini_button(ui, "Reconnect").clicked() {
-                            self.retry_remote_host(&host);
-                            self.remote_fetch_assistant(&host);
-                        }
-                    });
+                    self.remote.hub.use_fallback(host);
+                    ui.close();
                 }
-            });
-            if let Some(msg) = self.assistant_hub_unavailable_message() {
-                ui.label(RichText::new(msg).size(FS_TINY).color(c_warning_fg()));
             }
             ui.separator();
         }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(hub_ready, |ui| {
-                if chrome::mini_button(ui, "Start fresh")
-                    .on_hover_text("A blank conversation; this one stays in History")
-                    .clicked()
-                {
-                    self.start_fresh_assistant();
-                    ui.close();
-                }
-                if chrome::mini_button(ui, "New chapter")
-                    .on_hover_text(
-                        "Archive this chat and continue in a new one with a handoff summary",
-                    )
-                    .clicked()
-                {
-                    self.context_action("assistant.rotate");
-                    ui.close();
-                }
-                if chrome::mini_button(ui, "Compact now")
-                    .on_hover_text("Summarize older turns while keeping recent messages intact")
-                    .clicked()
-                {
-                    self.context_action("assistant.compact");
-                    ui.close();
-                }
-            });
-        });
-        if let Some(ctx_info) = self.assistant_info().and_then(|i| i.context.clone()) {
-            ui.label(
-                RichText::new(ctx_info.summary_line())
-                    .size(FS_TINY)
-                    .color(c_text_muted()),
-            );
-        }
-        self.render_assistant_tasks(ui);
-        ui.separator();
-        let mem_count = self.assistant_info().map_or(0, |i| i.memory.len());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("Memory ({mem_count})"))
-                    .font(FontId::new(FS_TINY, strong_font()))
-                    .color(c_sidebar_section()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled_ui(hub_ready, |ui| chrome::mini_button(ui, "Manage\u{2026}"))
-                    .inner
-                    .clicked()
-                {
-                    ui.ctx().data_mut(|d| {
-                        let state =
-                            d.get_temp_mut_or_default::<MemoryEditorState>(MemoryEditorState::id());
-                        state.open = true;
-                    });
-                    ui.close();
-                }
-            });
-        });
-        let memories = self
-            .assistant_info()
-            .map(|i| i.memory.clone())
-            .unwrap_or_default();
-        if memories.is_empty() {
-            ui.label(
-                RichText::new(
-                    "Nothing saved yet. The assistant remembers preferences and open loops here.",
-                )
-                .size(FS_SMALL)
-                .color(c_text_muted()),
-            );
-        } else {
-            for entry in memories.iter().take(3) {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(entry.section_label())
-                            .size(FS_TINY)
-                            .color(c_accent()),
-                    );
-                    ui.add(
-                        egui::Label::new(RichText::new(&entry.key).size(FS_SMALL).color(c_text()))
-                            .truncate(),
-                    )
-                    .on_hover_text(&entry.content);
-                });
+        ui.add_enabled_ui(unavailable.is_none(), |ui| {
+            if chrome::menu_item_row(ui, Some(ICON_MAGIC), "Open", None, false, false).clicked() {
+                self.open_assistant();
+                ui.close();
             }
-            if memories.len() > 3 {
-                ui.label(
-                    RichText::new(format!("+{} more in Manage\u{2026}", memories.len() - 3))
-                        .size(FS_TINY)
-                        .color(c_text_muted()),
-                );
+            let fresh =
+                chrome::menu_item_row(ui, Some(ICON_PLUS), "Start fresh", None, false, false);
+            if fresh.on_hover_text(home::START_FRESH_HINT).clicked() {
+                self.start_fresh_assistant();
+                ui.close();
             }
-        }
-        ui.separator();
-        ui.label(
-            RichText::new("Scheduled")
-                .font(FontId::new(FS_TINY, strong_font()))
-                .color(c_sidebar_section()),
-        );
-        let schedules = self
-            .assistant_info()
-            .map(|info| info.schedules.clone())
-            .unwrap_or_default();
-        if schedules.is_empty() {
-            ui.label(
-                RichText::new(
-                    "Nothing yet. Tell the assistant what you want and when, like \u{201c}every \
-                     morning, send me a report\u{201d}.",
-                )
-                .size(FS_SMALL)
-                .color(c_text_muted()),
-            );
-            return;
-        }
-        let can_manage = hub_ready;
-        egui::ScrollArea::vertical()
-            .max_height(360.0)
-            // The tasks and memory above must not squeeze it to a sliver.
-            .min_scrolled_height(200.0)
-            .show(ui, |ui| {
-                ui.add_enabled_ui(can_manage, |ui| {
-                    for item in &schedules {
-                        self.render_schedule(ui, item);
-                    }
-                });
-            });
-    }
-
-    /// "Working for you": each task it handed to a project, with a way to look at it or stop it.
-    fn render_assistant_tasks(&mut self, ui: &mut Ui) {
-        struct TaskRow {
-            parent: String,
-            task: String,
-            title: String,
-            state: crate::delegation::TaskState,
-            chat: Option<String>,
-            root: Option<String>,
-            error: Option<String>,
-            /// What it does now and for how long, or why it stopped.
-            detail: String,
-            needs_you: bool,
-            resumable: bool,
-        }
-        let host = self.assistant_daemon_host().to_string();
-        let rows: Vec<TaskRow> = self
-            .assistant_tasks()
-            .into_iter()
-            .map(|t| TaskRow {
-                parent: t.parent.clone(),
-                task: t.status.task.clone(),
-                title: t.status.title.clone(),
-                state: t.status.state,
-                chat: t.chat_location(),
-                root: t.chat_root(),
-                error: t.status.error.clone(),
-                detail: if t.status.state.ended() {
-                    "Interrupted".to_string()
-                } else {
-                    let state = match &t.activity {
-                        _ if t.needs_approval => "Waits for your answer",
-                        Some(activity) => activity.as_str(),
-                        None if t.status.state == crate::delegation::TaskState::Starting => {
-                            "Starting"
-                        }
-                        None => "Working",
-                    };
-                    let time = t.running_for().map(|t| format!("{t} · "));
-                    format!("{}{state}", time.unwrap_or_default())
-                },
-                needs_you: t.needs_approval,
-                resumable: t.resumable,
-            })
-            .collect();
-        if rows.is_empty() {
-            return;
-        }
-        ui.separator();
-        ui.label(
-            RichText::new("Working for you")
-                .font(FontId::new(FS_TINY, strong_font()))
-                .color(c_sidebar_section()),
-        );
-        let mut open: Option<&TaskRow> = None;
-        let mut stop: Option<&TaskRow> = None;
-        let mut resume: Option<&TaskRow> = None;
-        let mut dismiss: Option<&TaskRow> = None;
-        for row in &rows {
-            ui.push_id(&row.task, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let ended = row.state.ended();
-                    if ended || row.needs_you {
-                        ui.label(
-                            RichText::new(ICON_WARNING)
-                                .font(FontId::new(FS_SMALL, icon_font()))
-                                .color(c_warning_fg()),
-                        );
-                    } else {
-                        crate::theme::small_spinner(ui);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ended
-                            && chrome::dismiss_button(ui)
-                                .on_hover_text("Dismiss")
-                                .clicked()
-                        {
-                            dismiss = Some(row);
-                        }
-                        if row.resumable
-                            && chrome::mini_button(ui, "Resume")
-                                .on_hover_text("Go on where it was cut short")
-                                .clicked()
-                        {
-                            resume = Some(row);
-                        }
-                        if !ended
-                            && chrome::mini_button(ui, "Stop")
-                                .on_hover_text("Stop this task")
-                                .clicked()
-                        {
-                            stop = Some(row);
-                        }
-                        if row.chat.is_some()
-                            && chrome::mini_button(
-                                ui,
-                                if row.needs_you { "Answer" } else { "Open" },
-                            )
-                            .on_hover_text("Show the task's chat")
-                            .clicked()
-                        {
-                            open = Some(row);
-                        }
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&row.title).size(FS_SMALL).color(c_text()),
-                                )
-                                .truncate(),
-                            );
-                            let color = if ended || row.needs_you {
-                                c_warning_fg()
-                            } else {
-                                c_text_muted()
-                            };
-                            let detail = ui.add(
-                                egui::Label::new(
-                                    RichText::new(&row.detail).size(FS_TINY).color(color),
-                                )
-                                .truncate(),
-                            );
-                            if let Some(error) = &row.error {
-                                detail.on_hover_text(error);
-                            }
-                        });
-                    });
-                });
-            });
-        }
-        if let Some(row) = stop {
-            self.remote_cancel_delegation(&host, &row.parent, &row.task);
-        }
-        if let Some(row) = resume {
-            self.remote_resume_delegation(&host, &row.parent, &row.task);
-        }
-        if let Some(row) = dismiss {
-            self.remote_dismiss_delegation(&host, &row.parent, &row.task);
-        }
-        if let Some(row) = open
-            && let Some(chat) = &row.chat
-        {
-            self.open_chat_in(chat, row.root.as_deref());
-            ui.close();
-        }
-    }
-
-    fn render_schedule(&mut self, ui: &mut Ui, item: &ScheduleRow) {
-        ui.push_id(&item.id, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let label = |what: &str| format!("{what} \u{201c}{}\u{201d}", item.title);
-                    let delete = chrome::icon_button_plain(ui, ICON_TRASH, 22.0, false)
-                        .on_hover_text("Delete");
-                    delete.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label("Delete"))
-                    });
-                    if delete.clicked() {
-                        self.schedule_action("schedule.delete", json!({"id": item.id}));
-                    }
-                    let run = chrome::icon_button_plain(ui, ICON_PLAY, 22.0, false)
-                        .on_hover_text("Run now");
-                    run.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label("Run"))
-                    });
-                    if run.clicked() {
-                        self.schedule_action("schedule.run", json!({"id": item.id}));
-                    }
-                    if !item.done {
-                        let mut on = item.enabled;
-                        let toggle = chrome::toggle(ui, &mut on, "").on_hover_text(if on {
-                            "Pause"
-                        } else {
-                            "Resume"
-                        });
-                        toggle.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::Checkbox,
-                                true,
-                                item.enabled,
-                                label("Enable"),
-                            )
-                        });
-                        if on != item.enabled {
-                            self.schedule_action(
-                                "schedule.update",
-                                json!({"id": item.id, "enabled": on}),
-                            );
-                        }
-                    }
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&item.title).size(FS_SMALL).color(c_text()),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&item.prompt);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(item.state())
-                                    .size(FS_TINY)
-                                    .color(c_text_muted()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-            });
         });
     }
 
-    fn render_assistant_memory_window(&mut self, ctx: &egui::Context) {
-        let mut state = ctx
-            .data(|d| d.get_temp::<MemoryEditorState>(MemoryEditorState::id()))
-            .unwrap_or_default();
-        if !state.open {
-            return;
-        }
-        let memories = self
-            .assistant_info()
-            .map(|info| info.memory.clone())
-            .unwrap_or_default();
-        let mut open = state.open;
-        let mut save_payload: Option<Value> = None;
-        let mut delete_id: Option<String> = None;
-
-        const SECTIONS: [(&str, &str); 4] = [
-            ("profile", "Profile"),
-            ("open_loop", "Open loop"),
-            ("project", "Project"),
-            ("note", "Note"),
-        ];
-        egui::Window::new(chrome::window_title("Assistant memory"))
-            .id(MemoryEditorState::id().with("window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_pos(chrome::window_default_pos(ctx, egui::vec2(560.0, 540.0)))
-            .default_size(egui::vec2(560.0, 500.0))
-            .min_width(420.0)
-            .show(ctx, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "What the assistant remembers between chats: facts about you, \
-                             preferences and things still open. Notes are read only when needed.",
-                        )
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(SPACE_SM);
-                chrome::card_frame().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.horizontal(|ui| {
-                        ui.label(strong_rich(
-                            if state.editing_id.is_some() {
-                                "Edit entry"
-                            } else {
-                                "Add an entry"
-                            },
-                            FS_SMALL,
-                            c_text_strong(),
-                        ));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let selected = SECTIONS
-                                .iter()
-                                .position(|(slug, _)| *slug == state.section)
-                                .unwrap_or(0);
-                            if let Some(i) = chrome::segmented_control(
-                                ui,
-                                "assistant_mem_section",
-                                &SECTIONS.map(|(_, label)| label),
-                                selected,
-                                None,
-                            ) {
-                                state.section = SECTIONS[i].0.into();
-                            }
-                        });
-                    });
-                    chrome::settings_text_field(
-                        ui,
-                        &mut state.key,
-                        "Name, e.g. Language or Morning report style",
-                    );
-                    chrome::settings_text_area(
-                        ui,
-                        &mut state.content,
-                        "What to remember, in a sentence or two",
-                        2,
-                    );
-                    ui.horizontal(|ui| {
-                        let can_save =
-                            !state.key.trim().is_empty() && !state.content.trim().is_empty();
-                        let save = ui
-                            .add_enabled(
-                                can_save,
-                                chrome::primary_button_widget(if state.editing_id.is_some() {
-                                    "Update"
-                                } else {
-                                    "Save"
-                                }),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_disabled_hover_text("Fill in the name and what to remember");
-                        if save.clicked() {
-                            let mut payload = json!({
-                                "section": state.section,
-                                "key": state.key.trim(),
-                                "content": state.content.trim(),
-                            });
-                            if let Some(id) = &state.editing_id {
-                                payload["id"] = json!(id);
-                            }
-                            save_payload = Some(payload);
-                            state.reset_form();
-                        }
-                        if state.editing_id.is_some()
-                            && chrome::ghost_button(ui, "Cancel", false).clicked()
-                        {
-                            state.reset_form();
-                        }
-                    });
-                });
-
-                if memories.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "Nothing saved yet. Tell the assistant to remember something, or \
-                             add it here.",
-                        )
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                    );
-                    return;
-                }
-                chrome::settings_text_field(ui, &mut state.search, "Filter\u{2026}");
-                ui.add_space(SPACE_SM);
-                let needle = state.search.trim().to_lowercase();
-                let shown: Vec<_> = memories
-                    .iter()
-                    .filter(|entry| {
-                        needle.is_empty()
-                            || format!("{} {} {}", entry.section, entry.key, entry.content)
-                                .to_lowercase()
-                                .contains(&needle)
-                    })
-                    .collect();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if shown.is_empty() {
-                            ui.label(
-                                RichText::new("No entries match the filter")
-                                    .size(FS_SMALL)
-                                    .color(c_text_muted()),
-                            );
-                        }
-                        for (i, entry) in shown.into_iter().enumerate() {
-                            if i > 0 {
-                                ui.add_space(4.0);
-                                chrome::hairline(ui);
-                                ui.add_space(4.0);
-                            }
-                            ui.push_id(&entry.id, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(strong_rich(&entry.key, FS_SMALL, c_text_strong()));
-                                    ui.label(
-                                        RichText::new(entry.section_label())
-                                            .size(FS_TINY)
-                                            .color(c_text_faint()),
-                                    )
-                                    .on_hover_text(format!(
-                                        "{} \u{00b7} {}",
-                                        entry.id, entry.source
-                                    ));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        // Deleting asks again in place: there is no undo.
-                                        if state.confirm_delete.as_ref() == Some(&entry.id) {
-                                            if chrome::mini_button(ui, "Keep").clicked() {
-                                                state.confirm_delete = None;
-                                            }
-                                            if chrome::mini_button_icon_danger(
-                                                ui, ICON_TRASH, "Delete", true,
-                                            )
-                                            .clicked()
-                                            {
-                                                delete_id = Some(entry.id.clone());
-                                                state.confirm_delete = None;
-                                            }
-                                            return;
-                                        }
-                                        if chrome::icon_button_plain(ui, ICON_TRASH, 20.0, false)
-                                            .on_hover_text("Delete\u{2026}")
-                                            .clicked()
-                                        {
-                                            state.confirm_delete = Some(entry.id.clone());
-                                        }
-                                        if chrome::mini_button(ui, "Edit").clicked() {
-                                            state.editing_id = Some(entry.id.clone());
-                                            state.section = entry.section.clone();
-                                            state.key = entry.key.clone();
-                                            state.content = entry.content.clone();
-                                        }
-                                    });
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.content)
-                                            .size(FS_SMALL)
-                                            .color(c_text()),
-                                    )
-                                    .wrap()
-                                    .selectable(true),
-                                );
-                            });
-                        }
-                    });
-            });
-
-        state.open = open;
-        ctx.data_mut(|d| d.insert_temp(MemoryEditorState::id(), state));
-
-        if let Some(payload) = save_payload {
-            self.memory_action("memory.save", payload);
-        }
-        if let Some(id) = delete_id {
-            self.memory_action("memory.delete", json!({"id": id}));
+    /// Try the server the assistant is on again, and its primary when that is another.
+    fn reconnect_assistant_hub(&mut self) {
+        let settings = &self.conv.settings;
+        let primary = settings.assistant_hosts.first().map(String::as_str);
+        let primary = primary
+            .map(hub::transport)
+            .or(settings.assistant_hub_host());
+        let mut hosts = vec![self.assistant_daemon_host().to_string()];
+        hosts.extend(primary.map(str::to_string));
+        hosts.dedup();
+        for host in hosts {
+            if host == LOCAL_MACHINE && !self.uses_local_daemon() {
+                continue;
+            }
+            self.retry_remote_host(&host);
+            self.remote_fetch_assistant(&host);
         }
     }
 }
@@ -1747,7 +1079,9 @@ impl OxiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::LlmProviderKind;
+    use crate::settings::{LlmProviderKind, RightSidebarTab};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     fn app_with(roots: &[&str]) -> OxiApp {
         crate::secrets::use_mock_store();
@@ -1755,6 +1089,8 @@ mod tests {
         let mut app = OxiApp::new();
         app.conv.no_workspace = false;
         app.active_workspace_mut().root_path = roots[0].into();
+        // The tests may themselves run in a work tree.
+        app.active_workspace_mut().worktree = None;
         for root in &roots[1..] {
             app.conv.workspaces.push(crate::app::state::Workspace {
                 root_path: (*root).into(),
@@ -1792,8 +1128,8 @@ mod tests {
         .unwrap();
         assert_eq!(info.root, "ssh://box/home/me/oxi-assistant");
         assert!(crate::assistant::is_assistant_workspace(&info.root));
-        assert_eq!(info.schedules[0].state(), "Every day at 08:00 · paused");
-        assert_eq!(info.schedules[1].state(), "Once · done");
+        assert_eq!(info.schedules[0].state(None), "Every day at 08:00 · paused");
+        assert_eq!(info.schedules[1].state(Some("box")), "Once · done");
     }
 
     #[test]
@@ -1908,10 +1244,6 @@ mod tests {
         .unwrap();
         assert_eq!(info.memory.len(), 1);
         assert_eq!(info.memory[0].section_label(), "Profile");
-        assert_eq!(
-            info.context.as_ref().unwrap().summary_line(),
-            "12 turns · 4.2k tok · 1x compact · 2 ch."
-        );
         app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
 
         let reload = app.on_assistant_notification(
@@ -2244,7 +1576,7 @@ mod tests {
                 .map(String::as_str),
             Some("unknown method: assistant.get")
         );
-        app.schedule_action("schedule.create", json!({"title": "Morning report"}));
+        app.route_assistant_action("schedule.run", json!({"id": "a"}), "Could not run it");
         let notice = app.conv.sidebar.notice.as_deref().unwrap_or_default();
         assert!(
             notice.contains("mac-mini"),
@@ -2290,5 +1622,165 @@ mod tests {
             app.conv.servers.active,
             crate::app::servers::ServerScope::remote("manus-mac-mini")
         );
+    }
+
+    /// The right sidebar alone in a window, on `tab` of the assistant's chat, with what its
+    /// server said.
+    pub(super) fn tab_harness(tab: RightSidebarTab, wire: Value) -> Tab {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        app.conv.git_ui.rx = Some(std::sync::mpsc::channel().1);
+        app.show_right_sidebar_tab(tab);
+        let mut info = json!({"root": assistant_root()});
+        let given = wire.as_object().unwrap().clone();
+        info.as_object_mut().unwrap().extend(given);
+        let info = AssistantInfo::from_wire(LOCAL_MACHINE, &info).unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                    0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                    1 | 2 => {}
+                    _ => app.render_right_sidebar(ui),
+                },
+                app,
+            );
+        harness.run_steps(6);
+        harness
+    }
+
+    pub(super) type Tab = egui_kittest::Harness<'static, OxiApp>;
+
+    pub(super) fn click(tab: &mut Tab, label: &str) {
+        tab.get_by_role_and_label(Role::Button, label).click();
+        tab.run_steps(3);
+    }
+
+    /// Types `text` in the field that shows `hint` or holds `hint`.
+    pub(super) fn fill(tab: &mut Tab, hint: &str, text: &str) {
+        let node = tab
+            .query_all_by(|node| {
+                let holds = node.value().is_some_and(|value| value == hint);
+                holds || node.placeholder().is_some_and(|text| text == hint)
+            })
+            .next();
+        node.unwrap_or_else(|| panic!("no field {hint:?}")).focus();
+        tab.run_steps(2);
+        tab.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        tab.run_steps(1);
+        tab.event(egui::Event::Text(text.into()));
+        tab.run_steps(3);
+    }
+
+    #[test]
+    fn home_shows_the_work_the_conversation_and_what_waits() {
+        let context = json!({"estimated_tokens": 90_400, "turns": 9, "compactions": 1,
+                             "chapters_rotated": 1});
+        let mut tab = tab_harness(RightSidebarTab::Home, json!({"context": context}));
+        for text in ["Turns", "9", "Tokens", "90.4k", "Times compacted"] {
+            tab.get_by_label(text);
+        }
+        for action in ["Start fresh", "New chapter", "Compact now"] {
+            let button = tab.get_by_role_and_label(Role::Button, action);
+            assert!(!button.accesskit_node().is_disabled(), "{action}");
+        }
+        assert!(tab.query_by_label("Working for you").is_none());
+        assert!(tab.query_by_label("Hub").is_none());
+
+        let row = json!({
+            "parent": "/c/a.jsonl", "parent_root": assistant_root(),
+            "work_root": "/tmp/project", "needs_approval": true,
+            "status": {"task": "t1", "state": "running", "provider": "codexacp", "model": "m",
+                       "title": "Fix the login", "chat": "/c/t.jsonl"},
+        });
+        let row = crate::app::remote::DaemonDelegationRow::from_wire(LOCAL_MACHINE, &row);
+        tab.state_mut().remote.delegations = vec![row.unwrap()];
+        tab.run_steps(3);
+        tab.get_by_label("Fix the login");
+        tab.get_by_role_and_label(Role::Button, "Answer");
+        assert!(tab.state().assistant_needs_answer());
+    }
+
+    /// The row above the projects, in a window of its own.
+    fn row_harness(app: OxiApp) -> Tab {
+        let mut row = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 400.0))
+            .build_ui_state(
+                |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                    0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                    1 | 2 => {}
+                    _ => app.render_assistant_row(ui),
+                },
+                app,
+            );
+        row.run_steps(6);
+        row
+    }
+
+    #[test]
+    fn the_rows_click_opens_the_chat_and_its_menu_is_on_the_right_button() {
+        let mut row = row_harness(app_with(&["/tmp/project", &assistant_root()]));
+        row.get_by_label("Assistant").click_secondary();
+        row.run_steps(3);
+        row.get_by_label("Open");
+        row.get_by_label("Start fresh");
+        assert!(row.query_by_label("Reconnect").is_none());
+        row.key_press(egui::Key::Escape);
+        row.run_steps(3);
+        assert!(!row.state().assistant_shown());
+        row.get_by_label("Assistant").click();
+        row.run_steps(3);
+        assert!(row.state().assistant_shown());
+    }
+
+    #[test]
+    fn without_its_hub_the_rows_click_offers_to_get_it_back() {
+        let mut app = app_with(&["/tmp/project"]);
+        app.conv
+            .settings
+            .set_primary_assistant_host(Some("mini".into()));
+        let mut row = row_harness(app);
+        row.get_by_label("Assistant").click();
+        row.run_steps(3);
+        row.get_by_role_and_label(Role::Button, "Reconnect");
+        let open = row.get_by_role_and_label(Role::Button, "Open");
+        assert!(open.accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn its_tabs_open_with_its_chat_from_a_project() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.right_sidebar.open = false;
+        app.show_assistant_tab(RightSidebarTab::Scheduled);
+        assert!(app.assistant_shown());
+        assert!(app.right_sidebar_shows(RightSidebarTab::Scheduled));
+    }
+
+    /// Two servers can have different entries by the same id.
+    #[test]
+    fn a_draft_stays_with_the_server_it_was_written_for() {
+        let mut tab = tab_harness(RightSidebarTab::Memory, json!({}));
+        click(&mut tab, "Add a memory entry");
+        tab.get_by_label("New entry");
+        let app = tab.state_mut();
+        let pinned = |app: &mut OxiApp, host: Option<&str>| {
+            let settings = &mut app.conv.settings;
+            settings.set_primary_assistant_host(host.map(str::to_string));
+        };
+        let root = "ssh://mini/home/me/oxi-assistant";
+        app.conv.workspaces[0].root_path = root.into();
+        app.conv.active_workspace = 0;
+        pinned(app, Some("mini"));
+        tab.run_steps(3);
+        assert!(tab.query_by_label("New entry").is_none());
+        let add = tab.get_by_role_and_label(Role::Button, "Add a memory entry");
+        assert!(add.accesskit_node().is_disabled(), "mini is not connected");
+
+        let app = tab.state_mut();
+        app.conv.active_workspace = 1;
+        pinned(app, None);
+        tab.run_steps(3);
+        tab.get_by_label("New entry");
     }
 }

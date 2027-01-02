@@ -456,6 +456,7 @@ impl OxiApp {
             .show_in_padding(ui, COMPOSER_PAD_RIGHT, |ui| {
                 self.render_task_panel(ui, key, server.as_deref());
                 self.render_plan_ready_bar(ui, key);
+                self.render_removed_worktree_bar(ui, key);
                 self.render_interrupted_notice(ui, key);
                 self.render_worker_lead_bar(ui, key);
                 self.render_delegations(ui, key);

@@ -402,6 +402,7 @@ fn replay_idle(ctx: &mut ClaudeTurnCtx, held: Vec<Value>) -> bool {
 /// Live native Claude Code CLI connection for one oxi session.
 pub(super) struct ClaudeConn {
     pub(super) command_line: String,
+    pub(super) cwd: PathBuf,
     pub(super) mcp_servers: Vec<McpServerConfig>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) handles: ClaudeHandles,
@@ -426,7 +427,7 @@ pub(super) struct ClaudeHandles {
     state: Arc<Mutex<ClaudeState>>,
     needs_history: Arc<AtomicBool>,
     needs_rules: Arc<AtomicBool>,
-    turn_lock: Arc<AsyncMutex<()>>,
+    pub(super) turn_lock: Arc<AsyncMutex<()>>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) activity: Arc<reaper::Activity>,
     evidence_dir: PathBuf,
@@ -881,6 +882,7 @@ async fn spawn_attempt(
     };
     Ok(ClaudeConn {
         command_line: spec.command_line.to_owned(),
+        cwd: spec.cwd.to_path_buf(),
         mcp_servers: mcp_servers.to_vec(),
         alive,
         handles,

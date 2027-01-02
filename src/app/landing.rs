@@ -31,7 +31,11 @@ impl OxiApp {
         let Some(ws) = self.conv.workspaces.get(wi) else {
             return;
         };
-        let name = workspace_short_label(&ws.root_path);
+        let name = if ws.worktree.is_some() {
+            self.worktree_name(wi)
+        } else {
+            workspace_short_label(&ws.root_path)
+        };
         let recent: Vec<(usize, String, String)> = self
             .recently_archived_chats(wi)
             .into_iter()

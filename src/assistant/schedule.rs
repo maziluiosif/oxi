@@ -477,6 +477,48 @@ fn to_local(naive: NaiveDateTime) -> Option<DateTime<Local>> {
     })
 }
 
+/// The weekdays of [`Weekly`], bit 0 being Sunday, when it is every day.
+pub const EVERY_DAY: u8 = 0b111_1111;
+
+/// Once a day at a set time, on some or all days of the week: the crons a form can show without
+/// their five fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weekly {
+    pub hour: u32,
+    pub minute: u32,
+    /// Bit 0 is Sunday.
+    pub weekdays: u8,
+}
+
+impl Weekly {
+    /// `None` when `cron` says anything else.
+    pub fn from_cron(cron: &str) -> Option<Self> {
+        let cron = Cron::parse(cron).ok()?;
+        let any_month = cron.months.count_ones() == 12;
+        // With both days restricted either one is enough, which is no longer weekly.
+        let any_day = cron.any_day && cron.days.count_ones() == 31;
+        let once = cron.minutes.count_ones() == 1 && cron.hours.count_ones() == 1;
+        (any_month && any_day && once).then(|| Self {
+            hour: cron.hours.trailing_zeros(),
+            minute: cron.minutes.trailing_zeros(),
+            weekdays: cron.weekdays as u8,
+        })
+    }
+
+    pub fn to_cron(self) -> String {
+        let days: Vec<String> = (0..7)
+            .filter(|day| self.weekdays & (1 << day) != 0)
+            .map(|day| day.to_string())
+            .collect();
+        let days = if self.weekdays == EVERY_DAY {
+            "*".to_string()
+        } else {
+            days.join(",")
+        };
+        format!("{} {} * * {days}", self.minute, self.hour)
+    }
+}
+
 /// Minute, hour, day of month, month, day of week.
 #[derive(Debug, PartialEq, Eq)]
 struct Cron {
@@ -678,6 +720,33 @@ fn field(text: &str, min: u32, max: u32, names: &[&str], first_name: u32) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_of_day_on_set_weekdays_is_told_from_other_crons() {
+        let weekly = |hour, minute, weekdays| {
+            Some(Weekly {
+                hour,
+                minute,
+                weekdays,
+            })
+        };
+        assert_eq!(Weekly::from_cron("5 8 * * *"), weekly(8, 5, EVERY_DAY));
+        assert_eq!(Weekly::from_cron("0 9 * * 1-5"), weekly(9, 0, 0b011_1110));
+        assert_eq!(Weekly::from_cron("0 9 * * sun,7"), weekly(9, 0, 1));
+        for other in [
+            "*/30 * * * *",
+            "0 8,20 * * *",
+            "0 8 1 * *",
+            "0 8 */2 * *",
+            "0 8 1-31 * 1",
+            "0 8 * 6 *",
+            "nonsense",
+        ] {
+            assert_eq!(Weekly::from_cron(other), None, "{other}");
+        }
+        assert_eq!(weekly(8, 5, EVERY_DAY).unwrap().to_cron(), "5 8 * * *");
+        assert_eq!(weekly(9, 0, 0b000_1010).unwrap().to_cron(), "0 9 * * 1,3");
+    }
 
     fn at(text: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap()

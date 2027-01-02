@@ -240,7 +240,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         define(
             WORKTREE_LIST,
-            "List oxi-managed git worktrees currently on disk with their project, branch, path, uncommitted/commit status, and whether a chat is active in them.".into(),
+            "List oxi-managed git worktrees currently on disk with their project, name (as the user sees it), branch, path, uncommitted/commit status, and whether a chat is active in them.".into(),
             json!({
                 "project": { "type": "string", "description": "Optional project name or folder to filter by" }
             }),
@@ -248,20 +248,21 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         define(
             WORKTREE_DISCARD,
-            "Discard an oxi-managed git worktree and delete its oxi/... branch. Refuses non-oxi folders (such as main checkouts or .claude/worktrees) and worktrees with an active running chat.".into(),
+            "Discard an oxi-managed git worktree and delete the branch oxi made for it; a branch of the user's own that is checked out there is kept. Refuses non-oxi folders (such as main checkouts or .claude/worktrees) and worktrees with an active running chat.".into(),
             json!({
                 "path": { "type": "string", "description": "Worktree path from worktree_list" },
-                "branch": { "type": "string", "description": "Worktree branch name (e.g. oxi/...)" },
+                "branch": { "type": "string", "description": "Worktree branch name, from worktree_list" },
                 "project": { "type": "string", "description": "Optional project name or folder to disambiguate branch" }
             }),
             &[],
         ),
         define(
             WORKTREE_MERGE,
-            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and branch if clean or empty; keeps them intact and reports exact files on conflicts.".into(),
+            "Merge an oxi-managed git worktree's changes into its main checkout (serialized with checkout lease). Removes the worktree and the branch oxi made for it if clean or empty (a branch of the user's own is kept); keeps them intact and reports exact files on conflicts. A worktree the user started from a branch they picked needs confirm.".into(),
             json!({
+                "confirm": { "type": "boolean", "description": "Only for a worktree started from a branch the user picked: they agreed in this conversation, after you named the target branch and the number of commits" },
                 "path": { "type": "string", "description": "Worktree path from worktree_list" },
-                "branch": { "type": "string", "description": "Worktree branch name (e.g. oxi/...)" },
+                "branch": { "type": "string", "description": "Worktree branch name, from worktree_list" },
                 "project": { "type": "string", "description": "Optional project name or folder to disambiguate branch" }
             }),
             &[],
@@ -293,7 +294,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "Continue an existing chat in its own folder/worktree as the user, without re-reading the project here. If the user is busy in that chat, the message waits in its queue and runs right after. Its concise answer comes back to this chat like a start_work report.".into(),
             json!({
                 "chat": { "type": "string", "description": "Chat id, from list_chats or chat_search" },
-                "text": { "type": "string" }
+                "text": { "type": "string" },
+                "continue_in_project": { "type": "boolean", "description": "Only for a chat whose worktree was merged or removed: go on directly in the project's own folder. Tell the user where it works." }
             }),
             &["chat", "text"],
         ),

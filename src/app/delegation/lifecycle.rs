@@ -149,9 +149,10 @@ impl OxiApp {
                         return;
                     }
                     let root = PathBuf::from(root);
+                    let new = crate::git::worktree::NewWorktree::for_task(&status.title, None);
                     prep_rx = Some(self.prepare_in_background(move || {
                         Ok(Prepared {
-                            worktree: Some(crate::git::worktree::create(&root)?),
+                            worktree: Some(crate::git::worktree::create(&root, &new)?),
                             base: None,
                         })
                     }));

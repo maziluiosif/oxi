@@ -181,19 +181,16 @@ fn show_desktop_notification(title: String, body: String) {
     if cfg!(test) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if !claim_notification_identity() {
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("oxi-notify".into())
         .spawn(move || {
             #[cfg(target_os = "macos")]
             {
-                use mac_notification_sys::{Notification, set_application};
-                static APP: std::sync::Once = std::sync::Once::new();
-                // Posted as oxi rather than through `osascript`, whose notifications belong to
-                // Script Editor: clicking one opened Script Editor instead of oxi.
-                APP.call_once(|| {
-                    let _ = set_application(&notification_bundle_id());
-                });
-                let _ = Notification::new()
+                let _ = mac_notification_sys::Notification::new()
                     .title("oxi")
                     .subtitle(&title)
                     .message(&body)
@@ -212,6 +209,32 @@ fn show_desktop_notification(title: String, body: String) {
                 let _ = (title, body);
             }
         });
+}
+
+/// Post notifications as `notification_bundle_id` from now on, rather than through `osascript`,
+/// whose notifications belong to Script Editor: clicking one opened Script Editor instead of oxi.
+/// Returns false, changing nothing, off the main thread, where WebKit must not be touched.
+///
+/// `set_application` replaces the bundle id the whole process reports, and WebKit names its
+/// storage folder after that id when it creates its default data store. A browser tab first
+/// opened after a notification therefore kept its data in another app's folder, and the user's
+/// logins and notes seemed gone. So that store is created first, under oxi's real identity;
+/// WebKit keeps it for the life of the process.
+///
+/// Public only for `tests/macos_browser_storage.rs`, which needs the main thread.
+#[cfg(target_os = "macos")]
+pub fn claim_notification_identity() -> bool {
+    static CLAIM: std::sync::Once = std::sync::Once::new();
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        log::warn!("notification skipped: not on the main thread");
+        return false;
+    };
+    CLAIM.call_once(|| {
+        // SAFETY: on the main thread, as WebKit requires.
+        let _ = unsafe { objc2_web_kit::WKWebsiteDataStore::defaultDataStore(main) };
+        let _ = mac_notification_sys::set_application(&notification_bundle_id());
+    });
+    true
 }
 
 /// The app a click on the notification brings forward: oxi.app when running from the bundle;

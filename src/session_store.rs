@@ -3,8 +3,10 @@ mod format;
 pub(crate) use format::chat_message_to_json_entries;
 mod io;
 mod paths;
+mod removed_worktrees;
 pub mod run_journal;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -18,6 +20,10 @@ pub use io::load_session_messages;
 pub use io::{load_session_messages_with_wire, save_session_messages};
 pub(crate) use paths::default_session_dir;
 use paths::{agent_dir, configured_session_dir, legacy_unshortened_session_dir};
+pub use removed_worktrees::{
+    RemovedWorktree, continue_in_project, keep_chats_of, moved_note, project_of_removed,
+    remember_worktree, removed_worktree_files, removed_worktree_of,
+};
 
 /// `path` without trailing separators, so `/a/b/` and `/a/b` name the same workspace. The
 /// filesystem root and a remote host's root keep theirs.
@@ -82,38 +88,60 @@ pub fn all_session_files(extra: Option<&Path>) -> Vec<(String, SystemTime)> {
         .collect()
 }
 
-/// The workspace folder a chat file belongs to, for showing: its header's `cwd`, else the folder
-/// its session folder's name was made from, else that name.
+/// The workspace folder a chat file belongs to, for showing: its project when its work tree is
+/// gone, its header's `cwd`, else the folder its session folder's name was made from, else that
+/// name.
 pub fn session_file_workspace(file: &str) -> String {
     let file = Path::new(file);
     let name = || Some(file.parent()?.file_name()?.to_string_lossy().to_string());
-    header_cwd(file)
+    file.parent()
+        .and_then(|dir| removed_worktrees::project_of_dir(dir, &agent_dir()))
+        .map(|project| project.to_string_lossy().to_string())
+        .or_else(|| header_cwd(file))
         .or_else(|| folder_from_session_dir_name(&name()?, Path::new("/")))
         .or_else(name)
         .unwrap_or_default()
 }
 
 /// Folders that have chats in the default session store, newest chat first, with that
-/// chat's mtime and the number of chats. The folder is the `cwd` in the newest file's header
-/// when it has one, else the existing folder the session folder's name was made from.
+/// chat's mtime and the number of chats. Those of a work tree that is gone count for its project.
 pub fn workspaces_with_chats() -> Vec<(String, SystemTime, usize)> {
-    let Ok(dirs) = fs::read_dir(agent_dir().join("sessions")) else {
+    let agent_dir = agent_dir();
+    let Ok(dirs) = fs::read_dir(agent_dir.join("sessions")) else {
         return Vec::new();
     };
-    let mut out: Vec<(String, SystemTime, usize)> = dirs
-        .filter_map(Result::ok)
-        .filter_map(|dir| {
-            let files = list_session_files(&dir.path())?;
-            let (newest, modified) = files.iter().max_by_key(|(_, m)| *m)?.clone();
-            let root = header_cwd(Path::new(&newest)).or_else(|| {
-                let name = dir.file_name().to_string_lossy().to_string();
-                folder_from_session_dir_name(&name, Path::new("/"))
-            })?;
-            Some((root, modified, files.len()))
-        })
+    let mut found: HashMap<String, (SystemTime, usize)> = HashMap::new();
+    for dir in dirs.filter_map(Result::ok).map(|dir| dir.path()) {
+        let files = list_session_files(&dir).unwrap_or_default();
+        let Some(modified) = files.iter().map(|(_, modified)| *modified).max() else {
+            continue;
+        };
+        let root = removed_worktrees::project_of_dir(&dir, &agent_dir)
+            .map(|project| project.to_string_lossy().to_string())
+            .or_else(|| session_dir_workspace(&dir));
+        if let Some(root) = root {
+            let entry = found.entry(root).or_insert((modified, 0));
+            entry.0 = entry.0.max(modified);
+            entry.1 += files.len();
+        }
+    }
+    let mut out: Vec<(String, SystemTime, usize)> = found
+        .into_iter()
+        .map(|(root, (modified, chats))| (root, modified, chats))
         .collect();
     out.sort_by_key(|(_, modified, _)| std::cmp::Reverse(*modified));
     out
+}
+
+/// The folder the chats in session folder `dir` ran in: the `cwd` in the newest file's header
+/// when it has one, else the existing folder `dir`'s name was made from.
+fn session_dir_workspace(dir: &Path) -> Option<String> {
+    let files = list_session_files(dir)?;
+    let (newest, _) = files.iter().max_by_key(|(_, modified)| *modified)?;
+    header_cwd(Path::new(newest)).or_else(|| {
+        let name = dir.file_name()?.to_string_lossy().to_string();
+        folder_from_session_dir_name(&name, Path::new("/"))
+    })
 }
 
 fn header_cwd(file: &Path) -> Option<String> {
@@ -169,6 +197,7 @@ fn load_workspace_sessions_from(root_path: &Path, agent_dir: &Path) -> Vec<Sessi
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .chain(removed_worktrees::files_in(root_path, agent_dir))
         .collect();
     let mut sessions = parse_session_files(&paths);
 

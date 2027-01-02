@@ -329,39 +329,3 @@ impl OxiApp {
         self.reveal_chat_view();
     }
 }
-
-/// A narrow icon button that opens a menu, highlighted while its menu is open.
-pub(super) fn menu_toggle(
-    ui: &mut Ui,
-    size: egui::Vec2,
-    icon: &str,
-    label: &str,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let radius = CornerRadius::same(RADIUS_CHIP);
-    if open || resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            if open { c_row_active() } else { c_row_hover() },
-        );
-    }
-    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        FontId::new(FS_TINY, icon_font()),
-        if open || resp.hovered() {
-            c_accent()
-        } else {
-            c_text_muted()
-        },
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
-}

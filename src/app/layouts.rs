@@ -168,6 +168,7 @@ impl OxiApp {
     /// unknown, so its tabs stay.
     pub(crate) fn layout_chats_loaded(&mut self, wi: usize) -> Option<usize> {
         let root = self.layout_root(wi);
+        self.settle_removed_worktree_chats(wi);
         let sessions = self.session_infos(wi);
         let saved = self.layouts.store.layout(&root).is_some();
         let probe = HashMap::<PathBuf, Presence>::new();
@@ -202,6 +203,7 @@ impl OxiApp {
             self.layout_chats_loaded(wi);
             return;
         }
+        self.settle_removed_worktree_chats(wi);
         self.date_user_messages(wi);
         let sessions = self.session_infos(wi);
         let effects = self.layouts.store.chats_refreshed(&root, &sessions);

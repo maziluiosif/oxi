@@ -43,6 +43,11 @@ impl ChatDiskWatch {
         self.deleted.insert(path);
     }
 
+    /// Compare every workspace with the disk again soon, although no watched path changed.
+    pub(crate) fn look_again(&mut self) {
+        self.pending = true;
+    }
+
     fn start(&mut self, ctx: egui::Context) {
         self.started = true;
         let paths = Arc::downgrade(&self.paths);
@@ -234,7 +239,12 @@ impl OxiApp {
         let Some(files) = session_store::list_session_files(&dir) else {
             return true;
         };
-        let on_disk: HashMap<String, SystemTime> = files.into_iter().collect();
+        let mut on_disk: HashMap<String, SystemTime> = files.into_iter().collect();
+        for file in self.removed_worktree_files_of(wi) {
+            if let Some(mtime) = file_mtime(&file) {
+                on_disk.insert(file, mtime);
+            }
+        }
         self.chat_watch
             .deleted
             .retain(|path| on_disk.contains_key(path));
